@@ -29,6 +29,7 @@
 	import GroupEmailCanvas from '#lib/components/groups/GroupEmailCanvas.svelte';
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import RovingTab from '#lib/components/ui/RovingTab.svelte';
@@ -56,7 +57,7 @@
 	const group = $derived(data.group ?? {});
 	const canManageSiteDomains = $derived(Boolean(data.canManageSiteDomains));
 	/** @type {any} */
-	const clone = (value) => structuredClone(value);
+	const clone = (value) => structuredClone($state.snapshot(value));
 	/** @type {any} */
 	const editorGroup = $derived({
 		...(data.group || {}),
@@ -211,6 +212,91 @@
 			is_default: (data.senderDomains || []).length === 0
 		}))
 	);
+	let confirmDialogOpen = $state(false);
+	/**
+	 * @type {{
+	 *   title: string;
+	 *   description: string;
+	 *   details: Array<{ label: string; value: string }>;
+	 *   warning: string;
+	 *   confirmLabel: string;
+	 *   busyLabel: string;
+	 *   cancelLabel: string;
+	 *   tone: 'danger' | 'warning' | 'primary';
+	 *   returnFocusEl: HTMLElement | null;
+	 *   onConfirm: () => void | Promise<void>;
+	 * }}
+	 */
+	let confirmDialogConfig = $state({
+		title: '',
+		description: '',
+		details: [],
+		warning: '',
+		confirmLabel: 'Confirm',
+		busyLabel: '',
+		cancelLabel: 'Cancel',
+		tone: 'danger',
+		returnFocusEl: null,
+		onConfirm: () => {}
+	});
+
+	/**
+	 * @param {Event | null | undefined} [event]
+	 * @returns {HTMLElement | null}
+	 */
+	function resolveTriggerElement(event) {
+		if (event?.currentTarget instanceof HTMLElement) {
+			return event.currentTarget;
+		}
+		if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+			return document.activeElement;
+		}
+		return null;
+	}
+
+	/**
+	 * @param {string} elementId
+	 */
+	function setConfirmReturnFocus(elementId) {
+		if (typeof document === 'undefined') return;
+		const target = document.getElementById(elementId);
+		if (target instanceof HTMLElement) {
+			confirmDialogConfig = {
+				...confirmDialogConfig,
+				returnFocusEl: target
+			};
+		}
+	}
+
+	/**
+	 * @param {{
+	 *   title: string;
+	 *   description?: string;
+	 *   details?: Array<{ label: string; value: string }>;
+	 *   warning?: string;
+	 *   confirmLabel?: string;
+	 *   busyLabel?: string;
+	 *   cancelLabel?: string;
+	 *   tone?: 'danger' | 'warning' | 'primary';
+	 *   returnFocusEl?: HTMLElement | null;
+	 *   onConfirm: () => void | Promise<void>;
+	 * }} config
+	 */
+	function openConfirmDialog(config) {
+		confirmDialogConfig = {
+			title: config.title,
+			description: config.description || '',
+			details: Array.isArray(config.details) ? config.details : [],
+			warning: config.warning || '',
+			confirmLabel: config.confirmLabel || 'Confirm',
+			busyLabel: config.busyLabel || '',
+			cancelLabel: config.cancelLabel || 'Cancel',
+			tone: config.tone || 'danger',
+			returnFocusEl: config.returnFocusEl ?? null,
+			onConfirm: config.onConfirm
+		};
+		confirmDialogOpen = true;
+	}
 
 	/** @type {any} */
 	const dirty = $derived(JSON.stringify(draft) !== savedSnapshot);
@@ -460,7 +546,10 @@
 		focusScrollTarget('email-design-canvas');
 	}
 
-	async function sendNow() {
+	/**
+	 * @param {Event | null} [event]
+	 */
+	async function sendNow(event = null) {
 		clearMessages();
 		if (blockingIssues.length) {
 			error = `Fix these before sending: ${blockingIssues.map((item) => item.label).join('; ')}.`;
@@ -469,31 +558,49 @@
 			focusScrollTarget('email-send-review-title');
 			return;
 		}
-		if (
-			!confirm(
-				`Send this email to ${selectedAudienceCount.toLocaleString()} people now? This cannot be undone.`
-			)
-		)
-			return;
-		try {
-			busy = true;
-			const campaign = await persistCampaign();
-			const result = await api(
-				`/api/groups/${group.slug}/membership/emails/${campaign.id}/send-now`,
-				{ method: 'POST' }
-			);
-			await refreshHistory();
-			startNewDraft(false);
-			selectView('campaigns');
-			notice = `Email sent to ${Number(result?.sent_count || 0).toLocaleString()} people.`;
-		} catch (cause) {
-			error = cause?.message || 'Unable to send this email.';
-		} finally {
-			busy = false;
-		}
+		const recipientSummary = `${selectedAudienceCount.toLocaleString()} ${selectedAudienceCount === 1 ? 'person' : 'people'}`;
+		const subjectSummary = String(draft.subject || '').trim() || 'Untitled subject';
+		const senderSummary = selectedSender?.formatted_from_address || selectedSenderLabel;
+		openConfirmDialog({
+			title: 'Send email now?',
+			description: `Send this email to ${recipientSummary} now?`,
+			details: [
+				{ label: 'Recipients', value: recipientSummary },
+				{ label: 'Subject', value: subjectSummary },
+				{ label: 'Sender', value: senderSummary }
+			],
+			warning: 'This cannot be undone once sending begins.',
+			confirmLabel: 'Send now',
+			busyLabel: 'Sending…',
+			cancelLabel: 'Cancel',
+			tone: 'danger',
+			returnFocusEl: resolveTriggerElement(event),
+			onConfirm: async () => {
+				try {
+					busy = true;
+					const campaign = await persistCampaign();
+					const result = await api(
+						`/api/groups/${group.slug}/membership/emails/${campaign.id}/send-now`,
+						{ method: 'POST' }
+					);
+					await refreshHistory();
+					startNewDraft(false);
+					selectView('campaigns');
+					setConfirmReturnFocus('email-campaigns-heading');
+					notice = `Email sent to ${Number(result?.sent_count || 0).toLocaleString()} people.`;
+				} catch (cause) {
+					error = cause?.message || 'Unable to send this email.';
+				} finally {
+					busy = false;
+				}
+			}
+		});
 	}
 
-	async function scheduleSend() {
+	/**
+	 * @param {Event | null} [event]
+	 */
+	async function scheduleSend(event = null) {
 		clearMessages();
 		const scheduledDate = new Date(scheduleAt);
 		if (
@@ -508,30 +615,48 @@
 			error = `Fix these before scheduling: ${blockingIssues.map((item) => item.label).join('; ')}.`;
 			return;
 		}
-		if (!confirm(`Schedule this email for ${formatDate(scheduledDate.toISOString())}?`)) return;
-		try {
-			busy = true;
-			const campaign = await persistCampaign();
-			await api(`/api/groups/${group.slug}/membership/emails/${campaign.id}/schedule`, {
-				method: 'POST',
-				body: JSON.stringify({ scheduled_at: scheduledDate.toISOString() })
-			});
-			await refreshHistory();
-			startNewDraft(false);
-			selectView('campaigns');
-			notice = `Email scheduled for ${formatDate(scheduledDate.toISOString())}.`;
-		} catch (cause) {
-			error = cause?.message || 'Unable to schedule this email.';
-		} finally {
-			busy = false;
-		}
+		const scheduledIso = scheduledDate.toISOString();
+		const scheduledLabel = formatDate(scheduledIso);
+		const recipientSummary = `${selectedAudienceCount.toLocaleString()} ${selectedAudienceCount === 1 ? 'person' : 'people'}`;
+		const subjectSummary = String(draft.subject || '').trim() || 'Untitled subject';
+		const senderSummary = selectedSender?.formatted_from_address || selectedSenderLabel;
+		openConfirmDialog({
+			title: 'Schedule email?',
+			description: `Schedule this email for ${scheduledLabel}?`,
+			details: [
+				{ label: 'Scheduled time', value: scheduledLabel },
+				{ label: 'Recipients', value: recipientSummary },
+				{ label: 'Subject', value: subjectSummary },
+				{ label: 'Sender', value: senderSummary }
+			],
+			confirmLabel: 'Schedule email',
+			busyLabel: 'Scheduling…',
+			cancelLabel: 'Cancel',
+			tone: 'primary',
+			returnFocusEl: resolveTriggerElement(event),
+			onConfirm: async () => {
+				try {
+					busy = true;
+					const campaign = await persistCampaign();
+					await api(`/api/groups/${group.slug}/membership/emails/${campaign.id}/schedule`, {
+						method: 'POST',
+						body: JSON.stringify({ scheduled_at: scheduledIso })
+					});
+					await refreshHistory();
+					startNewDraft(false);
+					selectView('campaigns');
+					setConfirmReturnFocus('email-campaigns-heading');
+					notice = `Email scheduled for ${scheduledLabel}.`;
+				} catch (cause) {
+					error = cause?.message || 'Unable to schedule this email.';
+				} finally {
+					busy = false;
+				}
+			}
+		});
 	}
 
-	/**
-	 * @param {any} [confirmDiscard]
-	 */
-	function startNewDraft(confirmDiscard = true) {
-		if (confirmDiscard && dirty && !confirm('Discard the current unsaved draft?')) return;
+	function applyStartNewDraft() {
 		draft = createDraft();
 		currentCampaignId = '';
 		canvasKey += 1;
@@ -542,10 +667,31 @@
 	}
 
 	/**
+	 * @param {any} [confirmDiscard]
+	 * @param {Event | null} [event]
+	 */
+	function startNewDraft(confirmDiscard = true, event = null) {
+		if (confirmDiscard && dirty) {
+			openConfirmDialog({
+				title: 'Discard unsaved draft?',
+				description: 'Discard the current unsaved draft and start a new email?',
+				confirmLabel: 'Discard draft',
+				cancelLabel: 'Keep editing',
+				tone: 'warning',
+				returnFocusEl: resolveTriggerElement(event),
+				onConfirm: () => {
+					applyStartNewDraft();
+				}
+			});
+			return;
+		}
+		applyStartNewDraft();
+	}
+
+	/**
 	 * @param {any} campaign
 	 */
-	function loadCampaign(campaign) {
-		if (dirty && !confirm('Discard the current unsaved changes?')) return;
+	function applyLoadCampaign(campaign) {
 		draft = hydrateCampaign(campaign);
 		currentCampaignId = campaign.status === 'draft' ? campaign.id : '';
 		canvasKey += 1;
@@ -556,9 +702,31 @@
 
 	/**
 	 * @param {any} campaign
+	 * @param {Event | null} [event]
 	 */
-	function duplicateCampaign(campaign) {
-		if (dirty && !confirm('Discard the current unsaved changes?')) return;
+	function loadCampaign(campaign, event = null) {
+		if (dirty) {
+			openConfirmDialog({
+				title: 'Discard unsaved changes?',
+				description: 'Discard the current unsaved changes and open this draft?',
+				confirmLabel: 'Discard and open',
+				cancelLabel: 'Keep editing',
+				tone: 'warning',
+				returnFocusEl: resolveTriggerElement(event),
+				onConfirm: () => {
+					applyLoadCampaign(campaign);
+					setConfirmReturnFocus('email-studio-heading');
+				}
+			});
+			return;
+		}
+		applyLoadCampaign(campaign);
+	}
+
+	/**
+	 * @param {any} campaign
+	 */
+	function applyDuplicateCampaign(campaign) {
 		draft = {
 			...hydrateCampaign(campaign),
 			campaignName: `${campaign.campaign_name || 'Campaign'} copy`
@@ -572,63 +740,145 @@
 
 	/**
 	 * @param {any} campaign
+	 * @param {Event | null} [event]
 	 */
-	async function unscheduleCampaign(campaign) {
-		if (!campaign?.id) return;
-		if (!confirm('Return this scheduled email to draft so you can edit or reschedule it?')) return;
-		clearMessages();
-		try {
-			busy = true;
-			const updated = await api(
-				`/api/groups/${group.slug}/membership/emails/${campaign.id}/unschedule`,
-				{ method: 'POST' }
-			);
-			await refreshHistory();
-			if (updated?.status === 'draft' && !dirty) {
-				loadCampaign(updated);
-			}
-			notice = 'Scheduled email returned to draft.';
-		} catch (cause) {
-			error = cause?.message || 'Unable to unschedule this email.';
-		} finally {
-			busy = false;
+	function duplicateCampaign(campaign, event = null) {
+		if (dirty) {
+			openConfirmDialog({
+				title: 'Discard unsaved changes?',
+				description: 'Discard the current unsaved changes and duplicate this campaign?',
+				confirmLabel: 'Discard and duplicate',
+				cancelLabel: 'Keep editing',
+				tone: 'warning',
+				returnFocusEl: resolveTriggerElement(event),
+				onConfirm: () => {
+					applyDuplicateCampaign(campaign);
+					setConfirmReturnFocus('email-studio-heading');
+				}
+			});
+			return;
 		}
+		applyDuplicateCampaign(campaign);
 	}
 
 	/**
 	 * @param {any} campaign
+	 * @param {Event | null} [event]
 	 */
-	async function cancelCampaign(campaign) {
+	async function unscheduleCampaign(campaign, event = null) {
 		if (!campaign?.id) return;
-		if (!confirm('Cancel this scheduled email? You can still duplicate it later if needed.'))
-			return;
-		clearMessages();
-		try {
-			busy = true;
-			await api(`/api/groups/${group.slug}/membership/emails/${campaign.id}/cancel`, {
-				method: 'POST'
-			});
-			await refreshHistory();
-			notice = 'Scheduled email cancelled.';
-		} catch (cause) {
-			error = cause?.message || 'Unable to cancel this email.';
-		} finally {
-			busy = false;
+		const campaignTitle =
+			campaign.campaign_name || campaign.subject_template || 'Untitled campaign';
+		const details = [{ label: 'Campaign', value: campaignTitle }];
+		if (campaign.scheduled_at) {
+			details.push({ label: 'Scheduled time', value: formatDate(campaign.scheduled_at) });
 		}
+		openConfirmDialog({
+			title: 'Return scheduled email to draft?',
+			description: 'Return this scheduled email to draft so you can edit or reschedule it?',
+			details,
+			confirmLabel: 'Return to draft',
+			busyLabel: 'Returning…',
+			cancelLabel: 'Keep scheduled',
+			tone: 'warning',
+			returnFocusEl: resolveTriggerElement(event),
+			onConfirm: async () => {
+				clearMessages();
+				try {
+					busy = true;
+					const updated = await api(
+						`/api/groups/${group.slug}/membership/emails/${campaign.id}/unschedule`,
+						{ method: 'POST' }
+					);
+					await refreshHistory();
+					if (updated?.status === 'draft' && !dirty) {
+						loadCampaign(updated);
+						setConfirmReturnFocus('email-studio-heading');
+					} else {
+						setConfirmReturnFocus('email-campaigns-heading');
+					}
+					notice = 'Scheduled email returned to draft.';
+				} catch (cause) {
+					error = cause?.message || 'Unable to unschedule this email.';
+				} finally {
+					busy = false;
+				}
+			}
+		});
+	}
+
+	/**
+	 * @param {any} campaign
+	 * @param {Event | null} [event]
+	 */
+	async function cancelCampaign(campaign, event = null) {
+		if (!campaign?.id) return;
+		const campaignTitle =
+			campaign.campaign_name || campaign.subject_template || 'Untitled campaign';
+		const details = [{ label: 'Campaign', value: campaignTitle }];
+		if (campaign.scheduled_at) {
+			details.push({ label: 'Scheduled time', value: formatDate(campaign.scheduled_at) });
+		}
+		openConfirmDialog({
+			title: 'Cancel scheduled email?',
+			description: 'Cancel this scheduled email? You can still duplicate it later if needed.',
+			details,
+			confirmLabel: 'Cancel email',
+			busyLabel: 'Cancelling…',
+			cancelLabel: 'Keep scheduled',
+			tone: 'danger',
+			returnFocusEl: resolveTriggerElement(event),
+			onConfirm: async () => {
+				clearMessages();
+				try {
+					busy = true;
+					await api(`/api/groups/${group.slug}/membership/emails/${campaign.id}/cancel`, {
+						method: 'POST'
+					});
+					await refreshHistory();
+					setConfirmReturnFocus('email-campaigns-heading');
+					notice = 'Scheduled email cancelled.';
+				} catch (cause) {
+					error = cause?.message || 'Unable to cancel this email.';
+				} finally {
+					busy = false;
+				}
+			}
+		});
 	}
 
 	/**
 	 * @param {any} purposeId
 	 */
-	function applyPurpose(purposeId) {
-		if (purposeId === draft.purpose) return;
-		if (draft.blocks.length && !confirm('Replace the current message layout with this starter?'))
-			return;
+	function commitPurpose(purposeId) {
 		const purpose = EMAIL_PURPOSES.find((item) => item.id === purposeId);
 		draft.purpose = purposeId;
 		draft.blocks = createPurposeBlocks(purposeId, editorGroup);
 		draft.campaignName = `${group.name || 'Group'} ${purpose?.label || 'campaign'}`;
 		canvasKey += 1;
+	}
+
+	/**
+	 * @param {any} purposeId
+	 * @param {Event | null} [event]
+	 */
+	function applyPurpose(purposeId, event = null) {
+		if (purposeId === draft.purpose) return;
+		if (draft.blocks.length) {
+			openConfirmDialog({
+				title: 'Replace message layout?',
+				description: 'Replace the current message layout with this starter?',
+				confirmLabel: 'Replace layout',
+				cancelLabel: 'Keep layout',
+				tone: 'warning',
+				returnFocusEl: resolveTriggerElement(event),
+				onConfirm: () => {
+					commitPurpose(purposeId);
+				}
+			});
+			return;
+		}
+		commitPurpose(purposeId);
 	}
 
 	/**
@@ -777,23 +1027,36 @@
 
 	/**
 	 * @param {any} sender
+	 * @param {Event | null} [event]
 	 */
-	async function removeSender(sender) {
+	async function removeSender(sender, event = null) {
 		const address = sender.from_email_address || sender.domain || 'this sender';
-		if (!confirm(`Remove ${address}? You can add and verify it again later.`)) return;
-		senderNotice = '';
-		senderError = '';
-		try {
-			mutatingSenderId = sender.id;
-			await api(`/api/groups/${group.slug}/email/domains/${sender.id}`, { method: 'DELETE' });
-			if (editingSenderId === sender.id) editingSenderId = '';
-			await refreshSenders();
-			senderNotice = `Removed ${address}.`;
-		} catch (cause) {
-			senderError = cause?.message || 'Unable to remove this sender.';
-		} finally {
-			mutatingSenderId = '';
-		}
+		openConfirmDialog({
+			title: 'Remove sender?',
+			description: `Remove ${address}? You can add and verify it again later.`,
+			details: [{ label: 'Sender', value: address }],
+			confirmLabel: 'Remove sender',
+			busyLabel: 'Removing…',
+			cancelLabel: 'Cancel',
+			tone: 'danger',
+			returnFocusEl: resolveTriggerElement(event),
+			onConfirm: async () => {
+				senderNotice = '';
+				senderError = '';
+				try {
+					mutatingSenderId = sender.id;
+					await api(`/api/groups/${group.slug}/email/domains/${sender.id}`, { method: 'DELETE' });
+					if (editingSenderId === sender.id) editingSenderId = '';
+					await refreshSenders();
+					setConfirmReturnFocus('email-senders-heading');
+					senderNotice = `Removed ${address}.`;
+				} catch (cause) {
+					senderError = cause?.message || 'Unable to remove this sender.';
+				} finally {
+					mutatingSenderId = '';
+				}
+			}
+		});
 	}
 
 	beforeNavigate((navigation) => {
@@ -823,7 +1086,7 @@
 <svelte:head><title>Newsletter Studio | {group.name}</title></svelte:head>
 
 <div class="mx-auto grid max-w-[1600px] gap-4 pb-10">
-	<header class="card preset-tonal-surface p-3 sm:p-4">
+	<header id="email-studio-heading" tabindex="-1" class="card preset-tonal-surface p-3 sm:p-4">
 		<ManageCardHeader
 			as="h1"
 			title="Newsletter Studio"
@@ -851,7 +1114,7 @@
 				<button
 					class="btn preset-tonal-surface"
 					type="button"
-					onclick={() => startNewDraft()}
+					onclick={(event) => startNewDraft(true, event)}
 					disabled={busy}>New email</button
 				>
 				<button
@@ -1054,7 +1317,7 @@
 										: 'preset-tonal-surface hover:preset-tonal-primary'}"
 									type="button"
 									aria-pressed={draft.purpose === purpose.id}
-									onclick={() => applyPurpose(purpose.id)}
+									onclick={(event) => applyPurpose(purpose.id, event)}
 								>
 									<span class="block font-semibold">{purpose.label}</span>
 									<span class="mt-1 block text-xs opacity-65">{purpose.description}</span>
@@ -1280,7 +1543,7 @@
 		tabId="email-view-campaigns"
 		active={activeView === 'campaigns'}
 	>
-		<div class="card preset-tonal-surface p-4">
+		<div id="email-campaigns-heading" tabindex="-1" class="card preset-tonal-surface p-4">
 			<ManageCardHeader
 				title="Campaign library"
 				titleClass="h4"
@@ -1337,21 +1600,21 @@
 							{#if campaign.status === 'draft'}<button
 									class="btn btn-sm preset-filled-primary-500 grow basis-auto"
 									type="button"
-									onclick={() => loadCampaign(campaign)}>Continue editing</button
+									onclick={(event) => loadCampaign(campaign, event)}>Continue editing</button
 								>{/if}{#if campaign.status === 'scheduled'}<button
 									class="btn btn-sm preset-tonal-primary grow basis-auto"
 									type="button"
 									disabled={busy}
-									onclick={() => unscheduleCampaign(campaign)}>Unschedule</button
+									onclick={(event) => unscheduleCampaign(campaign, event)}>Unschedule</button
 								><button
 									class="btn btn-sm preset-tonal-error grow basis-auto"
 									type="button"
 									disabled={busy}
-									onclick={() => cancelCampaign(campaign)}>Cancel</button
+									onclick={(event) => cancelCampaign(campaign, event)}>Cancel</button
 								>{/if}<button
 								class="btn btn-sm preset-tonal-surface grow basis-auto"
 								type="button"
-								onclick={() => duplicateCampaign(campaign)}
+								onclick={(event) => duplicateCampaign(campaign, event)}
 								><IconCopy class="h-4 w-4" /> Duplicate</button
 							>
 						</ManageActionRow>
@@ -1481,7 +1744,13 @@
 				class="border-surface-700 bg-surface-900 border-t-primary-500 grid gap-4 border border-t-4 p-4 sm:p-5"
 			>
 				<div>
-					<h2 class="text-surface-50! text-xl font-black uppercase">Add a sending address</h2>
+					<h2
+						id="email-senders-heading"
+						tabindex="-1"
+						class="text-surface-50! text-xl font-black uppercase"
+					>
+						Add a sending address
+					</h2>
 					<p class="text-surface-300 mt-1 text-sm">
 						Use an inbox your members recognize. We’ll translate the technical DNS status into clear
 						steps.
@@ -1644,7 +1913,7 @@
 								<button
 									class="btn btn-sm preset-outlined-error-500 border-error-500 text-error-300 border-2"
 									type="button"
-									onclick={() => removeSender(sender)}
+									onclick={(event) => removeSender(sender, event)}
 									disabled={mutatingSenderId === sender.id || verifyingSenderId === sender.id}
 								>
 									<IconTrash class="h-4 w-4" />
@@ -1788,6 +2057,24 @@
 		</LandmarkAside>
 	</TabPanelShell>
 </div>
+
+<ConfirmDialog
+	bind:open={confirmDialogOpen}
+	title={confirmDialogConfig.title}
+	description={confirmDialogConfig.description}
+	details={confirmDialogConfig.details}
+	warning={confirmDialogConfig.warning}
+	confirmLabel={confirmDialogConfig.confirmLabel}
+	busyLabel={confirmDialogConfig.busyLabel}
+	cancelLabel={confirmDialogConfig.cancelLabel}
+	tone={confirmDialogConfig.tone}
+	busy={busy || Boolean(mutatingSenderId)}
+	returnFocusEl={confirmDialogConfig.returnFocusEl}
+	onCancel={() => {
+		confirmDialogOpen = false;
+	}}
+	onConfirm={confirmDialogConfig.onConfirm}
+/>
 
 <style>
 	.email-subject-field:has(:focus-visible),
