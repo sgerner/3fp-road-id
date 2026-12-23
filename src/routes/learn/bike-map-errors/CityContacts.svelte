@@ -2,8 +2,8 @@
 	import cities from './cities.json';
 	import { filterCityContacts } from './citySearch.js';
 	import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
+	let { expanded = $bindable(false) }: { expanded?: boolean } = $props();
 	let query = $state('');
-	let expanded = $state(false);
 	const results = $derived(filterCityContacts(cities, query));
 	const limit = 5;
 </script>
@@ -38,13 +38,20 @@
 						aria-label={`${entry.topic || 'City services'} for ${entry.city}, ${entry.state}`}
 						>{entry.topic || 'City services'}<ArrowUpRight class="size-4" /></a
 					>
-					{#if entry.portal}<a href={entry.portal}>Request portal</a>{/if}
+					{#if entry.portal}<a
+							href={entry.portal}
+							aria-label={`Request portal for ${entry.city}, ${entry.state}`}>Request portal</a
+						>{/if}
 					{#if entry.phone}<a
 							href={'tel:' +
 								(entry.phone === '311' ? '311' : '+1' + entry.phone.replaceAll('-', ''))}
+							aria-label={`Call ${entry.phone}${entry.phone === '311' ? ' locally' : ''} for ${entry.city}, ${entry.state}`}
 							>Call {entry.phone}{entry.phone === '311' ? ' locally' : ''}</a
 						>{/if}
-					{#if entry.email}<a href={'mailto:' + entry.email}>{entry.email}</a>{/if}
+					{#if entry.email}<a
+							href={'mailto:' + entry.email}
+							aria-label={`${entry.email} for ${entry.city}, ${entry.state}`}>{entry.email}</a
+						>{/if}
 				</div>
 			</li>
 		{/each}
