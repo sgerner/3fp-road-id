@@ -511,7 +511,7 @@
 			<div class="flex flex-wrap items-center gap-3">
 				<button
 					type="button"
-					class="btn preset-tonal-surface border-surface-300 text-surface-50 hover:border-primary-500 min-h-11 gap-2 border-2"
+					class="btn preset-tonal-surface border-surface-600 dark:border-surface-400 text-surface-950-50 hover:border-primary-500 min-h-11 gap-2 border-2"
 					onclick={resetAll}
 				>
 					<IconRefreshCcw class="h-4 w-4" />

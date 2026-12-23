@@ -464,6 +464,87 @@ function buildRouteFixtures() {
 				prefillEmail: ''
 			}
 		},
+		'/ride/new': {
+			pathname: '/ride/new',
+			layoutType: 'ride',
+			entry: '/src/routes/ride/new/+page.svelte',
+			seedCart: false,
+			data: {
+				currentUser: null,
+				currentProfile: null,
+				hostGroups: [],
+				difficultyLevels: [],
+				disciplines: []
+			}
+		},
+		'/ride/sample-ride/manage': {
+			pathname: '/ride/sample-ride/manage',
+			layoutType: 'ride',
+			entry: '/src/routes/ride/[slug]/manage/+page.svelte',
+			seedCart: false,
+			data: {
+				currentUser: { id: 'organizer-1', email: 'organizer@3fp.org' },
+				activeSponsorshipRequest: null,
+				difficultyLevels: [],
+				disciplines: [],
+				hostGroups: [],
+				ride: {
+					activity: {
+						id: 'ride-sample',
+						slug: 'sample-ride',
+						title: 'Tempe Safe Streets Social Roll',
+						summary: 'No-drop neighborhood ride.',
+						description: 'Bring front and rear lights.',
+						status: 'published',
+						timezone: 'America/Phoenix',
+						starts_at: '2026-12-11T02:00:00.000Z',
+						ends_at: '2026-12-11T04:00:00.000Z',
+						start_location_name: 'Tempe Beach Park',
+						start_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+						start_latitude: 33.4294,
+						start_longitude: -111.9431,
+						host_user_id: 'organizer-1',
+						host_group_id: null
+					},
+					rideDetails: {
+						participant_visibility: 'public',
+						is_no_drop: true,
+						end_location_name: 'Tempe Beach Park',
+						end_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
+						end_latitude: 33.4294,
+						end_longitude: -111.9431,
+						external_event_url: null,
+						external_organizer_name: null
+					},
+					recurrenceRule: null,
+					exclusions: [],
+					emailTemplates: [],
+					hosts: [],
+					occurrences: [
+						{
+							id: 'occ-1',
+							starts_at: '2026-12-11T02:00:00.000Z',
+							ends_at: '2026-12-11T04:00:00.000Z',
+							status: 'scheduled',
+							rsvps: [
+								{
+									id: 'rsvp-1',
+									status: 'going',
+									participantName: 'Alex Rider',
+									participantEmail: 'alex@example.com'
+								},
+								{
+									id: 'rsvp-2',
+									status: 'cancelled',
+									participantName: 'Sam Cyclist',
+									participantEmail: 'sam@example.com'
+								}
+							]
+						}
+					]
+				}
+			}
+		},
 		'/ride/widget': {
 			pathname: '/ride/widget',
 			layoutType: 'ride',
@@ -585,7 +666,9 @@ function buildRouteFixtures() {
 }
 
 const ROUTE_FIXTURES = buildRouteFixtures();
-const ALL_TWELVE_ROUTES = Object.keys(ROUTE_FIXTURES);
+const ALL_ROUTE_KEYS = Object.keys(ROUTE_FIXTURES);
+const RIDE_CONTRAST_ONLY_ROUTES = new Set(['/ride/new', '/ride/sample-ride/manage']);
+const ALL_TWELVE_ROUTES = ALL_ROUTE_KEYS.filter((key) => !RIDE_CONTRAST_ONLY_ROUTES.has(key));
 
 /** @type {import('playwright').Browser | null} */
 let sharedBrowser = null;
@@ -625,11 +708,11 @@ async function getSharedBrowserOrSkip(t) {
 }
 
 before(async () => {
-	const uniqueEntries = [...new Set(ALL_TWELVE_ROUTES.map((key) => ROUTE_FIXTURES[key].entry))];
+	const uniqueEntries = [...new Set(ALL_ROUTE_KEYS.map((key) => ROUTE_FIXTURES[key].entry))];
 	const routeImports = uniqueEntries
 		.map((entry, idx) => `import Route_${idx} from '${entry}';`)
 		.join('\n');
-	const routeMapEntries = ALL_TWELVE_ROUTES.map((routeKey) => {
+	const routeMapEntries = ALL_ROUTE_KEYS.map((routeKey) => {
 		const entryIdx = uniqueEntries.indexOf(ROUTE_FIXTURES[routeKey].entry);
 		return `${JSON.stringify(routeKey)}: Route_${entryIdx}`;
 	}).join(',\n');
@@ -1692,6 +1775,208 @@ test('partner microsite light-dark() control borders isolate cleanly when html.d
 			`/biketempe/updates (microsite=${micrositeMode}, host=${hostOverride}) search input border contrast ${searchInputContrast.borderContrast}:1 must be >= 3.0:1`
 		);
 	}
+
+	await context.close();
+});
+
+test('ride controls meet >= 4.5:1 text contrast in light and dark modes and /ride/new mobile CTAs wrap with centered gap', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+	const page = await context.newPage();
+	await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+	await page.waitForFunction(() => /** @type {any} */ (window).__CONTRAST_HARNESS_READY === true);
+
+	for (const colorMode of /** @type {const} */ (['light', 'dark'])) {
+		// 1. /ride/new unauthenticated gate text, yellow accent span, and Back to rides link
+		await renderRouteInMode(page, '/ride/new', colorMode);
+		const rideNewMetrics = await page.evaluate(() => {
+			const { measureControlContrast, parseCssColor } = globalThis.__wcagContrast;
+			const section = document.querySelector('main section');
+			const heading = section?.querySelector('h1');
+			const accentSpan = heading?.querySelector('span');
+			const paragraph = section?.querySelector('p');
+			const backLink = section?.querySelector('a[href="/ride"]');
+			if (!heading || !accentSpan || !paragraph || !backLink) return null;
+
+			const accentRgb = parseCssColor(getComputedStyle(accentSpan).color);
+			const headingRgb = parseCssColor(getComputedStyle(heading).color);
+			return {
+				headingContrast: measureControlContrast(heading).fgContrast,
+				accentContrast: measureControlContrast(accentSpan).fgContrast,
+				accentIsDistinctYellow: accentRgb.r > 0.8 && accentRgb.g > 0.7 && accentRgb.b < 0.3,
+				headingIsLight: headingRgb.r > 0.9 && headingRgb.g > 0.9 && headingRgb.b > 0.9,
+				paragraphContrast: measureControlContrast(paragraph).fgContrast,
+				backLinkContrast: measureControlContrast(backLink).fgContrast
+			};
+		});
+
+		assert.ok(rideNewMetrics, `Expected /ride/new gate elements in ${colorMode} mode`);
+		assert.ok(
+			rideNewMetrics.headingContrast >= 4.5,
+			`/ride/new (${colorMode}) h1 contrast ${rideNewMetrics.headingContrast}:1 must be >= 4.5:1`
+		);
+		assert.equal(
+			rideNewMetrics.headingIsLight,
+			true,
+			`/ride/new (${colorMode}) h1 must render light text over dark hero`
+		);
+		assert.ok(
+			rideNewMetrics.accentContrast >= 4.5,
+			`/ride/new (${colorMode}) h1 span accent contrast ${rideNewMetrics.accentContrast}:1 must be >= 4.5:1`
+		);
+		assert.equal(
+			rideNewMetrics.accentIsDistinctYellow,
+			true,
+			`/ride/new (${colorMode}) nested "event" span must stay yellow (not overridden by text-surface-50!)`
+		);
+		assert.ok(
+			rideNewMetrics.paragraphContrast >= 4.5,
+			`/ride/new (${colorMode}) paragraph contrast ${rideNewMetrics.paragraphContrast}:1 must be >= 4.5:1`
+		);
+		assert.ok(
+			rideNewMetrics.backLinkContrast >= 4.5,
+			`/ride/new (${colorMode}) Back to rides link contrast ${rideNewMetrics.backLinkContrast}:1 must be >= 4.5:1`
+		);
+
+		// 2. /ride/widget Reset button
+		await renderRouteInMode(page, '/ride/widget', colorMode);
+		const resetMetrics = await page.evaluate(() => {
+			const { measureControlContrast } = globalThis.__wcagContrast;
+			const resetBtn = Array.from(document.querySelectorAll('button')).find(
+				(btn) => (btn.textContent || '').trim() === 'Reset'
+			);
+			return resetBtn ? measureControlContrast(resetBtn) : null;
+		});
+		assert.ok(resetMetrics, `Expected Reset button on /ride/widget (${colorMode})`);
+		assert.ok(
+			resetMetrics.fgContrast >= 4.5,
+			`/ride/widget (${colorMode}) Reset button text contrast ${resetMetrics.fgContrast}:1 must be >= 4.5:1`
+		);
+		assert.ok(
+			resetMetrics.effectiveBoundaryContrast >= 3.0,
+			`/ride/widget (${colorMode}) Reset button boundary contrast ${resetMetrics.effectiveBoundaryContrast}:1 must be >= 3.0:1`
+		);
+
+		// 3. RideEditor Required badges, Hosting heading/description, and inactive roster tabs
+		await renderRouteInMode(page, '/ride/sample-ride/manage', colorMode);
+		const editorDetailsMetrics = await page.evaluate(() => {
+			const { measureControlContrast, isElementVisible } = globalThis.__wcagContrast;
+			const requiredBadges = Array.from(document.querySelectorAll('span')).filter(
+				(el) => (el.textContent || '').trim() === 'Required' && isElementVisible(el)
+			);
+			const hostingHeading = Array.from(document.querySelectorAll('div')).find(
+				(el) =>
+					el.children.length === 0 &&
+					(el.textContent || '').trim() === 'Hosting' &&
+					isElementVisible(el)
+			);
+			const hostingDesc = hostingHeading?.nextElementSibling;
+			return {
+				requiredCount: requiredBadges.length,
+				requiredContrasts: requiredBadges.map((el) => measureControlContrast(el).fgContrast),
+				hostingHeadingContrast: hostingHeading
+					? measureControlContrast(hostingHeading).fgContrast
+					: 0,
+				hostingDescContrast: hostingDesc ? measureControlContrast(hostingDesc).fgContrast : 0
+			};
+		});
+
+		assert.equal(
+			editorDetailsMetrics.requiredCount,
+			4,
+			`Expected 4 visible Required badges in RideEditor (${colorMode})`
+		);
+		for (let i = 0; i < editorDetailsMetrics.requiredContrasts.length; i += 1) {
+			assert.ok(
+				editorDetailsMetrics.requiredContrasts[i] >= 4.5,
+				`RideEditor (${colorMode}) Required badge #${i} contrast ${editorDetailsMetrics.requiredContrasts[i]}:1 must be >= 4.5:1`
+			);
+		}
+		assert.ok(
+			editorDetailsMetrics.hostingHeadingContrast >= 4.5,
+			`RideEditor (${colorMode}) Hosting heading contrast ${editorDetailsMetrics.hostingHeadingContrast}:1 must be >= 4.5:1`
+		);
+		assert.ok(
+			editorDetailsMetrics.hostingDescContrast >= 4.5,
+			`RideEditor (${colorMode}) Hosting description contrast ${editorDetailsMetrics.hostingDescContrast}:1 must be >= 4.5:1`
+		);
+
+		// Switch to Hosts and Participants tab to verify inactive Going / Cancelled roster tabs (idle & hover)
+		await page.getByRole('button', { name: 'Hosts and Participants' }).click();
+		await page.waitForTimeout(50);
+
+		const rosterGroup = page.getByRole('group', {
+			name: 'Filter occurrence roster by RSVP status'
+		});
+		const goingTab = rosterGroup.getByRole('button', { name: /Going/i });
+		const cancelledTab = rosterGroup.getByRole('button', { name: /Cancelled/i });
+
+		// Initially Going is active and Cancelled is inactive
+		const cancelledIdle = await cancelledTab.evaluate((el) =>
+			globalThis.__wcagContrast.measureControlContrast(el)
+		);
+		assert.ok(
+			cancelledIdle.fgContrast >= 4.5,
+			`RideEditor (${colorMode}) inactive Cancelled tab idle contrast ${cancelledIdle.fgContrast}:1 must be >= 4.5:1`
+		);
+		await cancelledTab.hover();
+		const cancelledHover = await cancelledTab.evaluate((el) =>
+			globalThis.__wcagContrast.measureControlContrast(el)
+		);
+		assert.ok(
+			cancelledHover.fgContrast >= 4.5,
+			`RideEditor (${colorMode}) inactive Cancelled tab hover contrast ${cancelledHover.fgContrast}:1 must be >= 4.5:1`
+		);
+
+		// Click Cancelled so Going becomes inactive
+		await cancelledTab.click();
+		await page.waitForTimeout(40);
+		const goingIdle = await goingTab.evaluate((el) =>
+			globalThis.__wcagContrast.measureControlContrast(el)
+		);
+		assert.ok(
+			goingIdle.fgContrast >= 4.5,
+			`RideEditor (${colorMode}) inactive Going tab idle contrast ${goingIdle.fgContrast}:1 must be >= 4.5:1`
+		);
+		await goingTab.hover();
+		const goingHover = await goingTab.evaluate((el) =>
+			globalThis.__wcagContrast.measureControlContrast(el)
+		);
+		assert.ok(
+			goingHover.fgContrast >= 4.5,
+			`RideEditor (${colorMode}) inactive Going tab hover contrast ${goingHover.fgContrast}:1 must be >= 4.5:1`
+		);
+	}
+
+	// 4. Mobile 390x844 viewport check for /ride/new CTA wrapping, vertical gap, and centered alignment
+	await page.setViewportSize({ width: 390, height: 844 });
+	await renderRouteInMode(page, '/ride/new', 'light');
+	const mobileCtaLayout = await page.evaluate(() => {
+		const section = document.querySelector('main section');
+		const loginBtn = section?.querySelector('button');
+		const backLink = section?.querySelector('a[href="/ride"]');
+		if (!loginBtn || !backLink) return null;
+		const a = loginBtn.getBoundingClientRect();
+		const b = backLink.getBoundingClientRect();
+		const centerA = a.left + a.width / 2;
+		const centerB = b.left + b.width / 2;
+		return {
+			verticalGap: Number((b.top - a.bottom).toFixed(2)),
+			centerOffset: Number(Math.abs(centerA - centerB).toFixed(2))
+		};
+	});
+
+	assert.ok(mobileCtaLayout, 'Expected /ride/new CTA controls on 390x844 viewport');
+	assert.ok(
+		mobileCtaLayout.verticalGap >= 10,
+		`/ride/new mobile CTA vertical gap ${mobileCtaLayout.verticalGap}px must be >= 10px (gap-3)`
+	);
+	assert.ok(
+		mobileCtaLayout.centerOffset <= 2,
+		`/ride/new mobile CTA center offset ${mobileCtaLayout.centerOffset}px must be <= 2px (centered)`
+	);
 
 	await context.close();
 });
