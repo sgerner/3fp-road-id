@@ -9900,8 +9900,9 @@ test('Presence Studio and Email Studio consolidate website domains: flat paused 
 					}
 				}
 			});
-			const adminSendersPanel =
-				adminRender.body.split('id="email-panel-senders"')[1] || adminRender.body;
+			const adminSendersPanel = (
+				adminRender.body.split('id="email-panel-senders"')[1] || adminRender.body
+			).split('<dialog')[0];
 			assert.doesNotMatch(
 				adminSendersPanel,
 				/preset-tonal-/,
@@ -9952,8 +9953,9 @@ test('Presence Studio and Email Studio consolidate website domains: flat paused 
 					}
 				}
 			});
-			const ownerSendersPanel =
-				ownerRender.body.split('id="email-panel-senders"')[1] || ownerRender.body;
+			const ownerSendersPanel = (
+				ownerRender.body.split('id="email-panel-senders"')[1] || ownerRender.body
+			).split('<dialog')[0];
 			assert.doesNotMatch(ownerSendersPanel, /preset-tonal-/);
 			assert.match(
 				ownerSendersPanel,

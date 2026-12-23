@@ -133,7 +133,7 @@
 				<figure
 					class="not-prose bg-surface-900 border-surface-800 text-surface-50 my-6 border-2 p-3 sm:p-6"
 				>
-					<div class="grid gap-2 sm:grid-cols-3">
+					<div role="group" aria-label="Map error examples" class="grid gap-2 sm:grid-cols-3">
 						{#each cases as item, i (item.label)}
 							<button type="button" aria-pressed={selected === i} onclick={() => (selected = i)}
 								>{item.label}</button
@@ -201,14 +201,19 @@
 					turn. If you need someone to clear glass or repair pavement, contact the crew responsible for
 					the street.
 				</p>
-				<table class="w-full table-fixed">
-					<thead
-						><tr><th scope="col">What’s wrong?</th><th scope="col">Where to report it</th></tr
+				<!-- svelte-ignore a11y_no_redundant_roles -->
+				<table role="table" class="w-full table-fixed">
+					<thead role="rowgroup"
+						><tr role="row"
+							><th scope="col" role="columnheader">What’s wrong?</th><th
+								scope="col"
+								role="columnheader">Where to report it</th
+							></tr
 						></thead
 					>
-					<tbody>
-						<tr
-							><th scope="row">Google Maps shows the wrong road</th><td
+					<tbody role="rowgroup">
+						<tr role="row"
+							><th scope="row" role="rowheader">Google Maps shows the wrong road</th><td role="cell"
 								>On a computer, select the affected stretch in <a href="https://www.google.com/maps"
 									>Google Maps</a
 								>. For a missing road, closure or incorrect one-way restriction, follow
@@ -217,8 +222,8 @@
 								>.</td
 							></tr
 						>
-						<tr
-							><th scope="row">Google Maps suggests a bad turn</th><td
+						<tr role="row"
+							><th scope="row" role="rowheader">Google Maps suggests a bad turn</th><td role="cell"
 								>Recreate the cycling route on a computer. Open the route details, choose <strong
 									>Send Product Feedback</strong
 								>
@@ -228,8 +233,8 @@
 								> is available in some regions.</td
 							></tr
 						>
-						<tr
-							><th scope="row">Apple Maps is missing a path</th><td
+						<tr role="row"
+							><th scope="row" role="rowheader">Apple Maps is missing a path</th><td role="cell"
 								>On iPhone, press and hold where the path begins. Scroll to the bottom of the pin’s
 								card and tap <strong>Report Something Missing</strong>. See
 								<a
@@ -238,16 +243,18 @@
 								> for other issues.</td
 							></tr
 						>
-						<tr
-							><th scope="row">OpenStreetMap shows the wrong lane type</th><td
+						<tr role="row"
+							><th scope="row" role="rowheader">OpenStreetMap shows the wrong lane type</th><td
+								role="cell"
 								><a href="https://www.openstreetmap.org/note/new"
 									>Add a public note on OpenStreetMap</a
 								>. Zoom in and move the marker to the exact change. Tell local mappers where the
 								barrier ends and paint begins. Leave out personal details.</td
 							></tr
 						>
-						<tr
-							><th scope="row">Ride with GPS shows the wrong surface</th><td
+						<tr role="row"
+							><th scope="row" role="rowheader">Ride with GPS shows the wrong surface</th><td
+								role="cell"
 								>Check <a
 									href="https://support.ridewithgps.com/hc/en-us/articles/4419010818203-OSM-Map-Data"
 									>how Ride with GPS uses OpenStreetMap</a
@@ -256,8 +263,8 @@
 								and its actual surface.</td
 							></tr
 						>
-						<tr
-							><th scope="row">A club route has a bad turn</th><td
+						<tr role="row"
+							><th scope="row" role="rowheader">A club route has a bad turn</th><td role="cell"
 								>Send the ride leader the route link and turn number. A saved route can still
 								contain an old instruction after the map changes. Ask the leader to check the turn
 								list and share a corrected route. <a href="#clubs"
@@ -265,8 +272,9 @@
 								>.</td
 							></tr
 						>
-						<tr
-							><th scope="row">Glass, potholes or a blocked lane</th><td
+						<tr role="row"
+							><th scope="row" role="rowheader">Glass, potholes or a blocked lane</th><td
+								role="cell"
 								>For nonemergency street repairs, <a href="#city"
 									>find the city’s reporting options</a
 								>. For a trail, check the managing park’s website. Include the nearest address and

@@ -23,6 +23,7 @@
 	import GroupStripePaymentCard from '#lib/components/groups/GroupStripePaymentCard.svelte';
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 	import RovingTab from '#lib/components/ui/RovingTab.svelte';
 	import RovingTabList from '#lib/components/ui/RovingTabList.svelte';
@@ -258,6 +259,91 @@
 	/** @type {boolean | null} */
 	let ownerPaymentEmailsOverride = $state(null);
 	let savingOwnerPaymentEmails = $state(false);
+	let confirmDialogOpen = $state(false);
+	/**
+	 * @type {{
+	 *   title: string;
+	 *   description: string;
+	 *   details: Array<{ label: string; value: string }>;
+	 *   warning: string;
+	 *   confirmLabel: string;
+	 *   busyLabel: string;
+	 *   cancelLabel: string;
+	 *   tone: 'danger' | 'warning' | 'primary';
+	 *   returnFocusEl: HTMLElement | null;
+	 *   onConfirm: () => void | Promise<void>;
+	 * }}
+	 */
+	let confirmDialogConfig = $state({
+		title: '',
+		description: '',
+		details: [],
+		warning: '',
+		confirmLabel: 'Confirm',
+		busyLabel: '',
+		cancelLabel: 'Cancel',
+		tone: 'danger',
+		returnFocusEl: null,
+		onConfirm: () => {}
+	});
+
+	/**
+	 * @param {Event | null | undefined} [event]
+	 * @returns {HTMLElement | null}
+	 */
+	function resolveTriggerElement(event) {
+		if (event?.currentTarget instanceof HTMLElement) {
+			return event.currentTarget;
+		}
+		if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+			return document.activeElement;
+		}
+		return null;
+	}
+
+	/**
+	 * @param {string} elementId
+	 */
+	function setConfirmReturnFocus(elementId) {
+		if (typeof document === 'undefined') return;
+		const target = document.getElementById(elementId);
+		if (target instanceof HTMLElement) {
+			confirmDialogConfig = {
+				...confirmDialogConfig,
+				returnFocusEl: target
+			};
+		}
+	}
+
+	/**
+	 * @param {{
+	 *   title: string;
+	 *   description?: string;
+	 *   details?: Array<{ label: string; value: string }>;
+	 *   warning?: string;
+	 *   confirmLabel?: string;
+	 *   busyLabel?: string;
+	 *   cancelLabel?: string;
+	 *   tone?: 'danger' | 'warning' | 'primary';
+	 *   returnFocusEl?: HTMLElement | null;
+	 *   onConfirm: () => void | Promise<void>;
+	 * }} config
+	 */
+	function openConfirmDialog(config) {
+		confirmDialogConfig = {
+			title: config.title,
+			description: config.description || '',
+			details: Array.isArray(config.details) ? config.details : [],
+			warning: config.warning || '',
+			confirmLabel: config.confirmLabel || 'Confirm',
+			busyLabel: config.busyLabel || '',
+			cancelLabel: config.cancelLabel || 'Cancel',
+			tone: config.tone || 'danger',
+			returnFocusEl: config.returnFocusEl ?? null,
+			onConfirm: config.onConfirm
+		};
+		confirmDialogOpen = true;
+	}
 	let ownerPaymentEmailsNotice = $state('');
 	let ownerPaymentEmailsError = $state('');
 	const ownerPaymentEmailsEnabled = $derived(
@@ -1123,43 +1209,41 @@
 
 	/**
 	 * @param {any} tierId
+	 * @param {Event | null} [event]
 	 */
-	function deleteTier(tierId) {
-		if (
-			typeof window !== 'undefined' &&
-			!window.confirm(
-				'Remove this tier from your setup draft? Changes take effect when you click Save Program and Tiers.'
-			)
-		) {
-			return;
-		}
-
+	function deleteTier(tierId, event = null) {
 		const idStr = String(tierId || '');
-		const remaining = tiers.filter((tier) => tier.id !== idStr);
-		tiers = remaining;
-		clearTierPriceDraftsForId(idStr);
+		const targetTier = tiers.find((tier) => tier.id === idStr);
+		const tierName = String(targetTier?.name || '').trim() || 'Untitled tier';
 
-		if (program.default_tier_id === idStr) {
-			const fallbackDefault = remaining.find((tier) => tier.is_active !== false)?.id || null;
-			selectDefaultTier(fallbackDefault);
-		}
-		if (idStr && !idStr.startsWith('draft-') && !deletedTierIds.includes(idStr)) {
-			deletedTierIds = [...deletedTierIds, idStr];
-		}
-		setMessage('Tier removal staged — click Save Program and Tiers to publish.');
+		openConfirmDialog({
+			title: 'Remove membership tier?',
+			description:
+				'Remove this tier from your setup draft? Changes take effect when you click Save Program and Tiers.',
+			details: [{ label: 'Tier', value: tierName }],
+			confirmLabel: 'Remove tier',
+			cancelLabel: 'Cancel',
+			tone: 'danger',
+			returnFocusEl: resolveTriggerElement(event),
+			onConfirm: () => {
+				const remaining = tiers.filter((tier) => tier.id !== idStr);
+				tiers = remaining;
+				clearTierPriceDraftsForId(idStr);
+
+				if (program.default_tier_id === idStr) {
+					const fallbackDefault = remaining.find((tier) => tier.is_active !== false)?.id || null;
+					selectDefaultTier(fallbackDefault);
+				}
+				if (idStr && !idStr.startsWith('draft-') && !deletedTierIds.includes(idStr)) {
+					deletedTierIds = [...deletedTierIds, idStr];
+				}
+				setConfirmReturnFocus('membership-tiers-heading');
+				setMessage('Tier removal staged — click Save Program and Tiers to publish.');
+			}
+		});
 	}
 
-	function installDefaultTiers() {
-		if (
-			tiers.length > 0 &&
-			typeof window !== 'undefined' &&
-			!window.confirm(
-				'Stage the starter tier catalog in your draft? Matching tiers will be updated and missing tiers will be added until you click Save Program and Tiers.'
-			)
-		) {
-			return;
-		}
-
+	function applyDefaultTiers() {
 		const nextTiers = tiers.map((tier, idx) => normalizeLocalTier(tier, idx));
 		let createdCount = 0;
 		let updatedCount = 0;
@@ -1220,6 +1304,34 @@
 		);
 	}
 
+	/**
+	 * @param {Event | null} [event]
+	 */
+	function installDefaultTiers(event = null) {
+		if (tiers.length > 0) {
+			openConfirmDialog({
+				title: 'Import starter tiers?',
+				description:
+					'Stage the starter tier catalog in your draft? Matching tiers will be updated and missing tiers will be added until you click Save Program and Tiers.',
+				details: [
+					{
+						label: 'Existing tiers',
+						value: `${tiers.length} ${tiers.length === 1 ? 'tier' : 'tiers'}`
+					}
+				],
+				confirmLabel: 'Import starter tiers',
+				cancelLabel: 'Cancel',
+				tone: 'warning',
+				returnFocusEl: resolveTriggerElement(event),
+				onConfirm: () => {
+					applyDefaultTiers();
+				}
+			});
+			return;
+		}
+		applyDefaultTiers();
+	}
+
 	function createField() {
 		const trimmedLabel = String(newField.label || '').trim();
 		if (!trimmedLabel) {
@@ -1274,22 +1386,32 @@
 
 	/**
 	 * @param {any} fieldId
+	 * @param {Event | null} [event]
 	 */
-	function deleteField(fieldId) {
-		if (
-			typeof window !== 'undefined' &&
-			!window.confirm(
-				'Remove this custom question from your setup draft? Questions with submitted answers are retired (marked Inactive) so historical application answers remain intact.'
-			)
-		) {
-			return;
-		}
+	function deleteField(fieldId, event = null) {
 		const idStr = String(fieldId || '');
-		formFields = formFields.filter((field) => field.id !== idStr);
-		if (idStr && !idStr.startsWith('draft-') && !deletedFieldIds.includes(idStr)) {
-			deletedFieldIds = [...deletedFieldIds, idStr];
-		}
-		setMessage('Question removal staged — click Save Program and Tiers to publish.');
+		const targetField = formFields.find((field) => field.id === idStr);
+		const fieldLabel = String(targetField?.label || '').trim() || 'Untitled question';
+
+		openConfirmDialog({
+			title: 'Remove custom question?',
+			description:
+				'Remove this custom question from your setup draft? Questions with submitted answers are retired (marked Inactive) so historical application answers remain intact.',
+			details: [{ label: 'Question', value: fieldLabel }],
+			warning: 'Changes take effect when you click Save Program and Tiers.',
+			confirmLabel: 'Remove question',
+			cancelLabel: 'Cancel',
+			tone: 'danger',
+			returnFocusEl: resolveTriggerElement(event),
+			onConfirm: () => {
+				formFields = formFields.filter((field) => field.id !== idStr);
+				if (idStr && !idStr.startsWith('draft-') && !deletedFieldIds.includes(idStr)) {
+					deletedFieldIds = [...deletedFieldIds, idStr];
+				}
+				setConfirmReturnFocus('custom-questions-heading');
+				setMessage('Question removal staged — click Save Program and Tiers to publish.');
+			}
+		});
 	}
 
 	/**
@@ -2075,7 +2197,7 @@
 		<!-- Tiers Setup -->
 		<section class="card" aria-labelledby="membership-tiers-heading">
 			<div class="card-accent success" aria-hidden="true"></div>
-			<div id="membership-tiers-heading">
+			<div id="membership-tiers-heading" tabindex="-1">
 				<ManageCardHeader
 					title="Membership Tiers"
 					titleClass="text-[0.9375rem] font-semibold tracking-tight"
@@ -2238,7 +2360,7 @@
 										class="btn-text danger"
 										aria-label={`Delete ${tier.name || 'tier'}`}
 										disabled={busy}
-										onclick={() => deleteTier(tier.id)}
+										onclick={(event) => deleteTier(tier.id, event)}
 									>
 										<IconTrash class="h-4 w-4" />
 									</button>
@@ -2370,7 +2492,7 @@
 			aria-labelledby="custom-questions-heading"
 		>
 			<div class="card-accent warning" aria-hidden="true"></div>
-			<div id="custom-questions-heading">
+			<div id="custom-questions-heading" tabindex="-1">
 				<ManageCardHeader
 					title="Custom Questions"
 					titleClass="text-[0.9375rem] font-semibold tracking-tight"
@@ -2535,7 +2657,7 @@
 											class="btn-text danger"
 											aria-label={`Delete question ${field.label || index + 1}`}
 											disabled={busy}
-											onclick={() => deleteField(field.id)}
+											onclick={(event) => deleteField(field.id, event)}
 										>
 											<IconTrash class="h-4 w-4" />
 										</button>
@@ -2751,6 +2873,24 @@
 		</div>
 	</TabPanelShell>
 </div>
+
+<ConfirmDialog
+	bind:open={confirmDialogOpen}
+	title={confirmDialogConfig.title}
+	description={confirmDialogConfig.description}
+	details={confirmDialogConfig.details}
+	warning={confirmDialogConfig.warning}
+	confirmLabel={confirmDialogConfig.confirmLabel}
+	busyLabel={confirmDialogConfig.busyLabel}
+	cancelLabel={confirmDialogConfig.cancelLabel}
+	tone={confirmDialogConfig.tone}
+	{busy}
+	returnFocusEl={confirmDialogConfig.returnFocusEl}
+	onCancel={() => {
+		confirmDialogOpen = false;
+	}}
+	onConfirm={confirmDialogConfig.onConfirm}
+/>
 
 <style>
 	.membership-manage {

@@ -1830,7 +1830,7 @@
 								<span class="label mb-1 flex items-center justify-between gap-2">
 									<span>Ride title</span>
 									<span
-										class="text-primary-500 text-[0.7rem] font-black tracking-[0.14em] uppercase"
+										class="bg-primary-500 text-surface-950 px-1.5 py-0.5 text-[0.7rem] font-black tracking-[0.14em] uppercase"
 										>Required</span
 									>
 								</span>
@@ -1896,8 +1896,8 @@
 							<div class="border-surface-800 min-w-0 space-y-4 border-y py-4 md:col-span-2">
 								<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
 									<div class="min-w-0 space-y-1">
-										<div class="text-surface-100 text-sm font-bold">Hosting</div>
-										<p class="text-surface-300 m-0 text-xs">
+										<div class="text-surface-900-100 text-sm font-bold">Hosting</div>
+										<p class="text-surface-700-300 m-0 text-xs">
 											{#if isHostedMode}
 												Host under your name, attach a managed organization, or request sponsorship.
 											{:else}
@@ -2173,7 +2173,7 @@
 								<span class="label mb-1 flex items-center justify-between gap-2">
 									<span>Start</span>
 									<span
-										class="text-primary-500 text-[0.7rem] font-black tracking-[0.14em] uppercase"
+										class="bg-primary-500 text-surface-950 px-1.5 py-0.5 text-[0.7rem] font-black tracking-[0.14em] uppercase"
 										>Required</span
 									>
 								</span>
@@ -2192,7 +2192,7 @@
 								<span class="label mb-1 flex items-center justify-between gap-2">
 									<span>End</span>
 									<span
-										class="text-primary-500 text-[0.7rem] font-black tracking-[0.14em] uppercase"
+										class="bg-primary-500 text-surface-950 px-1.5 py-0.5 text-[0.7rem] font-black tracking-[0.14em] uppercase"
 										>Required</span
 									>
 								</span>
@@ -2211,7 +2211,7 @@
 								<span class="label mb-1 flex items-center justify-between gap-2">
 									<span>Start location</span>
 									<span
-										class="text-primary-500 text-[0.7rem] font-black tracking-[0.14em] uppercase"
+										class="bg-primary-500 text-surface-950 px-1.5 py-0.5 text-[0.7rem] font-black tracking-[0.14em] uppercase"
 										>Required</span
 									>
 								</span>
@@ -2857,7 +2857,7 @@
 										class={`flex min-h-11 items-center gap-2 border-b-4 px-3.5 py-2 text-xs font-black tracking-wide uppercase transition-colors ${
 											rosterStatusFilter === 'going'
 												? 'border-primary-500 bg-primary-500 text-surface-950'
-												: 'text-surface-200 hover:border-surface-500 hover:text-surface-50 border-transparent'
+												: 'text-surface-700-300 hover:text-surface-950-50 hover:border-surface-500 border-transparent'
 										}`}
 										onclick={() => (rosterStatusFilter = 'going')}
 									>
@@ -2872,7 +2872,7 @@
 										class={`flex min-h-11 items-center gap-2 border-b-4 px-3.5 py-2 text-xs font-black tracking-wide uppercase transition-colors ${
 											rosterStatusFilter === 'cancelled'
 												? 'border-primary-500 bg-primary-500 text-surface-950'
-												: 'text-surface-200 hover:border-surface-500 hover:text-surface-50 border-transparent'
+												: 'text-surface-700-300 hover:text-surface-950-50 hover:border-surface-500 border-transparent'
 										}`}
 										onclick={() => (rosterStatusFilter = 'cancelled')}
 									>

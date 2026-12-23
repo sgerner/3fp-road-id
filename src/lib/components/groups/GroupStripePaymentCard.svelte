@@ -1,4 +1,5 @@
 <script>
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import ManageActionRow from './ManageActionRow.svelte';
 
 	let {
@@ -17,6 +18,9 @@
 
 	let localDisconnected = $state(false);
 	let busy = $state(false);
+	let disconnectConfirmOpen = $state(false);
+	/** @type {HTMLButtonElement | null} */
+	let disconnectBtnEl = $state(null);
 	let errorMessage = $state('');
 	let blockedTitle = $state('Stripe disconnect blocked');
 	let blockedReason = $state('');
@@ -110,7 +114,8 @@
 		window.location.href = `/api/donations/connect/start?${params.toString()}`;
 	}
 
-	async function disconnectStripe() {
+	function requestDisconnectStripe() {
+		if (busy) return;
 		errorMessage = '';
 		statusMessage = '';
 
@@ -125,9 +130,23 @@
 			return;
 		}
 
-		if (typeof window !== 'undefined') {
-			const confirmed = window.confirm('Disconnect this group Stripe account?');
-			if (!confirmed) return;
+		disconnectConfirmOpen = true;
+	}
+
+	async function disconnectStripe() {
+		if (busy) return;
+		errorMessage = '';
+		statusMessage = '';
+
+		if (hasActiveBilling) {
+			blockedTitle = 'Stripe disconnect blocked';
+			blockedReason =
+				billingGuard?.disconnect_block_reason ||
+				billingGuard?.block_reason ||
+				effectiveConnection?.disconnect_block_reason ||
+				buildLocalBlockMessage('disconnect');
+			blockedManageUrl = defaultManageUrl;
+			return;
 		}
 
 		busy = true;
@@ -237,10 +256,11 @@
 				</button>
 				{#if connected}
 					<button
+						bind:this={disconnectBtnEl}
 						type="button"
 						class="btn preset-outlined-error-500"
 						disabled={busy}
-						onclick={disconnectStripe}
+						onclick={requestDisconnectStripe}
 					>
 						{busy ? 'Disconnecting…' : 'Disconnect'}
 					</button>
@@ -281,3 +301,21 @@
 		{/if}
 	</div>
 </div>
+
+<ConfirmDialog
+	bind:open={disconnectConfirmOpen}
+	title="Disconnect Stripe account?"
+	description="Disconnect this group's Stripe account? New donations and paid membership charges will stop until another Stripe account is connected."
+	details={accountLabel ? [{ label: 'Stripe account', value: accountLabel }] : []}
+	warning="You can reconnect a Stripe account later from Payments & Stripe."
+	confirmLabel="Disconnect Stripe"
+	busyLabel="Disconnecting…"
+	cancelLabel="Cancel"
+	tone="danger"
+	{busy}
+	returnFocusEl={disconnectBtnEl}
+	onCancel={() => {
+		disconnectConfirmOpen = false;
+	}}
+	onConfirm={disconnectStripe}
+/>
