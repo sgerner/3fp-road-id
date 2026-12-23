@@ -39,6 +39,7 @@
 	import IconTrash from '@lucide/svelte/icons/trash';
 	import IconType from '@lucide/svelte/icons/type';
 	import CoverMediaField from '#lib/components/ai/CoverMediaField.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import PositionAssignmentBar from '#lib/components/ui/PositionAssignmentBar.svelte';
@@ -285,6 +286,71 @@
 	let localError = $state('');
 	let groupSearch = $state('');
 	let submitting = $state(false);
+	/** @type {HTMLFormElement | null} */
+	let presenceFormEl = $state(null);
+	/** @type {HTMLFormElement | null} */
+	let deleteGroupFormEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let resetStudioSubmitBtnEl = $state(null);
+	let deleteGroupConfirmed = false;
+	/** @type {Record<string, boolean>} */
+	let removingOwnerIds = $state({});
+	/** @type {Record<string, boolean>} */
+	let revokingInviteIds = $state({});
+
+	/**
+	 * @typedef {{
+	 *   title: string;
+	 *   description?: string;
+	 *   details?: Array<{ label: string; value: string }>;
+	 *   warning?: string;
+	 *   confirmLabel?: string;
+	 *   busyLabel?: string;
+	 *   cancelLabel?: string;
+	 *   tone?: 'danger' | 'warning' | 'primary';
+	 *   returnFocusEl?: HTMLElement | null;
+	 *   onConfirm: () => void | Promise<void>;
+	 * }} ConfirmDialogState
+	 */
+
+	let confirmDialogOpen = $state(false);
+	/** @type {ConfirmDialogState} */
+	let confirmDialogConfig = $state({
+		title: 'Confirm action',
+		description: '',
+		details: [],
+		warning: '',
+		confirmLabel: 'Confirm',
+		busyLabel: '',
+		cancelLabel: 'Cancel',
+		tone: 'danger',
+		returnFocusEl: null,
+		onConfirm: () => {}
+	});
+
+	/**
+	 * @param {ConfirmDialogState} config
+	 */
+	function openConfirmDialog(config) {
+		confirmDialogConfig = {
+			title: config.title,
+			description: config.description || '',
+			details: Array.isArray(config.details) ? config.details : [],
+			warning: config.warning || '',
+			confirmLabel: config.confirmLabel || 'Confirm',
+			busyLabel: config.busyLabel || '',
+			cancelLabel: config.cancelLabel || 'Cancel',
+			tone: config.tone || 'danger',
+			returnFocusEl:
+				config.returnFocusEl instanceof HTMLElement
+					? config.returnFocusEl
+					: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+						? document.activeElement
+						: null,
+			onConfirm: config.onConfirm
+		};
+		confirmDialogOpen = true;
+	}
 	let refreshingPalette = $state(false);
 	let sponsorFileRevision = $state(0);
 	/** @type {Record<string, string>} */
@@ -850,11 +916,25 @@
 		syncViewFromUrl('profile');
 	}
 
-	function discardPendingChanges() {
-		if (!dirty || !window.confirm('Discard all unpublished changes in this session?')) return;
-		syncStudioStateFromData();
-		localNotice = 'Reverted to last published state.';
-		localError = '';
+	/**
+	 * @param {HTMLElement | null} [triggerEl]
+	 */
+	function discardPendingChanges(triggerEl = null) {
+		if (!dirty || submitting) return;
+		openConfirmDialog({
+			title: 'Discard unpublished changes?',
+			description:
+				'Discard all unpublished changes in this session? Your edits will revert to the last published state.',
+			confirmLabel: 'Discard changes',
+			cancelLabel: 'Keep editing',
+			tone: 'warning',
+			returnFocusEl: triggerEl,
+			onConfirm: () => {
+				syncStudioStateFromData();
+				localNotice = 'Reverted to last published state.';
+				localError = '';
+			}
+		});
 	}
 
 	function enhancePresenceStudioForm({ action, formData, cancel }) {
@@ -1387,9 +1467,36 @@
 		});
 	}
 
-	async function removeOwner(uid, email) {
+	/**
+	 * @param {string} uid
+	 * @param {string} email
+	 * @param {HTMLElement | null} [triggerEl]
+	 */
+	function requestRemoveOwner(uid, email, triggerEl = null) {
+		if (!uid || removingOwnerIds[uid]) return;
 		const label = email || uid;
-		if (!window.confirm(`Remove owner ${label}?`)) return;
+		openConfirmDialog({
+			title: 'Remove group owner?',
+			description: `Remove ${label} from this group's owners? They will lose access to manage this group.`,
+			details: [{ label: 'Owner', value: label }],
+			warning: 'They will need a new invitation to regain owner access.',
+			confirmLabel: 'Remove owner',
+			busyLabel: 'Removing…',
+			cancelLabel: 'Cancel',
+			tone: 'danger',
+			returnFocusEl: triggerEl,
+			onConfirm: () => removeOwner(uid, email)
+		});
+	}
+
+	/**
+	 * @param {string} uid
+	 * @param {string} email
+	 */
+	async function removeOwner(uid, email) {
+		if (!uid || removingOwnerIds[uid]) return;
+		const label = email || uid;
+		removingOwnerIds = { ...removingOwnerIds, [uid]: true };
 		try {
 			const response = await fetch(`/api/groups/${data.group?.slug}/owners/remove`, {
 				method: 'POST',
@@ -1412,12 +1519,41 @@
 		} catch (error) {
 			ownerError = error?.message || 'Failed to remove owner.';
 			ownerSuccess = '';
+		} finally {
+			const { [uid]: _removed, ...rest } = removingOwnerIds;
+			removingOwnerIds = rest;
 		}
 	}
 
-	async function revokeOwnerInvite(inviteId, invitedEmail) {
+	/**
+	 * @param {string} inviteId
+	 * @param {string} invitedEmail
+	 * @param {HTMLElement | null} [triggerEl]
+	 */
+	function requestRevokeOwnerInvite(inviteId, invitedEmail, triggerEl = null) {
+		if (!inviteId || revokingInviteIds[inviteId]) return;
 		const label = invitedEmail || inviteId;
-		if (!window.confirm(`Revoke pending invitation for ${label}?`)) return;
+		openConfirmDialog({
+			title: 'Revoke owner invitation?',
+			description: `Revoke the pending owner invitation for ${label}? The invite link will stop working.`,
+			details: [{ label: 'Invited email', value: label }],
+			confirmLabel: 'Revoke invitation',
+			busyLabel: 'Revoking…',
+			cancelLabel: 'Cancel',
+			tone: 'warning',
+			returnFocusEl: triggerEl,
+			onConfirm: () => revokeOwnerInvite(inviteId, invitedEmail)
+		});
+	}
+
+	/**
+	 * @param {string} inviteId
+	 * @param {string} invitedEmail
+	 */
+	async function revokeOwnerInvite(inviteId, invitedEmail) {
+		if (!inviteId || revokingInviteIds[inviteId]) return;
+		const label = invitedEmail || inviteId;
+		revokingInviteIds = { ...revokingInviteIds, [inviteId]: true };
 		try {
 			const response = await fetch(`/api/groups/${data.group?.slug}/owners/invites/revoke`, {
 				method: 'POST',
@@ -1434,6 +1570,9 @@
 		} catch (error) {
 			ownerError = error?.message || 'Failed to revoke invitation.';
 			ownerSuccess = '';
+		} finally {
+			const { [inviteId]: _revoked, ...rest } = revokingInviteIds;
+			revokingInviteIds = rest;
 		}
 	}
 
@@ -1694,18 +1833,30 @@
 		}));
 	});
 
-	function applySiteTemplate(template) {
-		const confirmed = window.confirm(
-			`Apply the ${template.label} template? This updates website sections, colors, and page style in your draft while keeping your core identity, web address, partners, and connected features intact.`
-		);
-		if (!confirmed) return;
-		const templateConfig = buildGroupSiteTemplate(template.id, { group: liveGroupDraft });
-		// Keep Core Profile identity intact when applying a visual layout template
-		delete templateConfig.site_title;
-		delete templateConfig.site_tagline;
-		delete templateConfig.home_intro;
-		applyAiConfig(templateConfig, 'template');
-		localNotice = `${template.label} template staged. Personalize the sections, then publish when ready.`;
+	/**
+	 * @param {any} template
+	 * @param {HTMLElement | null} [triggerEl]
+	 */
+	function applySiteTemplate(template, triggerEl = null) {
+		openConfirmDialog({
+			title: `Apply ${template.label} template?`,
+			description:
+				'This updates website sections, colors, and page style in your draft while keeping your Core Profile identity, web address, partners, and connected features intact.',
+			details: [{ label: 'Template', value: template.label }],
+			confirmLabel: 'Apply template',
+			cancelLabel: 'Cancel',
+			tone: 'warning',
+			returnFocusEl: triggerEl,
+			onConfirm: () => {
+				const templateConfig = buildGroupSiteTemplate(template.id, { group: liveGroupDraft });
+				// Keep Core Profile identity intact when applying a visual layout template
+				delete templateConfig.site_title;
+				delete templateConfig.site_tagline;
+				delete templateConfig.home_intro;
+				applyAiConfig(templateConfig, 'template');
+				localNotice = `${template.label} template staged. Personalize the sections, then publish when ready.`;
+			}
+		});
 	}
 
 	function updatePageBlocks(nextBlocks) {
@@ -1840,17 +1991,36 @@
 		void restoreControlFocus(focusKey, { wait: tick });
 	}
 
-	function removeSelectedPage() {
+	/**
+	 * @param {HTMLElement | null} [triggerEl]
+	 */
+	function removeSelectedPage(triggerEl = null) {
 		const page = sitePages.find((candidate) => candidate.id === selectedPageId);
-		if (!page || page.is_home || !window.confirm(`Remove the ${page.title} page from this draft?`))
-			return;
-		sitePages = normalizeGroupSitePages(
-			sitePages.filter((candidate) => candidate.id !== page.id),
-			{ homeBlocks: sitePages[0]?.blocks || pageBlocks }
-		);
-		selectSitePage(sitePages[0]?.id || 'home');
-		editorResetVersion += 1;
-		localNotice = `${page.title} removed from the draft.`;
+		if (!page || page.is_home) return;
+		const details = [{ label: 'Page', value: page.title }];
+		if (page.slug) {
+			details.push({ label: 'Path', value: `/${page.slug}` });
+		}
+		openConfirmDialog({
+			title: 'Remove page from draft?',
+			description: `Remove the ${page.title} page from this website draft?`,
+			details,
+			confirmLabel: 'Remove page',
+			cancelLabel: 'Cancel',
+			tone: 'warning',
+			returnFocusEl: triggerEl,
+			onConfirm: () => {
+				const currentPage = sitePages.find((candidate) => candidate.id === page.id);
+				if (!currentPage || currentPage.is_home) return;
+				sitePages = normalizeGroupSitePages(
+					sitePages.filter((candidate) => candidate.id !== currentPage.id),
+					{ homeBlocks: sitePages[0]?.blocks || pageBlocks }
+				);
+				selectSitePage(sitePages[0]?.id || 'home');
+				editorResetVersion += 1;
+				localNotice = `${currentPage.title} removed from the draft.`;
+			}
+		});
 	}
 
 	function navigationItemMeta(item) {
@@ -1916,12 +2086,58 @@
 		void restoreControlFocus(focusKey, { wait: tick });
 	}
 
+	/**
+	 * @param {SubmitEvent} event
+	 */
 	function confirmDeleteGroup(event) {
-		if (!window.confirm('Hide this group from all public directory listings and websites?')) {
-			event.preventDefault();
+		if (deleteGroupConfirmed) {
+			deleteGroupConfirmed = false;
+			submitting = true;
 			return;
 		}
-		submitting = true;
+		event.preventDefault();
+		if (submitting) return;
+		const groupName = liveGroupDraft.name || data.group?.name || '';
+		openConfirmDialog({
+			title: 'Hide group from public display?',
+			description: 'Hide this group from all public directory listings and websites?',
+			details: groupName ? [{ label: 'Group', value: groupName }] : [],
+			warning:
+				'Public directory listings and custom website routes for this group will be unpublished.',
+			confirmLabel: 'Delete from display',
+			busyLabel: 'Hiding…',
+			cancelLabel: 'Cancel',
+			tone: 'danger',
+			returnFocusEl: event.submitter instanceof HTMLElement ? event.submitter : null,
+			onConfirm: () => {
+				if (!deleteGroupFormEl || submitting) return;
+				deleteGroupConfirmed = true;
+				submitting = true;
+				deleteGroupFormEl.requestSubmit();
+			}
+		});
+	}
+
+	/**
+	 * @param {HTMLElement | null} [triggerEl]
+	 */
+	function requestResetWebsiteCustomizations(triggerEl = null) {
+		if (submitting) return;
+		openConfirmDialog({
+			title: 'Reset website customizations?',
+			description:
+				'Reset every website customization back to defaults? Your Core Profile stays intact.',
+			warning: 'Custom website sections, pages, and theme styling will be restored to defaults.',
+			confirmLabel: 'Reset to defaults',
+			busyLabel: 'Resetting…',
+			cancelLabel: 'Cancel',
+			tone: 'danger',
+			returnFocusEl: triggerEl,
+			onConfirm: () => {
+				if (!presenceFormEl || !resetStudioSubmitBtnEl || submitting) return;
+				presenceFormEl.requestSubmit(resetStudioSubmitBtnEl);
+			}
+		});
 	}
 
 	beforeNavigate((navigation) => {
@@ -1953,6 +2169,7 @@
 </svelte:head>
 
 <form
+	bind:this={presenceFormEl}
 	id="presence-studio-form"
 	method="POST"
 	action="?/publish"
@@ -3152,9 +3369,11 @@
 											<button
 												type="button"
 												class="btn btn-sm preset-outlined-error-500"
-												onclick={() => removeOwner(owner.user_id, owner.email)}
+												disabled={Boolean(removingOwnerIds[owner.user_id])}
+												onclick={(event) =>
+													requestRemoveOwner(owner.user_id, owner.email, event.currentTarget)}
 											>
-												Remove
+												{removingOwnerIds[owner.user_id] ? 'Removing…' : 'Remove'}
 											</button>
 										{/if}
 									</li>
@@ -3177,9 +3396,15 @@
 											<button
 												type="button"
 												class="btn btn-sm preset-outlined-warning-500 shrink-0"
-												onclick={() => revokeOwnerInvite(invite.id, invite.invited_email)}
+												disabled={Boolean(revokingInviteIds[invite.id])}
+												onclick={(event) =>
+													requestRevokeOwnerInvite(
+														invite.id,
+														invite.invited_email,
+														event.currentTarget
+													)}
 											>
-												Revoke
+												{revokingInviteIds[invite.id] ? 'Revoking…' : 'Revoke'}
 											</button>
 										</li>
 									{/each}
@@ -3333,7 +3558,7 @@
 										<button
 											class="btn btn-sm preset-outlined-error-500 sm:ml-auto"
 											type="button"
-											onclick={removeSelectedPage}
+											onclick={(event) => removeSelectedPage(event.currentTarget)}
 										>
 											<IconTrash class="h-4 w-4" /> Remove page
 										</button>
@@ -3396,7 +3621,7 @@
 								<button
 									class="btn btn-sm preset-outlined-primary-500 hover:preset-filled-primary-500 w-full"
 									type="button"
-									onclick={() => applySiteTemplate(template)}
+									onclick={(event) => applySiteTemplate(template, event.currentTarget)}
 								>
 									Use this template
 								</button>
@@ -4133,10 +4358,19 @@
 								</p>
 							</div>
 						</div>
-						<form method="POST" action="?/delete" onsubmit={confirmDeleteGroup}>
-							<button type="submit" class="btn preset-filled-error-500 flex items-center gap-2">
+						<form
+							bind:this={deleteGroupFormEl}
+							method="POST"
+							action="?/delete"
+							onsubmit={confirmDeleteGroup}
+						>
+							<button
+								type="submit"
+								class="btn preset-filled-error-500 flex items-center gap-2"
+								disabled={submitting}
+							>
 								<IconTrash class="h-4 w-4" />
-								<span>Delete from display</span>
+								<span>{submitting ? 'Hiding…' : 'Delete from display'}</span>
 							</button>
 						</form>
 					</section>
@@ -4152,19 +4386,19 @@
 						</p>
 					</div>
 					<button
-						class="btn preset-filled-error-500"
+						bind:this={resetStudioSubmitBtnEl}
 						type="submit"
 						form="presence-studio-form"
 						formaction="?/reset"
-						onclick={(event) => {
-							if (
-								!window.confirm(
-									'Reset every website customization? Your Core Profile stays intact.'
-								)
-							) {
-								event.preventDefault();
-							}
-						}}
+						hidden
+						tabindex="-1"
+						aria-hidden="true"
+					></button>
+					<button
+						class="btn preset-filled-error-500"
+						type="button"
+						disabled={submitting}
+						onclick={(event) => requestResetWebsiteCustomizations(event.currentTarget)}
 					>
 						<IconRefresh class="h-4 w-4" /> Reset to defaults
 					</button>
@@ -4195,7 +4429,7 @@
 							type="button"
 							class="btn btn-sm border-surface-700 bg-surface-900 text-surface-200 hover:bg-surface-800 border"
 							disabled={submitting}
-							onclick={discardPendingChanges}
+							onclick={(event) => discardPendingChanges(event.currentTarget)}
 						>
 							Discard changes
 						</button>
@@ -4296,6 +4530,20 @@
 		</div>
 	{/if}
 </dialog>
+
+<ConfirmDialog
+	bind:open={confirmDialogOpen}
+	title={confirmDialogConfig.title}
+	description={confirmDialogConfig.description}
+	details={confirmDialogConfig.details}
+	warning={confirmDialogConfig.warning}
+	confirmLabel={confirmDialogConfig.confirmLabel}
+	busyLabel={confirmDialogConfig.busyLabel}
+	cancelLabel={confirmDialogConfig.cancelLabel}
+	tone={confirmDialogConfig.tone}
+	returnFocusEl={confirmDialogConfig.returnFocusEl}
+	onConfirm={confirmDialogConfig.onConfirm}
+/>
 
 <LiveStatusRegion message={reorderAnnouncement} announceKey={reorderAnnouncementKey} />
 

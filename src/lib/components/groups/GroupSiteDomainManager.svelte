@@ -11,6 +11,7 @@
 	import IconTrash from '@lucide/svelte/icons/trash';
 	import IconTriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import DomainPurchasePanel from '#lib/components/groups/DomainPurchasePanel.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import {
@@ -75,6 +76,61 @@
 	let deleting = $state('');
 	let notice = $state('');
 	let error = $state('');
+	let clientReady = $state(false);
+
+	/**
+	 * @typedef {{
+	 *   title: string;
+	 *   description?: string;
+	 *   details?: Array<{ label: string; value: string }>;
+	 *   warning?: string;
+	 *   confirmLabel?: string;
+	 *   busyLabel?: string;
+	 *   cancelLabel?: string;
+	 *   tone?: 'danger' | 'warning' | 'primary';
+	 *   returnFocusEl?: HTMLElement | null;
+	 *   onConfirm: () => void | Promise<void>;
+	 * }} ConfirmDialogState
+	 */
+
+	let confirmDialogOpen = $state(false);
+	/** @type {ConfirmDialogState} */
+	let confirmDialogConfig = $state({
+		title: 'Confirm action',
+		description: '',
+		details: [],
+		warning: '',
+		confirmLabel: 'Confirm',
+		busyLabel: '',
+		cancelLabel: 'Cancel',
+		tone: 'danger',
+		returnFocusEl: null,
+		onConfirm: () => {}
+	});
+
+	/**
+	 * @param {ConfirmDialogState} config
+	 */
+	function openConfirmDialog(config) {
+		confirmDialogConfig = {
+			title: config.title,
+			description: config.description || '',
+			details: Array.isArray(config.details) ? config.details : [],
+			warning: config.warning || '',
+			confirmLabel: config.confirmLabel || 'Confirm',
+			busyLabel: config.busyLabel || '',
+			cancelLabel: config.cancelLabel || 'Cancel',
+			tone: config.tone || 'danger',
+			returnFocusEl:
+				config.returnFocusEl instanceof HTMLElement
+					? config.returnFocusEl
+					: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+						? document.activeElement
+						: null,
+			onConfirm: config.onConfirm
+		};
+		confirmDialogOpen = true;
+	}
 
 	const normalizedSlug = $derived(normalizeSlug(slug));
 	const normalizedCurrentSlug = $derived(normalizeMicrositeSlug(currentSlug));
@@ -256,18 +312,31 @@
 
 	/**
 	 * @param {any} orderItem
+	 * @param {HTMLElement | null} [triggerEl]
+	 */
+	function requestRefundDomainOrder(orderItem, triggerEl = null) {
+		if (!orderItem?.id || Boolean(orderRecoveryBusy)) return;
+		openConfirmDialog({
+			title: 'Refund domain payment?',
+			description: `Check registrar status for ${orderItem.domain} and refund the payment if the domain was not purchased?`,
+			details: [{ label: 'Domain', value: orderItem.domain }],
+			warning:
+				'If the domain was not registered, the payment will be refunded and this order will be closed.',
+			confirmLabel: 'Refund payment',
+			busyLabel: 'Refunding…',
+			cancelLabel: 'Cancel',
+			tone: 'danger',
+			returnFocusEl: triggerEl,
+			onConfirm: () => recoverDomainOrder(orderItem, 'refund')
+		});
+	}
+
+	/**
+	 * @param {any} orderItem
 	 * @param {'retry' | 'refund'} action
 	 */
 	async function recoverDomainOrder(orderItem, action) {
-		if (!orderItem?.id) return;
-		if (
-			action === 'refund' &&
-			!confirm(
-				`Check registrar status for ${orderItem.domain} and refund the payment if the domain was not purchased?`
-			)
-		) {
-			return;
-		}
+		if (!orderItem?.id || Boolean(orderRecoveryBusy)) return;
 		notice = '';
 		error = '';
 		try {
@@ -392,8 +461,47 @@
 		}
 	}
 
+	/**
+	 * @param {string} domain
+	 * @param {HTMLElement | null} [triggerEl]
+	 */
+	function requestPauseRenewal(domain, triggerEl = null) {
+		if (!domain || renewalBusy === domain) return;
+		openConfirmDialog({
+			title: 'Pause automatic renewal?',
+			description: `Pause automatic renewal for ${domain}? The domain may expire unless you renew it manually.`,
+			details: [{ label: 'Domain', value: domain }],
+			confirmLabel: 'Pause renewal',
+			busyLabel: 'Pausing…',
+			cancelLabel: 'Cancel',
+			tone: 'warning',
+			returnFocusEl: triggerEl,
+			onConfirm: () => toggleRenewal(domain, false)
+		});
+	}
+
+	/**
+	 * @param {string} domain
+	 * @param {HTMLElement | null} [triggerEl]
+	 */
+	function requestRemoveDomain(domain, triggerEl = null) {
+		if (!domain || deleting === domain) return;
+		openConfirmDialog({
+			title: 'Remove custom domain?',
+			description: `Remove ${domain} from this website? Visitors using this address will no longer reach your group website.`,
+			details: [{ label: 'Domain', value: domain }],
+			warning: 'Your included 3FP website address will stay live.',
+			confirmLabel: 'Remove domain',
+			busyLabel: 'Removing…',
+			cancelLabel: 'Cancel',
+			tone: 'danger',
+			returnFocusEl: triggerEl,
+			onConfirm: () => removeDomain(domain)
+		});
+	}
+
 	async function removeDomain(domain) {
-		if (!confirm(`Remove ${domain} from this website?`)) return;
+		if (!domain || deleting === domain) return;
 		notice = '';
 		error = '';
 		try {
@@ -473,6 +581,7 @@
 	}
 
 	onMount(() => {
+		clientReady = true;
 		void reconcileReturnIfNeeded();
 	});
 </script>
@@ -617,19 +726,22 @@
 							<button
 								class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
 								type="button"
-								onclick={() => {
-									if (
-										row.auto_renew &&
-										!confirm(
-											`Pause automatic renewal for ${row.domain}? The domain may expire unless you renew it manually.`
-										)
-									)
+								onclick={(event) => {
+									if (row.auto_renew) {
+										requestPauseRenewal(row.domain, event.currentTarget);
 										return;
-									void toggleRenewal(row.domain, !row.auto_renew);
+									}
+									void toggleRenewal(row.domain, true);
 								}}
 								disabled={renewalBusy === row.domain}
 							>
-								{row.auto_renew ? 'Pause renewal' : 'Auto-renew'}
+								{renewalBusy === row.domain
+									? row.auto_renew
+										? 'Pausing…'
+										: 'Enabling…'
+									: row.auto_renew
+										? 'Pause renewal'
+										: 'Auto-renew'}
 							</button>
 							<button
 								class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
@@ -644,7 +756,7 @@
 						<button
 							class="btn btn-icon btn-sm bg-error-500 text-surface-950"
 							type="button"
-							onclick={() => removeDomain(row.domain)}
+							onclick={(event) => requestRemoveDomain(row.domain, event.currentTarget)}
 							disabled={deleting === row.domain}
 							aria-label={`Remove ${row.domain}`}
 						>
@@ -781,7 +893,7 @@
 										<button
 											class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
 											type="button"
-											onclick={() => void recoverDomainOrder(orderItem, 'refund')}
+											onclick={(event) => requestRefundDomainOrder(orderItem, event.currentTarget)}
 											disabled={Boolean(orderRecoveryBusy)}
 										>
 											{orderRecoveryBusy === `${orderItem.id}:refund`
@@ -861,3 +973,19 @@
 		{/if}
 	</LandmarkAside>
 </div>
+
+{#if clientReady}
+	<ConfirmDialog
+		bind:open={confirmDialogOpen}
+		title={confirmDialogConfig.title}
+		description={confirmDialogConfig.description}
+		details={confirmDialogConfig.details}
+		warning={confirmDialogConfig.warning}
+		confirmLabel={confirmDialogConfig.confirmLabel}
+		busyLabel={confirmDialogConfig.busyLabel}
+		cancelLabel={confirmDialogConfig.cancelLabel}
+		tone={confirmDialogConfig.tone}
+		returnFocusEl={confirmDialogConfig.returnFocusEl}
+		onConfirm={confirmDialogConfig.onConfirm}
+	/>
+{/if}

@@ -141,7 +141,8 @@ before(async () => {
 					const handler = globalThis.__ENHANCE_SUBMIT_HANDLER;
 					if (typeof handler !== 'function') return;
 					event.preventDefault();
-					const action = form.getAttribute('action') || '';
+					const action =
+						event.submitter?.getAttribute?.('formaction') || form.getAttribute('action') || '';
 					const formData = new FormData(form);
 					let cancelled = false;
 					const callback =
@@ -6600,6 +6601,899 @@ test('RideEditor management uses ConfirmDialog for unsaved tab switches and ride
 		page.off('dialog', onNativeDialog);
 		await page.unroute('**/api/rides/ride-a11y-1').catch(() => {});
 		await page.unroute('**/api/rides/ride-a11y-single').catch(() => {});
+		await page.close();
+	}
+});
+
+test('/groups/[slug]/manage/presence uses ConfirmDialog for owners, invites, templates, pages, discard, delete, and reset with Cancel-first focus, Escape dismissal, busy guards, and form submission preservation', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	/** @type {string[]} */
+	const nativeDialogs = [];
+	const onNativeDialog = async (dialog) => {
+		nativeDialogs.push(dialog.message());
+		await dialog.dismiss();
+	};
+	page.on('dialog', onNativeDialog);
+
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		const presenceData = {
+			...GROUP_MANAGE_PRESENCE_FIXTURE_DATA,
+			owners: [
+				{ user_id: 'admin-1', email: 'organizer@tbag.org' },
+				{ user_id: 'owner-2', email: 'coowner@tbag.org' }
+			],
+			pendingOwnerInvites: [{ id: 'invite-1', invited_email: 'pending@tbag.org' }]
+		};
+
+		let removeOwnerRequests = 0;
+		let releaseRemoveOwner = () => {};
+		await page.route('**/api/groups/tempe-bicycle-action-group/owners/remove', async (route) => {
+			removeOwnerRequests += 1;
+			await new Promise((resolvePromise) => {
+				releaseRemoveOwner = () => resolvePromise(undefined);
+			});
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ ok: true })
+			});
+		});
+
+		let revokeInviteRequests = 0;
+		let releaseRevokeInvite = () => {};
+		await page.route(
+			'**/api/groups/tempe-bicycle-action-group/owners/invites/revoke',
+			async (route) => {
+				revokeInviteRequests += 1;
+				await new Promise((resolvePromise) => {
+					releaseRevokeInvite = () => resolvePromise(undefined);
+				});
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ ok: true })
+				});
+			}
+		);
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/groups/tempe-bicycle-action-group/manage/presence',
+					data
+				});
+			},
+			{ data: presenceData }
+		);
+
+		// 1. Remove owner: modal open, Cancel-first focus, Escape restore, busy guard on dialog & row button
+		const removeOwnerBtn = page.getByRole('button', { name: 'Remove', exact: true });
+		await removeOwnerBtn.waitFor({ state: 'visible' });
+		await removeOwnerBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+
+		const removeOwnerOpenState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				scrollLocked: document.documentElement.style.overflow === 'hidden',
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel',
+				mentionsOwner: Boolean(dialog?.textContent?.includes('coowner@tbag.org'))
+			};
+		});
+		assert.deepEqual(removeOwnerOpenState, {
+			isModal: true,
+			scrollLocked: true,
+			activeIsCancel: true,
+			mentionsOwner: true
+		});
+
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.documentElement.style.overflow === '' &&
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Remove'
+			),
+			true,
+			'Expected Escape to unlock scroll and restore focus to Remove owner button'
+		);
+
+		await removeOwnerBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Remove owner' }).click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			return Boolean(dialog?.textContent?.includes('Removing…'));
+		});
+		const removeOwnerBusyState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const dialogButtons = Array.from(dialog?.querySelectorAll('button') || []);
+			const rowBtn = Array.from(document.querySelectorAll('button')).find(
+				(button) =>
+					!button.closest('dialog.confirm-dialog') && button.textContent?.trim() === 'Removing…'
+			);
+			return {
+				allDialogButtonsDisabled:
+					dialogButtons.length >= 2 && dialogButtons.every((button) => button.disabled),
+				rowButtonDisabled: rowBtn instanceof HTMLButtonElement && rowBtn.disabled
+			};
+		});
+		assert.deepEqual(removeOwnerBusyState, {
+			allDialogButtonsDisabled: true,
+			rowButtonDisabled: true
+		});
+		releaseRemoveOwner?.();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(removeOwnerRequests, 1);
+		assert.equal(
+			await page.evaluate(() =>
+				Boolean(document.body.textContent?.includes('Owner coowner@tbag.org removed.'))
+			),
+			true
+		);
+
+		// 2. Revoke owner invite: modal open, Cancel-first focus, Escape restore, busy guard
+		const revokeInviteBtn = page.getByRole('button', { name: 'Revoke', exact: true });
+		await revokeInviteBtn.waitFor({ state: 'visible' });
+		await revokeInviteBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		assert.equal(
+			await page.evaluate(() => {
+				const dialog = document.querySelector('dialog.confirm-dialog[open]');
+				return (
+					dialog instanceof HTMLDialogElement &&
+					dialog.matches(':modal') &&
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel' &&
+					Boolean(dialog.textContent?.includes('pending@tbag.org'))
+				);
+			}),
+			true
+		);
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Revoke'
+			),
+			true
+		);
+		await revokeInviteBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Revoke invitation' })
+			.click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			return Boolean(dialog?.textContent?.includes('Revoking…'));
+		});
+		const revokeBusyState = await page.evaluate(() => {
+			const rowBtn = Array.from(document.querySelectorAll('button')).find(
+				(button) =>
+					!button.closest('dialog.confirm-dialog') && button.textContent?.trim() === 'Revoking…'
+			);
+			return rowBtn instanceof HTMLButtonElement && rowBtn.disabled;
+		});
+		assert.equal(revokeBusyState, true, 'Expected Revoke trigger button disabled while revoking');
+		releaseRevokeInvite?.();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(revokeInviteRequests, 1);
+
+		// 3. Remove selected page, 4. Apply site template, & 5. Discard pending changes
+		await page.locator('#presence-view-builder').click();
+
+		// Select About Us page and test Remove page ConfirmDialog
+		await page.getByRole('tab', { name: /About Us/ }).click();
+		const removePageBtn = page.getByRole('button', { name: 'Remove page' });
+		await removePageBtn.waitFor({ state: 'visible' });
+		await removePageBtn.click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			return (
+				dialog instanceof HTMLDialogElement &&
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.textContent?.trim() === 'Cancel'
+			);
+		});
+		assert.equal(
+			await page.evaluate(() => {
+				const dialog = document.querySelector('dialog.confirm-dialog[open]');
+				return Boolean(dialog?.textContent?.includes('About Us'));
+			}),
+			true
+		);
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.includes('Remove page')
+			),
+			true
+		);
+		await removePageBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Remove page' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(await page.getByRole('tab', { name: /About Us/ }).count(), 0);
+
+		// Apply site template ConfirmDialog
+		const firstTemplateBtn = page.getByRole('button', { name: 'Use this template' }).first();
+		await firstTemplateBtn.waitFor({ state: 'visible' });
+		await firstTemplateBtn.click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			return (
+				dialog instanceof HTMLDialogElement &&
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.textContent?.trim() === 'Cancel'
+			);
+		});
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Use this template'
+			),
+			true
+		);
+		await firstTemplateBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Apply template' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+
+		// Discard changes in persistent publish bar
+		const discardBtn = page.getByRole('button', { name: 'Discard changes' });
+		await discardBtn.waitFor({ state: 'visible' });
+		await discardBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Keep editing'
+			),
+			true
+		);
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Discard changes'
+			),
+			true
+		);
+		await discardBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Discard changes' })
+			.click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(await discardBtn.count(), 0, 'Expected dirty state to clear after discard');
+
+		// 6. Reset to defaults (formaction="?/reset" via enhancePresenceStudioForm)
+		await page.locator('#presence-view-more').click();
+		await page.evaluate(() => {
+			/** @type {any} */ (window).__RESET_ACTIONS = [];
+			/** @type {any} */ (window).__ENHANCE_SUBMIT_HANDLER = async ({ action }) => {
+				/** @type {any} */ (window).__RESET_ACTIONS.push(action);
+				return { type: 'success', data: {} };
+			};
+		});
+		const resetBtn = page.getByRole('button', { name: 'Reset to defaults' });
+		await resetBtn.waitFor({ state: 'visible' });
+		await resetBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel'
+			),
+			true
+		);
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.includes('Reset to defaults')
+			),
+			true
+		);
+		assert.deepEqual(
+			await page.evaluate(() => /** @type {any} */ (window).__RESET_ACTIONS),
+			[],
+			'Cancel must not submit ?/reset'
+		);
+
+		await resetBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Reset to defaults' })
+			.click();
+		await page.waitForFunction(() => /** @type {any} */ (window).__RESET_ACTIONS.length === 1);
+		assert.deepEqual(await page.evaluate(() => /** @type {any} */ (window).__RESET_ACTIONS), [
+			'?/reset'
+		]);
+
+		// 7. Delete from display (native form submission action="?/delete" with submitting enabled)
+		await page.evaluate(() => {
+			/** @type {any} */ (window).__DELETE_SUBMIT_COUNT = 0;
+			const deleteForm = document.querySelector('form[action="?/delete"]');
+			deleteForm?.addEventListener('submit', (event) => {
+				if (!event.defaultPrevented) {
+					/** @type {any} */ (window).__DELETE_SUBMIT_COUNT += 1;
+					event.preventDefault();
+				}
+			});
+		});
+
+		const deleteGroupBtn = page.getByRole('button', { name: 'Delete from display' });
+		await deleteGroupBtn.waitFor({ state: 'visible' });
+		await deleteGroupBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel' &&
+					/** @type {any} */ (window).__DELETE_SUBMIT_COUNT === 0
+			),
+			true
+		);
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.includes('Delete from display') &&
+					/** @type {any} */ (window).__DELETE_SUBMIT_COUNT === 0
+			),
+			true
+		);
+
+		await deleteGroupBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Delete from display' })
+			.click();
+		await page.waitForFunction(() => /** @type {any} */ (window).__DELETE_SUBMIT_COUNT === 1);
+		const deleteAfterConfirm = await page.evaluate(() => {
+			const submitBtn = document.querySelector('form[action="?/delete"] button[type="submit"]');
+			return {
+				submits: /** @type {any} */ (window).__DELETE_SUBMIT_COUNT,
+				disabled: submitBtn instanceof HTMLButtonElement && submitBtn.disabled
+			};
+		});
+		assert.deepEqual(deleteAfterConfirm, { submits: 1, disabled: true });
+		assert.equal(nativeDialogs.length, 0, 'Must not trigger native window.confirm()');
+	} finally {
+		page.off('dialog', onNativeDialog);
+		await page
+			.evaluate(() => {
+				/** @type {any} */ (window).__ENHANCE_SUBMIT_HANDLER = null;
+			})
+			.catch(() => {});
+		await page.unroute('**/api/groups/tempe-bicycle-action-group/owners/remove').catch(() => {});
+		await page
+			.unroute('**/api/groups/tempe-bicycle-action-group/owners/invites/revoke')
+			.catch(() => {});
+		await page.close();
+	}
+});
+
+test('GroupStripePaymentCard uses ConfirmDialog for Stripe disconnect with active-billing guard, Cancel-first focus, Escape dismissal, and busy guard', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	/** @type {string[]} */
+	const nativeDialogs = [];
+	const onNativeDialog = async (dialog) => {
+		nativeDialogs.push(dialog.message());
+		await dialog.dismiss();
+	};
+	page.on('dialog', onNativeDialog);
+
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		// 1. Active billing guard blocks inline before opening ConfirmDialog
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/groups/tempe-bicycle-action-group/manage/presence',
+					data
+				});
+			},
+			{
+				data: {
+					...GROUP_MANAGE_PRESENCE_FIXTURE_DATA,
+					donation_account: {
+						connected: true,
+						charges_enabled: true,
+						stripe_account_id: 'acct_test_blocked',
+						stripe_account_email: 'treasurer@tbag.org'
+					},
+					membership_billing_guard: {
+						active_paid_tier_count: 1,
+						active_subscription_count: 2
+					}
+				}
+			}
+		);
+
+		const stripeCard = page.getByTestId('group-stripe-payment-card');
+		await stripeCard.getByRole('button', { name: 'Disconnect' }).click();
+		await page.getByTestId('stripe-disconnect-guard-alert').waitFor({ state: 'visible' });
+		assert.equal(
+			await page.evaluate(() => Boolean(document.querySelector('dialog.confirm-dialog[open]'))),
+			false,
+			'Active billing guard must block before opening ConfirmDialog'
+		);
+
+		// 2. Without active billing, Disconnect opens ConfirmDialog with account detail, Cancel-first focus, Escape restore, and busy guard
+		let disconnectRequests = 0;
+		let releaseDisconnect = () => {};
+		await page.route('**/api/donations/connect/disconnect', async (route) => {
+			disconnectRequests += 1;
+			await new Promise((resolvePromise) => {
+				releaseDisconnect = () => resolvePromise(undefined);
+			});
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ ok: true })
+			});
+		});
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/groups/tempe-bicycle-action-group/manage/presence',
+					data
+				});
+			},
+			{
+				data: {
+					...GROUP_MANAGE_PRESENCE_FIXTURE_DATA,
+					donation_account: {
+						connected: true,
+						charges_enabled: true,
+						stripe_account_id: 'acct_test_123',
+						stripe_account_email: 'treasurer@tbag.org'
+					},
+					membership_billing_guard: null
+				}
+			}
+		);
+
+		const disconnectBtn = stripeCard.getByRole('button', { name: 'Disconnect' });
+		await disconnectBtn.waitFor({ state: 'visible' });
+		await disconnectBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		const openState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel',
+				showsAccount: Boolean(dialog?.textContent?.includes('treasurer@tbag.org'))
+			};
+		});
+		assert.deepEqual(openState, {
+			isModal: true,
+			activeIsCancel: true,
+			showsAccount: true
+		});
+
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Disconnect'
+			),
+			true
+		);
+
+		await disconnectBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Disconnect Stripe' })
+			.click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			return Boolean(dialog?.textContent?.includes('Disconnecting…'));
+		});
+		assert.equal(
+			await page.evaluate(() => {
+				const btn = Array.from(
+					document.querySelectorAll('[data-testid="group-stripe-payment-card"] button')
+				).find((candidate) => candidate.textContent?.trim() === 'Disconnecting…');
+				return btn instanceof HTMLButtonElement && btn.disabled;
+			}),
+			true
+		);
+		releaseDisconnect?.();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(disconnectRequests, 1);
+		assert.equal(
+			await page.evaluate(() =>
+				Boolean(
+					document
+						.querySelector('[data-testid="group-stripe-payment-card"]')
+						?.textContent?.includes('Stripe account disconnected.')
+				)
+			),
+			true
+		);
+		assert.equal(nativeDialogs.length, 0, 'Must not trigger native window.confirm()');
+	} finally {
+		page.off('dialog', onNativeDialog);
+		await page.unroute('**/api/donations/connect/disconnect').catch(() => {});
+		await page.close();
+	}
+});
+
+test('GroupSiteDomainManager uses ConfirmDialog for refund, remove, and pause auto-renewal while keeping enable auto-renew immediate', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	/** @type {string[]} */
+	const nativeDialogs = [];
+	const onNativeDialog = async (dialog) => {
+		nativeDialogs.push(dialog.message());
+		await dialog.dismiss();
+	};
+	page.on('dialog', onNativeDialog);
+
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		const fixtureDomains = [
+			{
+				domain: 'club.bike',
+				source: 'registered',
+				status: 'active',
+				auto_renew: true
+			},
+			{
+				domain: 'manual.bike',
+				source: 'registered',
+				status: 'active',
+				auto_renew: false
+			},
+			{
+				domain: 'rides.club.org',
+				source: 'external',
+				status: 'pending',
+				auto_renew: false
+			}
+		];
+		const fixtureOrders = [
+			{
+				id: 'order-refund-1',
+				requested_domain: 'stranded.bike',
+				status: 'failed',
+				total_cents: 1576,
+				paid_at: '2026-12-01T00:00:00Z',
+				last_error: 'Timed out before registrar confirmation.'
+			}
+		];
+
+		await page.route('**/api/groups/tempe-bicycle-action-group/domains', async (route) => {
+			if (route.request().method() === 'GET') {
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ data: { domains: fixtureDomains, orders: fixtureOrders } })
+				});
+				return;
+			}
+			await route.continue();
+		});
+
+		let pauseRenewalRequests = 0;
+		let releasePauseRenewal = () => {};
+		await page.route(
+			'**/api/groups/tempe-bicycle-action-group/domains/club.bike/renewal',
+			async (route) => {
+				pauseRenewalRequests += 1;
+				await new Promise((resolvePromise) => {
+					releasePauseRenewal = () => resolvePromise(undefined);
+				});
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ data: { autoRenew: false } })
+				});
+			}
+		);
+
+		let enableRenewalRequests = 0;
+		await page.route(
+			'**/api/groups/tempe-bicycle-action-group/domains/manual.bike/renewal',
+			async (route) => {
+				enableRenewalRequests += 1;
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ data: { autoRenew: true } })
+				});
+			}
+		);
+
+		let removeDomainRequests = 0;
+		let releaseRemoveDomain = () => {};
+		await page.route(
+			'**/api/groups/tempe-bicycle-action-group/domains/rides.club.org',
+			async (route) => {
+				if (route.request().method() === 'DELETE') {
+					removeDomainRequests += 1;
+					await new Promise((resolvePromise) => {
+						releaseRemoveDomain = () => resolvePromise(undefined);
+					});
+					await route.fulfill({
+						status: 200,
+						contentType: 'application/json',
+						body: JSON.stringify({ data: { removed: true } })
+					});
+					return;
+				}
+				await route.continue();
+			}
+		);
+
+		let refundOrderRequests = 0;
+		let releaseRefundOrder = () => {};
+		await page.route(
+			'**/api/groups/tempe-bicycle-action-group/domains/orders/order-refund-1/recover',
+			async (route) => {
+				refundOrderRequests += 1;
+				await new Promise((resolvePromise) => {
+					releaseRefundOrder = () => resolvePromise(undefined);
+				});
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						data: {
+							order: {
+								...fixtureOrders[0],
+								status: 'refunded'
+							}
+						}
+					})
+				});
+			}
+		);
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/groups/tempe-bicycle-action-group/manage/presence',
+					data
+				});
+			},
+			{
+				data: {
+					...GROUP_MANAGE_PRESENCE_FIXTURE_DATA,
+					initialView: 'address',
+					siteDomains: fixtureDomains,
+					siteDomainOrders: fixtureOrders
+				}
+			}
+		);
+
+		// 1. Pause renewal opens ConfirmDialog with Cancel-first focus, Escape restore, and busy guard
+		const pauseBtn = page.getByRole('button', { name: 'Pause renewal' });
+		await pauseBtn.waitFor({ state: 'visible' });
+		await pauseBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		assert.equal(
+			await page.evaluate(() => {
+				const dialog = document.querySelector('dialog.confirm-dialog[open]');
+				return (
+					dialog instanceof HTMLDialogElement &&
+					dialog.matches(':modal') &&
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel' &&
+					Boolean(dialog.textContent?.includes('club.bike'))
+				);
+			}),
+			true
+		);
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Pause renewal'
+			),
+			true
+		);
+
+		await pauseBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Pause renewal' }).click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			return Boolean(dialog?.textContent?.includes('Pausing…'));
+		});
+		releasePauseRenewal?.();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(pauseRenewalRequests, 1);
+
+		// 2. Enabling auto-renew runs immediately without opening ConfirmDialog
+		const enableRenewBtn = page.getByRole('button', { name: 'Auto-renew', exact: true });
+		await enableRenewBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.body.textContent?.includes('Auto-renew enabled for manual.bike.'))
+		);
+		assert.equal(enableRenewalRequests, 1);
+		assert.equal(
+			await page.evaluate(() => Boolean(document.querySelector('dialog.confirm-dialog[open]'))),
+			false
+		);
+
+		// 3. Remove domain opens ConfirmDialog with Cancel-first focus, Escape restore, and busy guard
+		const removeDomainBtn = page.getByRole('button', { name: 'Remove rides.club.org' });
+		await removeDomainBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		assert.equal(
+			await page.evaluate(() => {
+				const dialog = document.querySelector('dialog.confirm-dialog[open]');
+				return (
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel' &&
+					Boolean(dialog?.textContent?.includes('rides.club.org'))
+				);
+			}),
+			true
+		);
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.getAttribute('aria-label') === 'Remove rides.club.org'
+			),
+			true
+		);
+
+		await removeDomainBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Remove domain' }).click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			return Boolean(dialog?.textContent?.includes('Removing…'));
+		});
+		releaseRemoveDomain?.();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(removeDomainRequests, 1);
+
+		// 4. Refund domain order opens ConfirmDialog with Cancel-first focus, Escape restore, and busy guard
+		const refundBtn = page.getByRole('button', { name: 'Refund payment' });
+		await refundBtn.click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			return (
+				dialog instanceof HTMLDialogElement &&
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.textContent?.trim() === 'Cancel'
+			);
+		});
+		assert.equal(
+			await page.evaluate(() => {
+				const dialog = document.querySelector('dialog.confirm-dialog[open]');
+				return Boolean(dialog?.textContent?.includes('stranded.bike'));
+			}),
+			true
+		);
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Refund payment'
+			),
+			true
+		);
+
+		await refundBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Refund payment' }).click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			return Boolean(dialog?.textContent?.includes('Refunding…'));
+		});
+		releaseRefundOrder?.();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(refundOrderRequests, 1);
+		assert.equal(nativeDialogs.length, 0, 'Must not trigger native window.confirm()');
+	} finally {
+		page.off('dialog', onNativeDialog);
+		await page.unroute('**/api/groups/tempe-bicycle-action-group/domains').catch(() => {});
+		await page
+			.unroute('**/api/groups/tempe-bicycle-action-group/domains/club.bike/renewal')
+			.catch(() => {});
+		await page
+			.unroute('**/api/groups/tempe-bicycle-action-group/domains/manual.bike/renewal')
+			.catch(() => {});
+		await page
+			.unroute('**/api/groups/tempe-bicycle-action-group/domains/rides.club.org')
+			.catch(() => {});
+		await page
+			.unroute('**/api/groups/tempe-bicycle-action-group/domains/orders/order-refund-1/recover')
+			.catch(() => {});
 		await page.close();
 	}
 });
