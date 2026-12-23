@@ -7497,3 +7497,593 @@ test('GroupSiteDomainManager uses ConfirmDialog for refund, remove, and pause au
 		await page.close();
 	}
 });
+
+test('/groups/[slug]/manage/email uses ConfirmDialog for send-now, schedule, draft discard, campaign cancel, and sender removal with Cancel-first focus, structured details, busy guards, and surviving focus', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	/** @type {string[]} */
+	const nativeDialogs = [];
+	/** @param {import('playwright').Dialog} dialog */
+	const onNativeDialog = async (dialog) => {
+		nativeDialogs.push(dialog.message());
+		await dialog.dismiss();
+	};
+	page.on('dialog', onNativeDialog);
+
+	const emailRouteData = {
+		group: {
+			id: 'group-tbag',
+			slug: 'tempe-bicycle-action-group',
+			name: 'Tempe Bicycle Action Group',
+			city: 'Tempe',
+			state_region: 'AZ',
+			tagline: 'Safer streets and better bicycling.',
+			website_url: 'https://tbag.example.org'
+		},
+		canManageSiteDomains: true,
+		defaultActionUrl: 'https://3fp.org/groups/tempe-bicycle-action-group',
+		senderDomains: [
+			{
+				id: 'sender-1',
+				domain: 'tbag.example.org',
+				from_name: 'Tempe Bicycle Action Group',
+				from_email_address: 'rides@tbag.example.org',
+				formatted_from_address: 'Tempe Bicycle Action Group <rides@tbag.example.org>',
+				ses_verified_for_sending: true,
+				is_default: true,
+				verification_status: 'verified',
+				dns_records: []
+			},
+			{
+				id: 'sender-2',
+				domain: 'events.tbag.example.org',
+				from_name: 'TBAG Events',
+				from_email_address: 'events@events.tbag.example.org',
+				formatted_from_address: 'TBAG Events <events@events.tbag.example.org>',
+				ses_verified_for_sending: true,
+				is_default: false,
+				verification_status: 'verified',
+				dns_records: []
+			}
+		],
+		emailHistory: [
+			{
+				id: 'camp-sched-1',
+				campaign_name: 'May Ride Reminder',
+				subject_template: 'May Community Ride Reminder',
+				status: 'scheduled',
+				sent_count: 0,
+				created_at: '2026-04-20T12:00:00.000Z',
+				scheduled_at: '2027-05-01T15:00:00.000Z'
+			}
+		],
+		audienceSummary: {
+			active: 42,
+			past_due: 3,
+			cancelled: 5,
+			newsletter: 18,
+			total: 68
+		},
+		siteDomains: [],
+		welcomeFailures: [],
+		initialView: 'compose'
+	};
+
+	let sendNowRequestCount = 0;
+	let cancelCampaignRequestCount = 0;
+	let deleteSenderRequestCount = 0;
+	let releaseSendNow = () => {};
+	const sendNowGate = new Promise((resolvePromise) => {
+		releaseSendNow = () => resolvePromise(undefined);
+	});
+	/** @type {any[]} */
+	let historyState = structuredClone(emailRouteData.emailHistory);
+	/** @type {any[]} */
+	let sendersState = structuredClone(emailRouteData.senderDomains);
+
+	try {
+		await page.route(
+			'**/api/groups/tempe-bicycle-action-group/membership/emails',
+			async (route) => {
+				if (route.request().method() === 'POST') {
+					await route.fulfill({
+						status: 200,
+						contentType: 'application/json',
+						body: JSON.stringify({ data: { id: 'camp-new-1', status: 'draft' } })
+					});
+					return;
+				}
+				await route.continue();
+			}
+		);
+		await page.route(
+			'**/api/groups/tempe-bicycle-action-group/membership/emails/history',
+			async (route) => {
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ data: historyState })
+				});
+			}
+		);
+		await page.route(
+			'**/api/groups/tempe-bicycle-action-group/membership/emails/camp-new-1/send-now',
+			async (route) => {
+				sendNowRequestCount += 1;
+				await sendNowGate;
+				historyState = [
+					{
+						id: 'camp-new-1',
+						campaign_name: 'Spring Newsletter',
+						subject_template: 'Spring Ride Updates',
+						status: 'sent',
+						sent_count: 42,
+						created_at: '2026-04-21T12:00:00.000Z',
+						scheduled_at: null
+					},
+					...historyState
+				];
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ data: { sent_count: 42 } })
+				});
+			}
+		);
+		await page.route(
+			'**/api/groups/tempe-bicycle-action-group/membership/emails/camp-sched-1/cancel',
+			async (route) => {
+				cancelCampaignRequestCount += 1;
+				historyState = historyState.map((item) =>
+					item.id === 'camp-sched-1' ? { ...item, status: 'cancelled' } : item
+				);
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ data: { id: 'camp-sched-1', status: 'cancelled' } })
+				});
+			}
+		);
+		await page.route('**/api/groups/tempe-bicycle-action-group/email/domains', async (route) => {
+			if (route.request().method() === 'GET') {
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ data: sendersState })
+				});
+				return;
+			}
+			await route.continue();
+		});
+		await page.route(
+			'**/api/groups/tempe-bicycle-action-group/email/domains/sender-2',
+			async (route) => {
+				if (route.request().method() === 'DELETE') {
+					deleteSenderRequestCount += 1;
+					sendersState = sendersState.filter((row) => row.id !== 'sender-2');
+					await route.fulfill({
+						status: 200,
+						contentType: 'application/json',
+						body: JSON.stringify({ data: { deleted: true } })
+					});
+					return;
+				}
+				await route.continue();
+			}
+		);
+
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/groups/tempe-bicycle-action-group/manage/email',
+					data
+				});
+			},
+			{ data: emailRouteData }
+		);
+
+		// 1. Dirty draft -> "New email" opens warning ConfirmDialog, Cancel-first focus, Escape restores focus
+		const subjectInput = page.locator('#email-subject-input');
+		await subjectInput.waitFor({ state: 'visible' });
+		await subjectInput.fill('Spring Ride Updates');
+
+		const newEmailBtn = page.getByRole('button', { name: 'New email' });
+		await newEmailBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		const discardOpenState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Keep editing',
+				hasTitle: Boolean(dialog?.textContent?.includes('Discard unsaved draft?'))
+			};
+		});
+		assert.deepEqual(discardOpenState, {
+			isModal: true,
+			activeIsCancel: true,
+			hasTitle: true
+		});
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		const afterDiscardEscape = await page.evaluate(
+			() =>
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.textContent?.trim() === 'New email'
+		);
+		assert.equal(afterDiscardEscape, true, 'Escape must restore focus to New email button');
+		assert.equal(await subjectInput.inputValue(), 'Spring Ride Updates');
+
+		// 2. Review & send -> Send now opens danger ConfirmDialog with structured details + warning, Escape restores focus, busy guard blocks dismissal
+		await page.getByRole('tab', { name: /Review & send/i }).click();
+		const sendNowBtn = page.getByRole('button', { name: /Send now to 42/i });
+		await sendNowBtn.waitFor({ state: 'visible' });
+		await sendNowBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		const sendNowDialogState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const text = dialog?.textContent || '';
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel',
+				hasRecipients: text.includes('42 people'),
+				hasSubject: text.includes('Spring Ride Updates'),
+				hasSender: text.includes('rides@tbag.example.org'),
+				hasIrreversibleWarning: text.includes('cannot be undone')
+			};
+		});
+		assert.deepEqual(sendNowDialogState, {
+			isModal: true,
+			activeIsCancel: true,
+			hasRecipients: true,
+			hasSubject: true,
+			hasSender: true,
+			hasIrreversibleWarning: true
+		});
+
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		const afterSendEscape = await page.evaluate(
+			() =>
+				document.activeElement instanceof HTMLButtonElement &&
+				Boolean(document.activeElement.textContent?.includes('Send now to 42'))
+		);
+		assert.equal(afterSendEscape, true, 'Escape must restore focus to Send now trigger');
+
+		// Confirm send-now and verify busy guard while in flight
+		await sendNowBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Send now' }).click();
+		await page.waitForFunction(() => {
+			const btn = document.querySelector('dialog.confirm-dialog[open] button[aria-busy="true"]');
+			return btn instanceof HTMLButtonElement && btn.disabled;
+		});
+		await page.keyboard.press('Escape');
+		const sendBusyState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const busyBtn = document.querySelector(
+				'dialog.confirm-dialog[open] button[aria-busy="true"]'
+			);
+			return {
+				stillOpenWhileBusy: dialog instanceof HTMLDialogElement && dialog.open,
+				busyText: busyBtn?.textContent?.trim() || ''
+			};
+		});
+		assert.deepEqual(sendBusyState, {
+			stillOpenWhileBusy: true,
+			busyText: 'Sending…'
+		});
+		releaseSendNow();
+		await page.waitForFunction(() => {
+			const statuses = Array.from(document.querySelectorAll('[role="status"]'));
+			return (
+				statuses.some((el) => el.textContent?.includes('Email sent to 42 people.')) &&
+				!document.querySelector('dialog.confirm-dialog[open]')
+			);
+		});
+		assert.equal(sendNowRequestCount, 1);
+
+		// 3. Campaigns tab -> Cancel scheduled campaign removes Cancel button and keeps focus connected
+		const cancelCampaignBtn = page
+			.locator('#email-panel-campaigns button', { hasText: /^Cancel$/ })
+			.first();
+		await cancelCampaignBtn.waitFor({ state: 'visible' });
+		await cancelCampaignBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Cancel email' }).click();
+		await page.waitForFunction(() => {
+			const statuses = Array.from(document.querySelectorAll('[role="status"]'));
+			return (
+				statuses.some((el) => el.textContent?.includes('Scheduled email cancelled.')) &&
+				!document.querySelector('dialog.confirm-dialog[open]')
+			);
+		});
+		assert.equal(cancelCampaignRequestCount, 1);
+		const afterCancelCampaignFocus = await page.evaluate(() => ({
+			connected: Boolean(document.activeElement?.isConnected),
+			notBody: document.activeElement !== document.body,
+			activeId: document.activeElement?.id || ''
+		}));
+		assert.deepEqual(afterCancelCampaignFocus, {
+			connected: true,
+			notBody: true,
+			activeId: 'email-campaigns-heading'
+		});
+
+		// 4. Sender setup tab -> Remove sender shows sender address in details, removes row, and keeps focus on #email-senders-heading
+		await page.getByRole('tab', { name: /Sender setup/i }).click();
+		const removeSecondSenderBtn = page
+			.locator('#email-panel-senders article', { hasText: 'events@events.tbag.example.org' })
+			.getByRole('button', { name: 'Remove' });
+		await removeSecondSenderBtn.waitFor({ state: 'visible' });
+		await removeSecondSenderBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		const removeSenderDialogOk = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			return Boolean(
+				dialog?.textContent?.includes('Remove sender?') &&
+				dialog?.textContent?.includes('events@events.tbag.example.org')
+			);
+		});
+		assert.equal(removeSenderDialogOk, true, 'Expected sender address in removeSender dialog');
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Remove sender' }).click();
+		await page.waitForFunction(() => {
+			const statuses = Array.from(document.querySelectorAll('[role="status"]'));
+			return (
+				statuses.some((el) =>
+					el.textContent?.includes('Removed events@events.tbag.example.org.')
+				) && !document.querySelector('dialog.confirm-dialog[open]')
+			);
+		});
+		assert.equal(deleteSenderRequestCount, 1);
+		const afterRemoveSenderFocus = await page.evaluate(() => ({
+			connected: Boolean(document.activeElement?.isConnected),
+			notBody: document.activeElement !== document.body,
+			activeId: document.activeElement?.id || ''
+		}));
+		assert.deepEqual(afterRemoveSenderFocus, {
+			connected: true,
+			notBody: true,
+			activeId: 'email-senders-heading'
+		});
+		assert.equal(nativeDialogs.length, 0, 'Must not trigger native confirm()');
+	} finally {
+		page.off('dialog', onNativeDialog);
+		await page.unroute('**/api/groups/tempe-bicycle-action-group/**').catch(() => {});
+		await page.close();
+	}
+});
+
+test('/groups/[slug]/manage/membership uses ConfirmDialog for tier removal, starter tier import, and custom question deletion with Cancel-first focus, Escape dismissal, structured details, and surviving focus', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	/** @type {string[]} */
+	const nativeDialogs = [];
+	/** @param {import('playwright').Dialog} dialog */
+	const onNativeDialog = async (dialog) => {
+		nativeDialogs.push(dialog.message());
+		await dialog.dismiss();
+	};
+	page.on('dialog', onNativeDialog);
+
+	const membershipManageData = {
+		...GROUP_MANAGE_MEMBERSHIP_FIXTURE_DATA,
+		initial_view: 'program',
+		program_data: {
+			...GROUP_MANAGE_MEMBERSHIP_FIXTURE_DATA.program_data,
+			program: {
+				...GROUP_MANAGE_MEMBERSHIP_FIXTURE_DATA.program_data.program,
+				access_mode: 'private_request'
+			},
+			tiers: [
+				{
+					id: 'tier-advocate',
+					name: 'Advocate Rider',
+					description: 'Supports local bike lanes.',
+					monthly_amount_cents: 1000,
+					annual_amount_cents: 10000,
+					allow_custom_amount: false,
+					min_amount_cents: null,
+					is_active: true,
+					is_default: true,
+					sort_order: 0
+				}
+			],
+			form_fields: [
+				{
+					id: 'field-bike-type',
+					field_type: 'text',
+					label: 'Primary bike type',
+					help_text: 'Tell us what you ride.',
+					required: false,
+					active: true,
+					sort_order: 0,
+					options_json: []
+				}
+			]
+		}
+	};
+
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/groups/tempe-bicycle-action-group/manage/membership',
+					data
+				});
+			},
+			{ data: membershipManageData }
+		);
+
+		// Ensure Program & Tiers tab is active
+		const importStarterBtn = page.getByRole('button', { name: 'Import Starter Tiers' }).first();
+		await importStarterBtn.waitFor({ state: 'visible' });
+
+		// 1. Import Starter Tiers when tiers exist -> warning ConfirmDialog, Cancel-first focus, Escape restores focus
+		await importStarterBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		const importOpenState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const text = dialog?.textContent || '';
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel',
+				hasTitle: text.includes('Import starter tiers?'),
+				hasTierCount: text.includes('1 tier')
+			};
+		});
+		assert.deepEqual(importOpenState, {
+			isModal: true,
+			activeIsCancel: true,
+			hasTitle: true,
+			hasTierCount: true
+		});
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		const afterImportEscape = await page.evaluate(
+			() =>
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.textContent?.trim() === 'Import Starter Tiers'
+		);
+		assert.equal(afterImportEscape, true, 'Escape must restore focus to Import Starter Tiers');
+		assert.equal(await page.locator('[data-testid="manage-tier-row"]').count(), 1);
+
+		// 2. Delete Tier -> danger ConfirmDialog showing tier name, Escape restores focus, Confirm stages removal and keeps focus on #membership-tiers-heading
+		const deleteTierBtn = page.getByRole('button', { name: 'Delete Advocate Rider' });
+		await deleteTierBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		const deleteTierDialogState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const text = dialog?.textContent || '';
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel',
+				hasTierName: text.includes('Advocate Rider'),
+				hasSaveNote: text.includes('Save Program and Tiers')
+			};
+		});
+		assert.deepEqual(deleteTierDialogState, {
+			isModal: true,
+			activeIsCancel: true,
+			hasTierName: true,
+			hasSaveNote: true
+		});
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		const afterTierEscape = await page.evaluate(
+			() =>
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.getAttribute('aria-label') === 'Delete Advocate Rider'
+		);
+		assert.equal(afterTierEscape, true, 'Escape must restore focus to Delete tier button');
+
+		await deleteTierBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Remove tier' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(await page.locator('[data-testid="manage-tier-row"]').count(), 0);
+		const afterTierDeleteFocus = await page.evaluate(() => ({
+			connected: Boolean(document.activeElement?.isConnected),
+			notBody: document.activeElement !== document.body,
+			activeId: document.activeElement?.id || ''
+		}));
+		assert.deepEqual(afterTierDeleteFocus, {
+			connected: true,
+			notBody: true,
+			activeId: 'membership-tiers-heading'
+		});
+
+		// 3. Delete Custom Question -> danger ConfirmDialog showing question label, Escape restores focus, Confirm removes row and keeps focus on #custom-questions-heading
+		const deleteQuestionBtn = page.getByRole('button', {
+			name: 'Delete question Primary bike type'
+		});
+		await deleteQuestionBtn.waitFor({ state: 'visible' });
+		await deleteQuestionBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		const deleteQuestionDialogState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const text = dialog?.textContent || '';
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel',
+				hasQuestionLabel: text.includes('Primary bike type'),
+				hasSaveNote: text.includes('Save Program and Tiers')
+			};
+		});
+		assert.deepEqual(deleteQuestionDialogState, {
+			isModal: true,
+			activeIsCancel: true,
+			hasQuestionLabel: true,
+			hasSaveNote: true
+		});
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		const afterQuestionEscape = await page.evaluate(
+			() =>
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.getAttribute('aria-label') === 'Delete question Primary bike type'
+		);
+		assert.equal(afterQuestionEscape, true, 'Escape must restore focus to Delete question button');
+
+		await deleteQuestionBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Remove question' })
+			.click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(await page.locator('[data-testid="manage-question-row"]').count(), 0);
+		const afterQuestionDeleteFocus = await page.evaluate(() => ({
+			connected: Boolean(document.activeElement?.isConnected),
+			notBody: document.activeElement !== document.body,
+			activeId: document.activeElement?.id || ''
+		}));
+		assert.deepEqual(afterQuestionDeleteFocus, {
+			connected: true,
+			notBody: true,
+			activeId: 'custom-questions-heading'
+		});
+		assert.equal(nativeDialogs.length, 0, 'Must not trigger native window.confirm()');
+	} finally {
+		page.off('dialog', onNativeDialog);
+		await page.close();
+	}
+});
