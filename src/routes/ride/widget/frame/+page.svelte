@@ -1037,7 +1037,7 @@
 		--widget-text-muted: #5a6a85;
 		--widget-line: #dde3ef;
 		--widget-control-line: #64748b;
-		--widget-accent: #0e7490;
+		--widget-accent: #155e75;
 		--widget-accent-2: #7c3aed;
 		--widget-accent-soft: rgba(14, 116, 144, 0.1);
 		--widget-accent-soft-2: rgba(124, 58, 237, 0.08);
@@ -1280,6 +1280,11 @@
 		.field input,
 		.field select {
 			font-size: max(16px, 1rem);
+			min-height: 2.75rem;
+		}
+		.search-input-wrap {
+			min-height: 2.75rem;
+			padding-right: 0.15rem;
 		}
 	}
 	.field input:focus,
@@ -1713,16 +1718,6 @@
 			flex-wrap: wrap;
 		}
 
-		.calendar-wrap .calendar-nav button,
-		.ride-widget-shell .search-clear,
-		.widget-tabs button,
-		.widget-filters select,
-		.pagination button,
-		.modal .modal-close {
-			min-width: 2.75rem;
-			min-height: 2.75rem;
-		}
-
 		.calendar-agenda .day-rides a {
 			padding: 0.5rem;
 			font-size: 0.875rem;
@@ -1877,6 +1872,7 @@
 		overflow: hidden;
 	}
 	.day-rides a {
+		min-width: 0;
 		font-size: 0.66rem;
 		line-height: 1.25;
 		color: var(--widget-text);
@@ -2111,6 +2107,40 @@
 		}
 		.day-rides a {
 			font-size: 0.6rem;
+		}
+	}
+
+	@media (pointer: coarse) {
+		.widget-tabs button,
+		.add-event-btn,
+		button.legend-chip,
+		.search-clear,
+		.pagination button,
+		.empty-clear,
+		.calendar-nav button,
+		footer a,
+		.modal .modal-close {
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
+
+		.day-cell-inner {
+			height: auto;
+			min-height: 8rem;
+		}
+
+		table.calendar-table .day-rides a {
+			min-height: 2.75rem;
+			min-width: 0;
+			padding: 0.9rem 0.3rem;
+		}
+
+		table.calendar-table .more {
+			display: inline-flex;
+			align-items: center;
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+			padding: 0.5rem 0.35rem;
 		}
 	}
 </style>
