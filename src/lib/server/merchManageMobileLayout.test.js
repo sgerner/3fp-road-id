@@ -302,12 +302,61 @@ before(async () => {
 			export async function preloadCode() {}
 		`,
 		'$app/forms': `
-			export function enhance() {
-				return { destroy() {} };
+			export function enhance(form, submit) {
+				const onSubmit = async (event) => {
+					const customHandler = globalThis.__ENHANCE_SUBMIT_HANDLER;
+					if (typeof customHandler !== 'function') return;
+					event.preventDefault();
+					const formData = new FormData(form);
+					let cancelled = false;
+					const actionUrl = new URL(
+						form.getAttribute('action') || window.location.href,
+						window.location.origin
+					);
+					const callback =
+						typeof submit === 'function'
+							? await submit({
+									action: actionUrl,
+									formData,
+									formElement: form,
+									controller: new AbortController(),
+									submitter: event.submitter || null,
+									cancel() {
+										cancelled = true;
+									}
+								})
+							: null;
+					if (cancelled) return;
+					const outcome = await customHandler({
+						action: form.getAttribute('action') || '',
+						formData,
+						formElement: form
+					});
+					if (typeof callback === 'function') {
+						await callback({
+							action: actionUrl,
+							formData,
+							formElement: form,
+							result: outcome?.result ?? { type: 'success', status: 200, data: {} },
+							update: async (opts) => {
+								if (typeof outcome?.update === 'function') {
+									await outcome.update(opts);
+								}
+							}
+						});
+					}
+				};
+				form.addEventListener('submit', onSubmit);
+				return {
+					destroy() {
+						form.removeEventListener('submit', onSubmit);
+					}
+				};
 			}
 		`,
 		'virtual:merch-manage-mobile-harness': `
 			import { createRawSnippet, flushSync, mount, tick, unmount } from 'svelte';
+			import { createSubscriber } from 'svelte/reactivity';
 			import '/src/app.css';
 			import RootLayout from '/src/routes/+layout.svelte';
 			import MerchLayout from '/src/routes/merch/+layout.svelte';
@@ -324,7 +373,24 @@ before(async () => {
 				appTarget.innerHTML = '';
 				window.scrollTo(0, 0);
 
-				const resolvedData = { ...data };
+				let productListeners = new Set();
+				const subscribeProducts = createSubscriber((update) => {
+					productListeners.add(update);
+					return () => productListeners.delete(update);
+				});
+				let currentProducts = Array.isArray(data.products) ? [...data.products] : [];
+				globalThis.__setManageProducts = (nextProducts) => {
+					currentProducts = Array.isArray(nextProducts) ? [...nextProducts] : [];
+					for (const fn of productListeners) fn();
+				};
+
+				const resolvedData = {
+					...data,
+					get products() {
+						subscribeProducts();
+						return currentProducts;
+					}
+				};
 				resolvedData.orderItemsByOrderId = new Map(
 					Array.isArray(resolvedData.orderItemsEntries) ? resolvedData.orderItemsEntries : []
 				);
@@ -878,6 +944,219 @@ test('Merch manager Settings, Catalog, and Orders forms have zero horizontal ove
 		assert.ok(
 			desktopRefund.reasonWidth <= 216,
 			`Expected sm:w-52 (~208px), got ${desktopRefund.reasonWidth}px`
+		);
+
+		assert.deepEqual(pageErrors, []);
+	} finally {
+		await context.close();
+	}
+});
+
+test('Merch manager product editor dialog locks scroll, dismisses on backdrop click, and restores focus on close and delete', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({
+		viewport: { width: 1280, height: 800 }
+	});
+
+	try {
+		await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const page = await context.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		page.on('pageerror', (err) => pageErrors.push(String(err)));
+
+		await page.goto(`${sharedHarness.origin}/merch/manage?tab=catalog`, { waitUntil: 'load' });
+		await page.waitForFunction(
+			() => Reflect.get(globalThis, '__MERCH_MANAGE_HARNESS_READY') === true,
+			null,
+			{ timeout: 30_000 }
+		);
+
+		const twoProducts = [
+			...PRODUCTS_FIXTURE,
+			{
+				id: 'prod-cap-2',
+				name: 'Lane Lines Five-Panel Cycling Cap',
+				description: 'Lightweight reflective brim cap.',
+				status: 'active',
+				source_of_truth: 'local',
+				default_partner: 'manual',
+				variants: [
+					{
+						id: 'var-cap-os',
+						name: 'One Size',
+						price_cents: 2800,
+						partner_provider: 'manual',
+						option_values: { Fit: 'Adjustable' }
+					}
+				]
+			}
+		];
+
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountManagePage');
+				await fn(payload);
+			},
+			{
+				pathname: '/merch/manage?tab=catalog',
+				data: buildManageData({ tab: 'catalog', products: twoProducts })
+			}
+		);
+
+		const firstEditBtn = page.locator('button[data-catalog-edit-product="prod-jersey-1"]');
+		const productDialogLocator = page.locator('dialog:not(.confirm-dialog)');
+		const confirmDialogLocator = page.locator('dialog.confirm-dialog');
+
+		// 1. Opening locks scroll; in-bounds click keeps dialog open; backdrop click closes & restores focus
+		await firstEditBtn.click();
+		await productDialogLocator.waitFor({ state: 'visible' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+
+		await page.evaluate(() => {
+			const dialog = document.querySelector('dialog[open]');
+			if (!(dialog instanceof HTMLDialogElement)) throw new Error('Missing open product dialog');
+			const rect = dialog.getBoundingClientRect();
+			dialog.dispatchEvent(
+				new MouseEvent('click', {
+					bubbles: true,
+					clientX: rect.left + rect.width / 2,
+					clientY: rect.top + rect.height / 2
+				})
+			);
+		});
+		assert.equal(
+			await productDialogLocator.isVisible(),
+			true,
+			'Expected in-bounds click on productDialogEl to keep it open'
+		);
+
+		await page.mouse.click(2, 2);
+		await productDialogLocator.waitFor({ state: 'hidden' });
+		const afterBackdrop = await page.evaluate(() => ({
+			inlineOverflow: document.documentElement.style.overflow,
+			focusedEditId: document.activeElement?.getAttribute('data-catalog-edit-product') ?? null
+		}));
+		assert.equal(afterBackdrop.inlineOverflow, '');
+		assert.equal(afterBackdrop.focusedEditId, 'prod-jersey-1');
+
+		// 2. Escape key and Close button release scroll lock and restore focus to Edit button
+		await firstEditBtn.click();
+		await productDialogLocator.waitFor({ state: 'visible' });
+		await page.keyboard.press('Escape');
+		await productDialogLocator.waitFor({ state: 'hidden' });
+		const afterEscape = await page.evaluate(() => ({
+			inlineOverflow: document.documentElement.style.overflow,
+			focusedEditId: document.activeElement?.getAttribute('data-catalog-edit-product') ?? null
+		}));
+		assert.equal(afterEscape.inlineOverflow, '');
+		assert.equal(afterEscape.focusedEditId, 'prod-jersey-1');
+
+		await firstEditBtn.click();
+		await productDialogLocator.waitFor({ state: 'visible' });
+		await productDialogLocator.locator('button[aria-label="Close product editor"]').click();
+		await productDialogLocator.waitFor({ state: 'hidden' });
+		const afterCloseBtn = await page.evaluate(() => ({
+			inlineOverflow: document.documentElement.style.overflow,
+			focusedEditId: document.activeElement?.getAttribute('data-catalog-edit-product') ?? null
+		}));
+		assert.equal(afterCloseBtn.inlineOverflow, '');
+		assert.equal(afterCloseBtn.focusedEditId, 'prod-jersey-1');
+
+		// 3. Deleting a product from inside the modal falls back to the next product's Edit button
+		await page.evaluate((initialProducts) => {
+			let liveProducts = [...initialProducts];
+			Reflect.set(
+				globalThis,
+				'__ENHANCE_SUBMIT_HANDLER',
+				async (/** @type {{ action: string, formData: FormData }} */ { action, formData }) => {
+					if (action === '?/deleteProduct') {
+						const deletedId = String(formData.get('product_id') || '');
+						return {
+							result: { type: 'success', status: 200, data: { success: true } },
+							update: async () => {
+								liveProducts = liveProducts.filter((product) => product.id !== deletedId);
+								const setProducts = Reflect.get(globalThis, '__setManageProducts');
+								if (typeof setProducts === 'function') setProducts(liveProducts);
+							}
+						};
+					}
+					return { result: { type: 'success', status: 200, data: {} } };
+				}
+			);
+		}, twoProducts);
+
+		await firstEditBtn.click();
+		await productDialogLocator.waitFor({ state: 'visible' });
+		await productDialogLocator
+			.locator('form[action="?/deleteProduct"] button[type="submit"]')
+			.click();
+		await confirmDialogLocator.waitFor({ state: 'visible' });
+		await confirmDialogLocator.locator('button', { hasText: 'Delete Product' }).click();
+		await confirmDialogLocator.waitFor({ state: 'hidden' });
+		await productDialogLocator.waitFor({ state: 'hidden' });
+
+		const afterFirstDelete = await page.evaluate(() => ({
+			inlineOverflow: document.documentElement.style.overflow,
+			activeTag: document.activeElement?.tagName ?? null,
+			focusedEditId: document.activeElement?.getAttribute('data-catalog-edit-product') ?? null
+		}));
+		assert.equal(afterFirstDelete.inlineOverflow, '');
+		assert.notEqual(afterFirstDelete.activeTag, 'BODY');
+		assert.equal(afterFirstDelete.focusedEditId, 'prod-cap-2');
+
+		// 4. Deleting the last remaining product falls back to the Create Product toggle button
+		await page.locator('button[data-catalog-edit-product="prod-cap-2"]').click();
+		await productDialogLocator.waitFor({ state: 'visible' });
+		await productDialogLocator
+			.locator('form[action="?/deleteProduct"] button[type="submit"]')
+			.click();
+		await confirmDialogLocator.waitFor({ state: 'visible' });
+		await confirmDialogLocator.locator('button', { hasText: 'Delete Product' }).click();
+		await confirmDialogLocator.waitFor({ state: 'hidden' });
+		await productDialogLocator.waitFor({ state: 'hidden' });
+
+		const afterLastDelete = await page.evaluate(() => ({
+			inlineOverflow: document.documentElement.style.overflow,
+			activeTag: document.activeElement?.tagName ?? null,
+			focusedControls: document.activeElement?.getAttribute('aria-controls') ?? null
+		}));
+		assert.equal(afterLastDelete.inlineOverflow, '');
+		assert.notEqual(afterLastDelete.activeTag, 'BODY');
+		assert.equal(afterLastDelete.focusedControls, 'create-product-form');
+
+		// 5. Unmounting while productDialogEl is open releases the document scroll lock via onDestroy
+		await page.evaluate(
+			async (payload) => {
+				Reflect.set(globalThis, '__ENHANCE_SUBMIT_HANDLER', null);
+				const fn = Reflect.get(globalThis, '__mountManagePage');
+				await fn(payload);
+			},
+			{
+				pathname: '/merch/manage?tab=catalog',
+				data: buildManageData({ tab: 'catalog', products: PRODUCTS_FIXTURE })
+			}
+		);
+		await page.locator('button[data-catalog-edit-product="prod-jersey-1"]').click();
+		await productDialogLocator.waitFor({ state: 'visible' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountManagePage');
+				await fn(payload);
+			},
+			{
+				pathname: '/merch/manage?tab=orders&status=paid',
+				data: buildManageData({ tab: 'orders', status: 'paid' })
+			}
+		);
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'',
+			'Expected onDestroy to release document scroll lock when unmounting manage page with modal open'
 		);
 
 		assert.deepEqual(pageErrors, []);

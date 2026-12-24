@@ -1427,10 +1427,12 @@
 {#if currentUser?.id}
 	<div class="mx-auto flex w-full max-w-6xl min-w-0 flex-col gap-6 px-4 pt-4 pb-24">
 		<!-- ── Page Header ── -->
-		<header class="card preset-outlined-primary-500 bg-surface-50-950/80 border p-5 sm:p-6">
+		<header class="card border-surface-300-700 bg-surface-50-950/80 border p-5 sm:p-6">
 			<div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
 				<div class="min-w-0 space-y-1">
-					<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+					<p
+						class="text-secondary-700 dark:text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase"
+					>
 						Volunteer Event Builder
 					</p>
 					<h1 class="!text-left text-2xl font-bold tracking-tight sm:text-3xl">

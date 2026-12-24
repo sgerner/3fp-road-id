@@ -2369,12 +2369,12 @@
 <div class="mx-auto grid max-w-[1800px] gap-4 pb-12">
 	<!-- Studio Header & Unified Preview Switcher -->
 	<header
-		class="border-surface-700 bg-surface-900 border-t-primary-500 border border-t-4 p-4 sm:p-5"
+		class="border-surface-700 bg-surface-900 text-surface-50 border-t-primary-500 border border-t-4 p-4 sm:p-5"
 	>
 		<ManageCardHeader
 			as="h2"
 			title="Presence Studio"
-			titleClass="text-surface-50 text-xl font-black tracking-tight sm:text-2xl"
+			titleClass="text-surface-50! text-xl font-black tracking-tight sm:text-2xl"
 			eyebrow="Unified Public Presence"
 			subtitle="Update your group profile once to power both your 3 Feet Please directory listing and your standalone custom website."
 			align="start"
@@ -2647,7 +2647,7 @@
 						<p class="text-primary-400 text-xs font-bold tracking-[0.14em] uppercase">
 							Identity & Search
 						</p>
-						<h3 class="text-surface-50 mt-1 text-lg font-bold">
+						<h3 class="text-surface-50! mt-1 text-lg font-bold">
 							Shared across Directory & Website
 						</h3>
 						<p class="text-surface-300 text-sm">
@@ -2663,7 +2663,7 @@
 							</label>
 							<input
 								id="profile-name"
-								class="input border-surface-700 bg-surface-950 border"
+								class="input border-surface-700 bg-surface-950 text-surface-50 border"
 								bind:value={profileDraft.name}
 								maxlength="120"
 							/>
@@ -2674,7 +2674,7 @@
 							</label>
 							<input
 								id="profile-tagline"
-								class="input border-surface-700 bg-surface-950 border"
+								class="input border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 border"
 								bind:value={profileDraft.tagline}
 								maxlength="180"
 								placeholder="A short, welcoming one-line summary"
@@ -2686,7 +2686,7 @@
 							</label>
 							<textarea
 								id="profile-description"
-								class="textarea border-surface-700 bg-surface-950 border"
+								class="textarea border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 border"
 								rows="4"
 								bind:value={profileDraft.description}
 								placeholder="Tell riders who you are, what rides feel like, and why people love joining."
@@ -2704,7 +2704,7 @@
 							</div>
 							<textarea
 								id="presence-seo-description"
-								class="textarea border-surface-700 bg-surface-950 border"
+								class="textarea border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 border"
 								rows="2"
 								maxlength="180"
 								bind:value={seoDescription}
@@ -2725,7 +2725,7 @@
 						<p class="text-primary-400 text-xs font-bold tracking-[0.14em] uppercase">
 							Photos & Branding
 						</p>
-						<h3 class="text-surface-50 mt-1 text-lg font-bold">Logo & Cover Photo</h3>
+						<h3 class="text-surface-50! mt-1 text-lg font-bold">Logo & Cover Photo</h3>
 						<p class="text-surface-300 text-sm">
 							Upload and crop your 1:1 logo and 16:9 cover image, or generate cover art with AI.
 						</p>
@@ -2817,7 +2817,7 @@
 				>
 					<div>
 						<p class="text-secondary-400 text-xs font-bold tracking-[0.14em] uppercase">Location</p>
-						<h3 class="text-surface-50 mt-1 text-lg font-bold">Where Riders Find You</h3>
+						<h3 class="text-surface-50! mt-1 text-lg font-bold">Where Riders Find You</h3>
 					</div>
 
 					<div class="grid gap-4">
@@ -2830,7 +2830,7 @@
 							</label>
 							<input
 								id="profile-meeting-address"
-								class="input border-surface-700 bg-surface-950 border"
+								class="input border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 border"
 								bind:value={profileDraft.specific_meeting_point_address}
 								onblur={triggerLocationGeocode}
 								placeholder="Park, trailhead, or street address"
@@ -2844,7 +2844,7 @@
 								</label>
 								<input
 									id="profile-city"
-									class="input border-surface-700 bg-surface-950 border"
+									class="input border-surface-700 bg-surface-950 text-surface-50 border"
 									bind:value={profileDraft.city}
 									onblur={triggerLocationGeocode}
 								/>
@@ -2855,7 +2855,7 @@
 								</label>
 								<input
 									id="profile-state"
-									class="input border-surface-700 bg-surface-950 border"
+									class="input border-surface-700 bg-surface-950 text-surface-50 border"
 									required
 									bind:value={profileDraft.state_region}
 									onblur={triggerLocationGeocode}
@@ -2867,7 +2867,7 @@
 								</label>
 								<select
 									id="profile-country"
-									class="select border-surface-700 bg-surface-950 border"
+									class="select border-surface-700 bg-surface-950 text-surface-50 border"
 									bind:value={profileDraft.country}
 									onchange={triggerLocationGeocode}
 								>
@@ -2912,7 +2912,7 @@
 								</label>
 								<input
 									id="profile-service-area"
-									class="input border-surface-700 bg-surface-950 border"
+									class="input border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 border"
 									bind:value={profileDraft.service_area_description}
 									placeholder="e.g. Central Phoenix & Tempe"
 								/>
@@ -2923,7 +2923,7 @@
 								</label>
 								<input
 									id="profile-zip"
-									class="input border-surface-700 bg-surface-950 border"
+									class="input border-surface-700 bg-surface-950 text-surface-50 border"
 									bind:value={profileDraft.zip_code}
 									onblur={triggerLocationGeocode}
 								/>
@@ -2940,7 +2940,7 @@
 						<p class="text-tertiary-400 text-xs font-bold tracking-[0.14em] uppercase">
 							Contact & Socials
 						</p>
-						<h3 class="text-surface-50 mt-1 text-lg font-bold">How Riders Connect With You</h3>
+						<h3 class="text-surface-50! mt-1 text-lg font-bold">How Riders Connect With You</h3>
 					</div>
 
 					<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -2950,7 +2950,7 @@
 							</label>
 							<input
 								id="profile-website"
-								class="input border-surface-700 bg-surface-950 border"
+								class="input border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 border"
 								bind:value={profileDraft.website_url}
 								placeholder="https://"
 							/>
@@ -2962,7 +2962,7 @@
 							<input
 								id="profile-email"
 								type="email"
-								class="input border-surface-700 bg-surface-950 border"
+								class="input border-surface-700 bg-surface-950 text-surface-50 border"
 								bind:value={profileDraft.public_contact_email}
 							/>
 						</div>
@@ -2972,7 +2972,7 @@
 							</label>
 							<input
 								id="profile-phone"
-								class="input border-surface-700 bg-surface-950 border"
+								class="input border-surface-700 bg-surface-950 text-surface-50 border"
 								bind:value={profileDraft.public_phone_number}
 							/>
 						</div>
@@ -2985,7 +2985,7 @@
 							</label>
 							<input
 								id="profile-preferred-contact"
-								class="input border-surface-700 bg-surface-950 border"
+								class="input border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 border"
 								bind:value={profileDraft.preferred_contact_method_instructions}
 								placeholder="e.g. DM on Instagram or email before your first ride"
 							/>
@@ -3010,7 +3010,7 @@
 									</label>
 									<input
 										id={`studio-${social.id}`}
-										class="input border-surface-700 bg-surface-950 border text-sm"
+										class="input border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 border text-sm"
 										bind:value={profileDraft.socialInputs[social.key]}
 										placeholder={social.placeholder}
 									/>
@@ -3026,7 +3026,7 @@
 							</label>
 							<textarea
 								id="studio-instagram-posts"
-								class="textarea border-surface-700 bg-surface-950 border text-sm"
+								class="textarea border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 border text-sm"
 								rows="3"
 								bind:value={profileDraft.instagramPostsText}
 								placeholder="Up to 3 Instagram post URLs, one per line (https://www.instagram.com/p/...)"
@@ -3064,7 +3064,7 @@
 									</label>
 									<input
 										id="studio-cta-label"
-										class="input border-surface-700 bg-surface-950 border"
+										class="input border-surface-700 bg-surface-950 text-surface-50 border"
 										maxlength="10"
 										bind:value={profileDraft.preferred_cta_label}
 									/>
@@ -3075,7 +3075,7 @@
 									</label>
 									<input
 										id="studio-cta-url"
-										class="input border-surface-700 bg-surface-950 border {profileDraft.preferred_cta_url &&
+										class="input border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 border {profileDraft.preferred_cta_url &&
 										!customUrlValid
 											? 'border-error-500'
 											: ''}"
@@ -3111,7 +3111,7 @@
 						<p class="text-secondary-400 text-xs font-bold tracking-[0.14em] uppercase">
 							Rides & Categories
 						</p>
-						<h3 class="text-surface-50 mt-1 text-lg font-bold">Activity Rhythm & Rider Tags</h3>
+						<h3 class="text-surface-50! mt-1 text-lg font-bold">Activity Rhythm & Rider Tags</h3>
 					</div>
 
 					<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -3121,7 +3121,7 @@
 							</label>
 							<input
 								id="profile-frequency"
-								class="input border-surface-700 bg-surface-950 border"
+								class="input border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 border"
 								bind:value={profileDraft.activity_frequency}
 								placeholder="e.g. Weekly, First Fridays"
 							/>
@@ -3132,7 +3132,7 @@
 							</label>
 							<input
 								id="profile-day-time"
-								class="input border-surface-700 bg-surface-950 border"
+								class="input border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 border"
 								bind:value={profileDraft.typical_activity_day_time}
 								placeholder="e.g. Saturdays at 7:30 AM"
 							/>
@@ -3143,7 +3143,7 @@
 							</label>
 							<textarea
 								id="profile-how-to-join"
-								class="textarea border-surface-700 bg-surface-950 border"
+								class="textarea border-surface-700 bg-surface-950 text-surface-50 border"
 								rows="3"
 								bind:value={profileDraft.how_to_join_instructions}></textarea>
 						</div>
@@ -3153,7 +3153,7 @@
 							</label>
 							<textarea
 								id="profile-membership"
-								class="textarea border-surface-700 bg-surface-950 border"
+								class="textarea border-surface-700 bg-surface-950 text-surface-50 border"
 								rows="3"
 								bind:value={profileDraft.membership_info}></textarea>
 							{#if showProgramAndTiersShortcut && data.group?.slug}
@@ -3295,7 +3295,7 @@
 							<p class="text-secondary-400 text-xs font-bold tracking-[0.14em] uppercase">
 								Co-Owners
 							</p>
-							<h3 class="text-surface-50 mt-1 text-lg font-bold">Group Managers</h3>
+							<h3 class="text-surface-50! mt-1 text-lg font-bold">Group Managers</h3>
 							<p class="text-surface-300 text-sm">
 								Invite trusted organizers by email so they can help manage this presence. Co-owner
 								invitation links stay valid for {formatInviteDurationWords(
@@ -3311,7 +3311,7 @@
 								type="email"
 								placeholder="owner@example.com"
 								bind:value={ownerEmail}
-								class="input border-surface-700 bg-surface-950 flex-1 border"
+								class="input border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 flex-1 border"
 								onkeydown={(event) => {
 									if (event.key === 'Enter') inviteOwner(event);
 								}}
@@ -3430,7 +3430,7 @@
 							<p class="text-primary-400 text-xs font-bold tracking-[0.14em] uppercase">
 								Website Pages
 							</p>
-							<h3 class="text-surface-50 mt-1 text-lg font-bold">Arrange Pages & Sections</h3>
+							<h3 class="text-surface-50! mt-1 text-lg font-bold">Arrange Pages & Sections</h3>
 							<p class="text-surface-300 mt-0.5 text-sm">
 								Choose a page below, then drag or customize its sections.
 							</p>
@@ -3499,7 +3499,7 @@
 										<label class="label text-sm md:col-span-3">
 											<span class="text-surface-200 font-semibold">Page title</span>
 											<input
-												class="input border-surface-700 bg-surface-950 border"
+												class="input border-surface-700 bg-surface-950 text-surface-50 border"
 												value={sitePage.title}
 												oninput={(event) =>
 													updateSelectedPage({ title: event.currentTarget.value })}
@@ -3524,7 +3524,7 @@
 										<label class="label text-sm md:col-span-6">
 											<span class="text-surface-200 font-semibold">Page introduction</span>
 											<input
-												class="input border-surface-700 bg-surface-950 border"
+												class="input border-surface-700 bg-surface-950 text-surface-50 border"
 												value={sitePage.description}
 												oninput={(event) =>
 													updateSelectedPage({ description: event.currentTarget.value })}
@@ -3577,7 +3577,7 @@
 							<p class="text-secondary-400 text-xs font-bold tracking-[0.14em] uppercase">
 								Starter Layouts
 							</p>
-							<h3 class="text-surface-50 mt-1 text-lg font-bold">
+							<h3 class="text-surface-50! mt-1 text-lg font-bold">
 								Choose a layout direction for your group
 							</h3>
 							<p class="text-surface-300 mt-0.5 text-sm">
@@ -3610,7 +3610,7 @@
 										{/if}
 									</div>
 									<div>
-										<h4 class="text-surface-50 font-bold">{template.label}</h4>
+										<h4 class="text-surface-50! font-bold">{template.label}</h4>
 										<p class="text-surface-300 mt-1 text-sm">{template.description}</p>
 									</div>
 									<p class="text-surface-400 text-xs">
@@ -3657,7 +3657,7 @@
 						<p class="text-secondary-400 text-xs font-bold tracking-[0.14em] uppercase">
 							AI Website Designer
 						</p>
-						<h3 class="text-surface-50 mt-1 text-lg font-bold">Draft copy & layout with AI</h3>
+						<h3 class="text-surface-50! mt-1 text-lg font-bold">Draft copy & layout with AI</h3>
 						<p class="text-surface-300 text-sm">
 							Ask for a tone, layout, or rider focus. Applying a draft stages changes here so you
 							can publish them with the bar below.
@@ -3671,7 +3671,7 @@
 						class="border-surface-700 bg-surface-900 border-t-primary-500 grid content-start gap-3 border border-t-4 p-4 sm:p-5"
 					>
 						<div>
-							<h3 class="text-surface-50 text-base font-bold">Announcement Bar</h3>
+							<h3 class="text-surface-50! text-base font-bold">Announcement Bar</h3>
 							<p class="text-surface-300 text-sm">
 								Highlight a timely event or registration link at the top of your website.
 							</p>
@@ -3679,7 +3679,7 @@
 						<label class="label text-sm">
 							<span class="text-surface-200 font-semibold">Announcement</span>
 							<input
-								class="input border-surface-700 bg-surface-950 border"
+								class="input border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 border"
 								bind:value={siteConfig.microsite_notice}
 								maxlength="180"
 								placeholder="Registration is open for our fall ride."
@@ -3690,7 +3690,7 @@
 								Link <span class="text-surface-400 font-normal">optional</span>
 							</span>
 							<input
-								class="input border-surface-700 bg-surface-950 border"
+								class="input border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 border"
 								type="url"
 								bind:value={siteConfig.microsite_notice_href}
 								placeholder="https://…"
@@ -3701,7 +3701,7 @@
 								Hide after <span class="text-surface-400 font-normal">optional</span>
 							</span>
 							<input
-								class="input border-surface-700 bg-surface-950 border"
+								class="input border-surface-700 bg-surface-950 text-surface-50 border"
 								type="datetime-local"
 								bind:value={siteConfig.announcement_expires_at}
 							/>
@@ -3712,7 +3712,7 @@
 						class="border-surface-700 bg-surface-900 border-t-tertiary-500 grid content-start gap-3 border border-t-4 p-4 sm:p-5"
 					>
 						<div>
-							<h3 class="text-surface-50 text-base font-bold">New Rider Welcome Note</h3>
+							<h3 class="text-surface-50! text-base font-bold">New Rider Welcome Note</h3>
 							<p class="text-surface-300 text-sm">
 								Reassure first-time visitors about pace, no-drop policy, or what to bring.
 							</p>
@@ -3720,7 +3720,7 @@
 						<label class="label text-sm">
 							<span class="text-surface-200 font-semibold">What should a new rider know?</span>
 							<textarea
-								class="textarea border-surface-700 bg-surface-950 border"
+								class="textarea border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 border"
 								rows="5"
 								bind:value={siteConfig.new_rider_note}
 								maxlength="600"
@@ -3733,7 +3733,7 @@
 				<section class="border-surface-700 bg-surface-900 grid gap-4 border p-4 sm:p-5">
 					<div class="flex items-center justify-between gap-3">
 						<div>
-							<h3 class="text-surface-50 text-base font-bold">Frequently Asked Questions</h3>
+							<h3 class="text-surface-50! text-base font-bold">Frequently Asked Questions</h3>
 							<p class="text-surface-300 text-sm">
 								Up to two quick answers displayed in your website story section.
 							</p>
@@ -3761,14 +3761,14 @@
 								</button>
 							</div>
 							<input
-								class="input border-surface-700 bg-surface-900 border"
+								class="input border-surface-700 bg-surface-900 text-surface-50 placeholder:text-surface-300 border"
 								aria-label={`FAQ question ${index + 1}`}
 								bind:value={item.question}
 								maxlength="120"
 								placeholder="Do I need to be an experienced rider?"
 							/>
 							<textarea
-								class="textarea border-surface-700 bg-surface-900 border"
+								class="textarea border-surface-700 bg-surface-900 text-surface-50 placeholder:text-surface-300 border"
 								aria-label={`FAQ answer ${index + 1}`}
 								rows="3"
 								bind:value={item.answer}
@@ -3802,7 +3802,7 @@
 							<p class="text-primary-400 text-xs font-bold tracking-[0.14em] uppercase">
 								Navigation Menu
 							</p>
-							<h3 class="text-surface-50 mt-1 text-lg font-bold">
+							<h3 class="text-surface-50! mt-1 text-lg font-bold">
 								Keep your website header clear and focused
 							</h3>
 							<p class="text-surface-300 mt-0.5 text-sm">
@@ -3845,7 +3845,7 @@
 										{meta.kind} · <span class="text-surface-400">{meta.detail}</span>
 									</span>
 									<input
-										class="input border-surface-700 bg-surface-900 border"
+										class="input border-surface-700 bg-surface-900 text-surface-50 border"
 										value={item.label}
 										maxlength="40"
 										oninput={(event) =>
@@ -3855,7 +3855,7 @@
 								<label class="label text-sm">
 									<span class="text-surface-300 text-xs">Placement</span>
 									<select
-										class="select border-surface-700 bg-surface-900 border"
+										class="select border-surface-700 bg-surface-900 text-surface-50 border"
 										value={item.placement}
 										disabled={meta.locked}
 										onchange={(event) =>
@@ -3890,7 +3890,7 @@
 					class="border-surface-700 bg-surface-900 border-t-primary-500 grid gap-5 border border-t-4 p-4 sm:p-5"
 				>
 					<div>
-						<h3 class="text-surface-50 text-lg font-bold">Website Color Palette</h3>
+						<h3 class="text-surface-50! text-lg font-bold">Website Color Palette</h3>
 						<p class="text-surface-300 text-sm">
 							Customize the colors of your standalone website without affecting your directory
 							listing.
@@ -3939,7 +3939,7 @@
 
 				<section class="border-surface-700 bg-surface-900 grid gap-4 border p-4 sm:p-5">
 					<div>
-						<h3 class="text-surface-50 text-lg font-bold">Hero Layout</h3>
+						<h3 class="text-surface-50! text-lg font-bold">Hero Layout</h3>
 						<p class="text-surface-300 text-sm">
 							Choose how the top of your custom website introduces your group.
 						</p>
@@ -3969,7 +3969,7 @@
 						<label class="label text-sm">
 							<span class="text-surface-200 font-semibold">Background mood</span>
 							<select
-								class="select border-surface-700 bg-surface-950 border"
+								class="select border-surface-700 bg-surface-950 text-surface-50 border"
 								bind:value={siteConfig.background_style}
 							>
 								{#each GROUP_SITE_BACKGROUND_STYLES as option}
@@ -3980,7 +3980,7 @@
 						<label class="label text-sm">
 							<span class="text-surface-200 font-semibold">Content panels</span>
 							<select
-								class="select border-surface-700 bg-surface-950 border"
+								class="select border-surface-700 bg-surface-950 text-surface-50 border"
 								bind:value={siteConfig.panel_style}
 							>
 								{#each GROUP_SITE_PANEL_STYLES as option}
@@ -3991,7 +3991,7 @@
 						<label class="label text-sm">
 							<span class="text-surface-200 font-semibold">Typography</span>
 							<select
-								class="select border-surface-700 bg-surface-950 border"
+								class="select border-surface-700 bg-surface-950 text-surface-50 border"
 								bind:value={siteConfig.font_pairing}
 							>
 								{#each GROUP_SITE_FONT_PAIRING_OPTIONS as option}
@@ -4002,7 +4002,7 @@
 						<label class="label text-sm">
 							<span class="text-surface-200 font-semibold">Spacing</span>
 							<select
-								class="select border-surface-700 bg-surface-950 border"
+								class="select border-surface-700 bg-surface-950 text-surface-50 border"
 								bind:value={siteConfig.panel_density}
 							>
 								{#each GROUP_SITE_PANEL_DENSITIES as option}
@@ -4013,7 +4013,7 @@
 						<label class="label text-sm">
 							<span class="text-surface-200 font-semibold">Panel color family</span>
 							<select
-								class="select border-surface-700 bg-surface-950 border"
+								class="select border-surface-700 bg-surface-950 text-surface-50 border"
 								bind:value={siteConfig.panel_tone}
 							>
 								{#each GROUP_SITE_PANEL_TONES as option}
@@ -4026,7 +4026,7 @@
 								<label class="label text-sm">
 									<span class="text-surface-200 capitalize">{color}</span>
 									<input
-										class="input border-surface-700 bg-surface-950 h-12 border"
+										class="input border-surface-700 bg-surface-950 text-surface-50 h-12 border"
 										type="color"
 										value={resolvedThemeColors[color]}
 										oninput={(event) => updateThemeColor(color, event.currentTarget.value)}
@@ -4063,7 +4063,7 @@
 							<label class="label text-sm">
 								<span class="text-surface-200 font-semibold">Section title</span>
 								<input
-									class="input border-surface-700 bg-surface-950 border"
+									class="input border-surface-700 bg-surface-950 text-surface-50 border"
 									value={siteConfig.ride_widget_title}
 									oninput={(event) => updateRideWidgetTitle(event.currentTarget.value)}
 									maxlength="120"
@@ -4098,7 +4098,7 @@
 							{#if siteConfig.ride_widget_host_scope === 'selected_groups'}
 								<div class="border-surface-700 bg-surface-950 grid gap-3 border p-3">
 									<input
-										class="input border-surface-700 bg-surface-900 border"
+										class="input border-surface-700 bg-surface-900 text-surface-50 placeholder:text-surface-300 border"
 										type="search"
 										aria-label="Search groups for ride calendar"
 										bind:value={groupSearch}
@@ -4152,7 +4152,7 @@
 								<label class="label text-sm">
 									<span class="text-surface-200 font-semibold">Place</span>
 									<input
-										class="input border-surface-700 bg-surface-950 border"
+										class="input border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 border"
 										bind:value={rideLocation}
 										placeholder="Phoenix"
 									/>
@@ -4162,7 +4162,7 @@
 									<label class="label text-sm">
 										<span class="text-surface-200 font-semibold">Center point</span>
 										<input
-											class="input border-surface-700 bg-surface-950 border"
+											class="input border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 border"
 											bind:value={rideNear}
 											placeholder="Phoenix, AZ"
 										/>
@@ -4170,7 +4170,7 @@
 									<label class="label text-sm">
 										<span class="text-surface-200 font-semibold">Miles</span>
 										<input
-											class="input border-surface-700 bg-surface-950 border"
+											class="input border-surface-700 bg-surface-950 text-surface-50 border"
 											type="number"
 											min="1"
 											max="250"
@@ -4184,7 +4184,7 @@
 								<label class="label text-sm">
 									<span class="text-surface-200 font-semibold">Default view</span>
 									<select
-										class="select border-surface-700 bg-surface-900 border"
+										class="select border-surface-700 bg-surface-900 text-surface-50 border"
 										bind:value={rideDefaultTab}
 									>
 										<option value="list">List</option>
@@ -4195,7 +4195,7 @@
 								<label class="label text-sm">
 									<span class="text-surface-200 font-semibold">Theme</span>
 									<select
-										class="select border-surface-700 bg-surface-900 border"
+										class="select border-surface-700 bg-surface-900 text-surface-50 border"
 										bind:value={rideTheme}
 									>
 										<option value="auto">Match site</option>
@@ -4206,7 +4206,7 @@
 								<label class="label text-sm">
 									<span class="text-surface-200 font-semibold">Spacing</span>
 									<select
-										class="select border-surface-700 bg-surface-900 border"
+										class="select border-surface-700 bg-surface-900 text-surface-50 border"
 										bind:value={rideDensity}
 									>
 										<option value="compact">Compact</option>
@@ -4282,7 +4282,7 @@
 						class="border-surface-700 bg-surface-900 border-t-primary-500 grid content-start gap-4 border border-t-4 p-4 sm:p-5"
 					>
 						<div>
-							<h3 class="text-surface-50 text-lg font-bold">Website Visibility</h3>
+							<h3 class="text-surface-50! text-lg font-bold">Website Visibility</h3>
 							<p class="text-surface-300 text-sm">
 								Control whether search engines index your custom website.
 							</p>
@@ -4324,7 +4324,7 @@
 						class="border-surface-700 bg-surface-900 border-t-secondary-500 grid content-start gap-4 border border-t-4 p-4 sm:p-5"
 					>
 						<div>
-							<h3 class="text-surface-50 text-lg font-bold">Website Footer</h3>
+							<h3 class="text-surface-50! text-lg font-bold">Website Footer</h3>
 							<p class="text-surface-300 text-sm">
 								Optional closing line displayed in the footer of every website page.
 							</p>
@@ -4332,7 +4332,7 @@
 						<label class="label text-sm">
 							<span class="text-surface-200 font-semibold">Footer note</span>
 							<textarea
-								class="textarea border-surface-700 bg-surface-950 border"
+								class="textarea border-surface-700 bg-surface-950 text-surface-50 placeholder:text-surface-400 border"
 								rows="3"
 								bind:value={siteConfig.footer_blurb}
 								maxlength="180"
@@ -4352,7 +4352,7 @@
 								<IconAlertTriangle class="h-5 w-5" />
 							</span>
 							<div>
-								<h3 class="text-surface-50 text-base font-bold">Hide group from public display</h3>
+								<h3 class="text-surface-50! text-base font-bold">Hide group from public display</h3>
 								<p class="text-surface-300 text-sm">
 									Unpublishes this group from directory listings and custom website routes.
 								</p>
@@ -4380,7 +4380,7 @@
 					class="border-surface-700 bg-surface-900 border-t-error-500 flex flex-wrap items-center justify-between gap-3 border border-t-4 p-4 sm:p-5"
 				>
 					<div>
-						<h3 class="text-surface-50 text-base font-bold">Reset website customizations</h3>
+						<h3 class="text-surface-50! text-base font-bold">Reset website customizations</h3>
 						<p class="text-surface-300 text-sm">
 							Restores default website sections and theme while keeping your Core Profile intact.
 						</p>

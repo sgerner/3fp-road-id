@@ -21,6 +21,7 @@
 	import { enhance } from '$app/forms';
 	import { horizontalScrollAlign } from '#lib/client/horizontalScrollAlign.js';
 	import { completeFormUpdate } from '#lib/client/navigation';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 	import { fade, slide } from 'svelte/transition';
 	import { tick, untrack } from 'svelte';
@@ -91,6 +92,17 @@
 	/** @type {any[]} */
 	let lightboxItems = $state([]);
 	let lightboxIndex = $state(0);
+	/** @type {HTMLElement | null} */
+	let managerRootEl = $state(null);
+	let confirmDeleteOpen = $state(false);
+	/** @type {any} */
+	let confirmDeleteAsset = $state(null);
+	/** @type {HTMLElement | null} */
+	let confirmDeleteReturnFocusEl = $state(null);
+	/** @type {HTMLFormElement | null} */
+	let pendingDeleteForm = null;
+	/** @type {HTMLButtonElement | null} */
+	let pendingDeleteSubmitter = null;
 
 	$effect(() => {
 		if (form?.success) {
@@ -169,15 +181,62 @@
 			return async ({ result, update }) => {
 				pendingDeleteAssetId = '';
 				await completeFormUpdate(update, result, {
-					onSuccess: () => {
+					onSuccess: async () => {
 						successNotice = result.data?.success || 'Saved.';
 						if (closeOnSuccess) {
 							closeLightbox();
+						}
+						await tick();
+						const activeEl =
+							typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+								? document.activeElement
+								: null;
+						if (!activeEl || activeEl === document.body || !activeEl.isConnected) {
+							const fallbackEl =
+								managerRootEl?.querySelector('button.tab-button[aria-pressed="true"]') ||
+								managerRootEl?.querySelector('button.tab-button');
+							if (fallbackEl instanceof HTMLElement) {
+								fallbackEl.focus({ preventScroll: true });
+							}
 						}
 					}
 				});
 			};
 		};
+	}
+
+	/**
+	 * @param {MouseEvent} event
+	 * @param {any} asset
+	 */
+	function requestDeleteAsset(event, asset) {
+		event.preventDefault();
+		if (!asset || pendingDeleteAssetId === asset.id || pendingUpdateAssetId === asset.id) return;
+		const submitter = event.currentTarget instanceof HTMLButtonElement ? event.currentTarget : null;
+		const formEl = submitter?.form instanceof HTMLFormElement ? submitter.form : null;
+		if (!formEl) return;
+		pendingDeleteForm = formEl;
+		pendingDeleteSubmitter = submitter;
+		confirmDeleteAsset = asset;
+		confirmDeleteReturnFocusEl = submitter;
+		confirmDeleteOpen = true;
+	}
+
+	function clearPendingDelete() {
+		pendingDeleteForm = null;
+		pendingDeleteSubmitter = null;
+	}
+
+	function executeConfirmedDelete() {
+		const formEl = pendingDeleteForm;
+		const submitter = pendingDeleteSubmitter;
+		clearPendingDelete();
+		if (!formEl || !formEl.isConnected) return;
+		if (submitter && submitter.isConnected) {
+			formEl.requestSubmit(submitter);
+		} else {
+			formEl.requestSubmit();
+		}
 	}
 
 	function enhanceUpdateAsset(assetId, bucketSlug) {
@@ -253,7 +312,7 @@
 			type="submit"
 			class="btn bg-error-500 text-surface-950 hover:bg-error-400 flex min-h-10 min-w-10 items-center justify-center p-2"
 			disabled={isDeleting || isSaving}
-			onclick={(e) => !confirm('Remove this asset?') && e.preventDefault()}
+			onclick={(event) => requestDeleteAsset(event, asset)}
 			aria-label={`Remove ${asset.title}`}
 		>
 			{#if isDeleting}
@@ -396,7 +455,7 @@
 	</form>
 {/snippet}
 
-<div class="assets-manager flex flex-col gap-6">
+<div bind:this={managerRootEl} class="assets-manager flex flex-col gap-6">
 	<!-- Notifications -->
 	{#if successNotice}
 		<section
@@ -884,7 +943,7 @@
 							type="submit"
 							class="btn bg-error-500 text-surface-950 hover:bg-error-400 flex h-10 w-10 items-center justify-center p-2"
 							disabled={pendingDeleteAssetId === activeLightboxAsset?.id}
-							onclick={(event) => !confirm('Remove this asset?') && event.preventDefault()}
+							onclick={(event) => requestDeleteAsset(event, activeLightboxAsset)}
 							aria-label={`Remove ${activeLightboxAsset?.title || 'asset'}`}
 						>
 							{#if pendingDeleteAssetId === activeLightboxAsset?.id}
@@ -940,6 +999,20 @@
 		</div>
 	{/if}
 </dialog>
+
+<ConfirmDialog
+	bind:open={confirmDeleteOpen}
+	title="Remove asset?"
+	description={`Remove “${confirmDeleteAsset?.title || 'this asset'}” from this group? This cannot be undone.`}
+	details={confirmDeleteAsset?.title ? [{ label: 'Asset', value: confirmDeleteAsset.title }] : []}
+	confirmLabel="Remove asset"
+	busyLabel="Removing…"
+	cancelLabel="Cancel"
+	tone="danger"
+	returnFocusEl={confirmDeleteReturnFocusEl}
+	onConfirm={executeConfirmedDelete}
+	onCancel={clearPendingDelete}
+/>
 
 <style>
 	.assets-manager {

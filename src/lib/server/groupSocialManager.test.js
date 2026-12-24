@@ -333,12 +333,12 @@ test('inline comment Reply opens textarea without automatic ai-reply requests an
 
 	assert.match(
 		source,
-		/class="ai-reply-btn"[\s\S]*?onclick=\{\(\)\s*=>\s*generateReplyDraft\(comment\)\}/,
+		/class="ai-reply-btn"[\s\S]*?onclick=\{\(event\)\s*=>\s*generateReplyDraft\(comment,\s*event\)\}/,
 		'AI Reply button must remain the explicit trigger for generateReplyDraft'
 	);
 	assert.match(
 		source,
-		/window\.confirm\(\s*['"]Replace your current reply draft with the AI suggestion\?['"]\s*\)/
+		/requestConfirmDecision\(\{[\s\S]*?description:\s*['"]Replace your current reply draft with the AI suggestion\?['"]/
 	);
 	assert.match(
 		source,
@@ -1450,9 +1450,25 @@ test('Playwright verifies zero mobile overflow, stacked unclipped Upcoming actio
 				await page.locator('#social-ai-style-select').selectOption('comic_house');
 				await page.locator('.ai-draft-panel__textarea').fill('Promote Tuesday safe-passing ride');
 				await page.locator('.ai-draft-panel__send-btn').click();
+				await page.waitForFunction(() =>
+					Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+				);
+				await page
+					.locator('dialog.confirm-dialog[open] button', { hasText: 'Replace caption' })
+					.click();
 				await page.locator('.ai-draft-panel__clear-btn').waitFor();
 				await page.locator('.ai-draft-panel__textarea').fill('Add vibrant sunset contrast');
 				await page.locator('.ai-draft-panel__send-btn').click();
+				await page.waitForFunction(
+					() =>
+						Boolean(document.querySelector('dialog.confirm-dialog[open]')) ||
+						document.querySelectorAll('.ai-generated-history__card').length >= 2
+				);
+				if (await page.locator('dialog.confirm-dialog[open]').isVisible()) {
+					await page
+						.locator('dialog.confirm-dialog[open] button', { hasText: 'Replace caption' })
+						.click();
+				}
 				await page.waitForFunction(
 					() => document.querySelectorAll('.ai-generated-history__card').length >= 2
 				);
@@ -1588,6 +1604,16 @@ test('Playwright verifies zero mobile overflow, stacked unclipped Upcoming actio
 			}
 
 			await page.locator('button.composer-close-btn').click();
+			await page.waitForFunction(
+				() =>
+					Boolean(document.querySelector('dialog.confirm-dialog[open]')) ||
+					!document.querySelector('dialog.composer-dialog')
+			);
+			if (await page.locator('dialog.confirm-dialog[open]').isVisible()) {
+				await page
+					.locator('dialog.confirm-dialog[open] button', { hasText: 'Discard changes' })
+					.click();
+			}
 			await page.locator('dialog.composer-dialog').waitFor({ state: 'detached' });
 		}
 

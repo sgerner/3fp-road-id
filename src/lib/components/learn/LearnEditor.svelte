@@ -293,6 +293,11 @@
 		max-width: 100%;
 	}
 
+	.learn-editor {
+		color-scheme: dark;
+		background-color: var(--color-surface-950);
+	}
+
 	.learn-editor-shell [role='group'][aria-label='Editor format'] {
 		flex-wrap: wrap;
 		max-width: 100%;

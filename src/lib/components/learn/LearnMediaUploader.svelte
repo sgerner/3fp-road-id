@@ -1,4 +1,5 @@
 <script>
+	import { onDestroy } from 'svelte';
 	import IconCheck from '@lucide/svelte/icons/check';
 	import IconCopy from '@lucide/svelte/icons/copy';
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
@@ -13,6 +14,11 @@
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
 	import IconUpload from '@lucide/svelte/icons/upload';
 	import IconX from '@lucide/svelte/icons/x';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
 	import {
 		LEARN_ALT_TEXT_MAX_LENGTH,
 		buildLearnImageMarkdownSnippet,
@@ -55,8 +61,14 @@
 	let pendingAltFocusAssetKey = $state('');
 	/** @type {HTMLDialogElement | null} */
 	let previewDialog = $state(null);
+	/** @type {HTMLInputElement | null} */
+	let searchInputEl = $state(null);
+	/** @type {HTMLInputElement | null} */
+	let fileInputEl = $state(null);
 	/** @type {HTMLElement | null} */
 	let lastPreviewTrigger = null;
+	/** @type {(() => void) | null} */
+	let releasePreviewScrollLock = null;
 	/** @type {any[]} */
 	let localUploads = $state([]);
 	/** @type {Record<string, any>} */
@@ -145,9 +157,36 @@
 		displayItems.find((item) => item.assetKey === previewAssetId || item.id === previewAssetId) ??
 			null
 	);
+	function lockPreviewScroll() {
+		if (!releasePreviewScrollLock) {
+			releasePreviewScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockPreviewScroll() {
+		releasePreviewScrollLock?.();
+		releasePreviewScrollLock = null;
+	}
+
+	onDestroy(() => {
+		unlockPreviewScroll();
+	});
+
 	$effect(() => {
 		if (previewAsset && previewDialog && !previewDialog.open) {
-			previewDialog.showModal();
+			lockPreviewScroll();
+			try {
+				previewDialog.showModal();
+			} catch (showError) {
+				unlockPreviewScroll();
+				throw showError;
+			}
+			if (!previewDialog.open) {
+				unlockPreviewScroll();
+				return;
+			}
+		} else if (!previewAsset) {
+			unlockPreviewScroll();
 		}
 		if (previewAsset && previewDialog?.open && pendingAltFocusAssetKey === previewAsset.assetKey) {
 			pendingAltFocusAssetKey = '';
@@ -165,12 +204,29 @@
 		previewAssetId = item.assetKey;
 	}
 
+	function closePreviewDialog() {
+		if (previewDialog?.open) {
+			previewDialog.close();
+		}
+		unlockPreviewScroll();
+	}
+
+	/**
+	 * @param {MouseEvent} event
+	 */
+	function handlePreviewBackdropClick(event) {
+		if (isDialogBackdropClick(event)) {
+			closePreviewDialog();
+		}
+	}
+
 	function handlePreviewClose() {
+		unlockPreviewScroll();
 		previewAssetId = '';
 		pendingAltFocusAssetKey = '';
 		const trigger = lastPreviewTrigger;
 		lastPreviewTrigger = null;
-		trigger?.focus?.();
+		restoreDialogFocus(trigger, [searchInputEl, fileInputEl]);
 	}
 
 	let visibleFilters = $derived(
@@ -273,6 +329,7 @@
 	async function draftAssetAlt(item) {
 		if (!item?.isImage || item.draftingAlt) return;
 		error = '';
+		copiedNotice = '';
 		updateAssetOverride(item.assetKey, { draftingAlt: true });
 		statusNotice = `Drafting AI alt text for ${item.fileName}…`;
 
@@ -505,6 +562,7 @@
 						<span>Select files</span>
 					{/if}
 					<input
+						bind:this={fileInputEl}
 						id={fileInputId}
 						class="sr-only"
 						type="file"
@@ -519,7 +577,14 @@
 	</div>
 
 	<div class="min-w-0" aria-live="polite" role="status">
-		{#if statusNotice && !copiedNotice}
+		{#if copiedNotice}
+			<div
+				class="border-primary-500 bg-surface-950 text-surface-50 flex min-w-0 items-start gap-3 border-2 p-3 text-sm"
+			>
+				<IconCheck class="text-primary-500 mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+				<p class="m-0 min-w-0 wrap-anywhere">{copiedNotice}</p>
+			</div>
+		{:else if statusNotice}
 			<p
 				class="border-primary-500 bg-surface-950 text-surface-200 m-0 min-w-0 border-l-4 px-3 py-2 text-xs font-medium wrap-anywhere"
 			>
@@ -527,17 +592,6 @@
 			</p>
 		{/if}
 	</div>
-
-	{#if copiedNotice}
-		<div
-			class="border-primary-500 bg-surface-950 text-surface-50 flex min-w-0 items-start gap-3 border-2 p-3 text-sm"
-			role="status"
-			aria-live="polite"
-		>
-			<IconCheck class="text-primary-500 mt-0.5 h-4 w-4 shrink-0" />
-			<p class="m-0 min-w-0 wrap-anywhere">{copiedNotice}</p>
-		</div>
-	{/if}
 
 	{#if error}
 		<p
@@ -551,10 +605,13 @@
 	{#if displayItems.length}
 		<div class="flex min-w-0 flex-col gap-3 md:flex-row md:items-center md:justify-between">
 			<label class="relative block min-w-0 md:max-w-md md:flex-1">
+				<span class="sr-only">Search media library</span>
 				<IconSearch
 					class="text-surface-400 pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
+					aria-hidden="true"
 				/>
 				<input
+					bind:this={searchInputEl}
 					class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-600 focus:border-primary-500 h-10 w-full min-w-0 border-2 pr-3 pl-10 text-sm pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					type="search"
 					placeholder="Search files, alt text, types, or paths"
@@ -565,7 +622,7 @@
 				/>
 			</label>
 
-			<div class="flex min-w-0 flex-wrap gap-1.5">
+			<div class="flex min-w-0 flex-wrap gap-1.5" role="group" aria-label="Filter media files">
 				{#each visibleFilters as filter}
 					<button
 						type="button"
@@ -743,6 +800,8 @@
 		class="border-surface-700 border-t-primary-500 bg-surface-950 text-surface-50 backdrop:bg-surface-950/80 fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-[min(56rem,calc(100vw-2rem))] min-w-0 overflow-hidden border-2 border-t-4 p-0"
 		aria-label={`Preview ${previewAsset.fileName}`}
 		onclose={handlePreviewClose}
+		oncancel={unlockPreviewScroll}
+		onclick={handlePreviewBackdropClick}
 	>
 		<div class="flex max-h-[90dvh] min-w-0 flex-col">
 			<div class="border-surface-800 flex min-w-0 items-start justify-between gap-4 border-b-2 p-5">
@@ -764,7 +823,7 @@
 					class="border-surface-600 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-9 min-w-9 shrink-0 items-center justify-center border-2 p-2 transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					type="button"
 					aria-label="Close media preview"
-					onclick={() => previewDialog?.close()}
+					onclick={closePreviewDialog}
 				>
 					<IconX class="h-4 w-4" aria-hidden="true" />
 				</button>
@@ -813,15 +872,17 @@
 					>
 						{error}
 					</p>
-				{:else if statusNotice && !copiedNotice}
-					<p
-						class="border-primary-500 bg-surface-900 text-surface-200 m-0 mt-4 min-w-0 border-l-4 px-3 py-2 text-xs font-medium wrap-anywhere"
-						role="status"
-						aria-live="polite"
-					>
-						{statusNotice}
-					</p>
 				{/if}
+
+				<div class="min-w-0" role="status" aria-live="polite">
+					{#if !error && statusNotice && !copiedNotice}
+						<p
+							class="border-primary-500 bg-surface-900 text-surface-200 m-0 mt-4 min-w-0 border-l-4 px-3 py-2 text-xs font-medium wrap-anywhere"
+						>
+							{statusNotice}
+						</p>
+					{/if}
+				</div>
 
 				{#if previewAsset.isImage}
 					<div class="border-surface-700 bg-surface-900 mt-4 min-w-0 space-y-2 border-2 p-4">

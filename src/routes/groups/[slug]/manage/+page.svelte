@@ -237,7 +237,7 @@
 	{#if canEdit && completionStats() < 100}
 		<a
 			href="/groups/{slug}/manage/presence"
-			class="group border-surface-700 bg-surface-900 hover:bg-warning-500 hover:text-surface-950 flex items-stretch gap-4 border-y-2 px-4 py-4 transition-colors"
+			class="group border-surface-700 bg-surface-900 text-surface-50 hover:bg-warning-500 hover:text-surface-950 flex items-stretch gap-4 border-y-2 px-4 py-4 transition-colors"
 		>
 			<div
 				class="bg-warning-500 text-surface-950 group-hover:bg-surface-950 group-hover:text-warning-500 flex h-10 w-10 shrink-0 items-center justify-center"

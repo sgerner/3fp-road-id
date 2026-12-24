@@ -1,6 +1,11 @@
 <script>
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { get } from 'svelte/store';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
 	import IconShoppingBag from '@lucide/svelte/icons/shopping-bag';
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
 	import IconShieldCheck from '@lucide/svelte/icons/shield-check';
@@ -34,19 +39,123 @@
 	let addedProductId = $state(null);
 	let cartBounce = $state(false);
 	let lightboxOpen = $state(false);
-	/** @type {any} */
+	/** @type {HTMLDialogElement | null} */
 	let lightboxDialog = $state(null);
+	/** @type {(() => void) | null} */
+	let releaseLightboxScrollLock = null;
+	/** @type {HTMLElement | null} */
+	let lightboxReturnFocusEl = null;
+	let lightboxFocusRestorePending = false;
+
+	function lockLightboxScroll() {
+		if (!releaseLightboxScrollLock) {
+			releaseLightboxScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockLightboxScroll() {
+		releaseLightboxScrollLock?.();
+		releaseLightboxScrollLock = null;
+	}
+
+	function restoreLightboxFocus() {
+		if (!lightboxFocusRestorePending) return;
+		lightboxFocusRestorePending = false;
+		const triggerEl = lightboxReturnFocusEl;
+		lightboxReturnFocusEl = null;
+		void tick().then(() => {
+			restoreDialogFocus(triggerEl, '#merch-catalog .cinema-slide');
+		});
+	}
 
 	$effect(() => {
-		if (lightboxOpen && lightboxDialog && !lightboxDialog.open) lightboxDialog.showModal();
+		if (lightboxOpen && lightboxDialog && !lightboxDialog.open) {
+			lockLightboxScroll();
+			try {
+				lightboxDialog.showModal();
+			} catch (error) {
+				lightboxFocusRestorePending = false;
+				unlockLightboxScroll();
+				throw error;
+			}
+			if (!lightboxDialog.open) {
+				lightboxFocusRestorePending = false;
+				unlockLightboxScroll();
+			}
+		}
 	});
 	let lightboxProductName = $state('');
 	/** @type {any} */
 	let lightboxImages = $state([]);
 	let lightboxIndex = $state(0);
 	let mobileCartOpen = $state(false);
-	/** @type {any} */
+	/** @type {HTMLDialogElement | null} */
 	let mobileCartDialog = $state(null);
+	/** @type {(() => void) | null} */
+	let releaseMobileCartScrollLock = null;
+	/** @type {HTMLElement | null} */
+	let mobileCartReturnFocusEl = null;
+	let mobileCartFocusRestorePending = false;
+
+	function lockMobileCartScroll() {
+		if (!releaseMobileCartScrollLock) {
+			releaseMobileCartScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockMobileCartScroll() {
+		releaseMobileCartScrollLock?.();
+		releaseMobileCartScrollLock = null;
+	}
+
+	function restoreMobileCartFocus() {
+		if (!mobileCartFocusRestorePending) return;
+		mobileCartFocusRestorePending = false;
+		const triggerEl = mobileCartReturnFocusEl;
+		mobileCartReturnFocusEl = null;
+		void tick().then(() => {
+			restoreDialogFocus(triggerEl, 'button[aria-controls="mobile-cart-dialog"]');
+		});
+	}
+
+	/** @param {EventTarget | null} [triggerEl] */
+	function openMobileCart(triggerEl = null) {
+		mobileCartReturnFocusEl =
+			triggerEl instanceof HTMLElement
+				? triggerEl
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
+		mobileCartFocusRestorePending = true;
+		mobileCartOpen = true;
+	}
+
+	function closeMobileCart() {
+		mobileCartOpen = false;
+		if (mobileCartDialog?.open) {
+			mobileCartDialog.close();
+		}
+		unlockMobileCartScroll();
+		restoreMobileCartFocus();
+	}
+
+	/** @param {MouseEvent} event */
+	function handleMobileCartClick(event) {
+		if (isDialogBackdropClick(event)) {
+			closeMobileCart();
+		}
+	}
+
+	function handleMobileCartClose() {
+		mobileCartOpen = false;
+		unlockMobileCartScroll();
+		restoreMobileCartFocus();
+	}
+
+	onDestroy(() => {
+		unlockLightboxScroll();
+		unlockMobileCartScroll();
+	});
 	let pageCartStatus = $state({ message: '', seq: 0 });
 	let modalCartStatus = $state({ message: '', seq: 0 });
 
@@ -121,9 +230,21 @@
 		Math.min(lightboxIndex, Math.max(0, activeLightboxImages.length - 1))
 	);
 
-	function openLightbox(product, startIndex = 0) {
+	/**
+	 * @param {any} product
+	 * @param {number} [startIndex]
+	 * @param {EventTarget | null} [triggerEl]
+	 */
+	function openLightbox(product, startIndex = 0, triggerEl = null) {
 		const images = productImages(product);
 		if (!images.length) return;
+		lightboxReturnFocusEl =
+			triggerEl instanceof HTMLElement
+				? triggerEl
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
+		lightboxFocusRestorePending = true;
 		lightboxImages = images;
 		lightboxProductName = product?.name || 'Product';
 		lightboxIndex = Math.max(0, Math.min(startIndex, images.length - 1));
@@ -132,10 +253,19 @@
 
 	function closeLightbox() {
 		if (lightboxDialog?.open) lightboxDialog.close();
+		unlockLightboxScroll();
 		lightboxOpen = false;
 		lightboxImages = [];
 		lightboxIndex = 0;
 		lightboxProductName = '';
+		restoreLightboxFocus();
+	}
+
+	/** @param {MouseEvent} event */
+	function handleLightboxClick(event) {
+		if (isDialogBackdropClick(event)) {
+			closeLightbox();
+		}
 	}
 
 	function prevLightbox() {
@@ -276,7 +406,18 @@
 
 	$effect(() => {
 		if (mobileCartOpen && mobileCartDialog && !mobileCartDialog.open) {
-			mobileCartDialog.showModal();
+			lockMobileCartScroll();
+			try {
+				mobileCartDialog.showModal();
+			} catch (error) {
+				mobileCartFocusRestorePending = false;
+				unlockMobileCartScroll();
+				throw error;
+			}
+			if (!mobileCartDialog.open) {
+				mobileCartFocusRestorePending = false;
+				unlockMobileCartScroll();
+			}
 		} else if (!mobileCartOpen && mobileCartDialog?.open) {
 			mobileCartDialog.close();
 		}
@@ -598,7 +739,7 @@
 											<button
 												type="button"
 												class="cinema-slide group/slide"
-												onclick={() => openLightbox(product, index)}
+												onclick={(event) => openLightbox(product, index, event.currentTarget)}
 											>
 												<span
 													class="bg-surface-950 text-surface-50 border-surface-400 absolute right-0 bottom-0 z-10 inline-flex items-center gap-1.5 border-t-2 border-l-2 px-3 py-1.5 text-[0.65rem] font-black tracking-[0.18em] uppercase"
@@ -969,7 +1110,7 @@
 			aria-haspopup="dialog"
 			aria-controls="mobile-cart-dialog"
 			aria-expanded={mobileCartOpen}
-			onclick={() => (mobileCartOpen = true)}
+			onclick={(event) => openMobileCart(event.currentTarget)}
 		>
 			<span
 				class="bg-primary-500 text-surface-950 relative flex h-9 w-9 items-center justify-center"
@@ -1018,10 +1159,8 @@
 	class="bg-secondary-500 text-surface-50 border-primary-500 fixed inset-x-0 top-auto bottom-0 m-0 max-h-[80vh] w-full max-w-none overflow-hidden border-t-[3px] p-0 shadow-2xl backdrop:bg-black/60"
 	aria-modal="true"
 	aria-labelledby="mobile-cart-heading"
-	onclick={(event) => {
-		if (event.target === mobileCartDialog) mobileCartOpen = false;
-	}}
-	onclose={() => (mobileCartOpen = false)}
+	onclick={handleMobileCartClick}
+	onclose={handleMobileCartClose}
 >
 	<div class="flex max-h-[80vh] flex-col">
 		<LiveStatusRegion
@@ -1042,7 +1181,7 @@
 			<button
 				type="button"
 				class="border-surface-50 text-surface-50 hover:bg-surface-950 flex h-8 w-8 cursor-pointer items-center justify-center border-2 pointer-coarse:h-11 pointer-coarse:w-11"
-				onclick={() => (mobileCartOpen = false)}
+				onclick={closeMobileCart}
 				aria-label="Close cart"
 			>
 				<IconX class="h-4 w-4" />
@@ -1176,7 +1315,7 @@
 		aria-label={lightboxProductName}
 		onclose={closeLightbox}
 		onkeydown={onLightboxKeydown}
-		onclick={(event) => event.target === event.currentTarget && closeLightbox()}
+		onclick={handleLightboxClick}
 		class="backdrop:bg-surface-950/95 fixed inset-0 m-auto max-h-[94dvh] w-[calc(100%-2rem)] max-w-4xl overscroll-contain bg-transparent p-0"
 	>
 		<div class="bg-surface-950 border-primary-500 grid gap-4 border-[3px] p-5">
@@ -1241,6 +1380,7 @@
 								? 'border-primary-500 opacity-100'
 								: 'border-surface-500 opacity-80 hover:opacity-100'}"
 							onclick={() => (lightboxIndex = index)}
+							aria-pressed={index === activeLightboxIndex}
 							aria-label={`View image ${index + 1}`}
 						>
 							<img
@@ -1258,11 +1398,6 @@
 {/if}
 
 <style>
-	:global(html:has(#mobile-cart-dialog[open])),
-	:global(html:has(#merch-lightbox-dialog[open])) {
-		overflow: hidden;
-	}
-
 	.cinema-rail {
 		display: grid;
 		grid-auto-flow: column;
