@@ -1,6 +1,11 @@
 <script>
 	import { enhance } from '$app/forms';
-	import { untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
 	import IconArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
 	import IconLoaderCircle from '@lucide/svelte/icons/loader-circle';
@@ -94,6 +99,18 @@
 	let productModalOpen = $state(false);
 	/** @type {HTMLDialogElement | null} */
 	let productDialogEl = $state(null);
+	/** @type {(() => void) | null} */
+	let releaseProductModalScrollLock = null;
+	/** @type {HTMLElement | null} */
+	let productModalReturnFocusEl = null;
+	let productModalFocusRestorePending = false;
+	/** @type {string[] | null} */
+	let productModalFallbackSelectors = null;
+	const DEFAULT_PRODUCT_MODAL_FALLBACKS = [
+		'button[data-catalog-edit-product]',
+		'#catalog-product-search',
+		'button[aria-controls="create-product-form"]'
+	];
 	let createProductOpen = $state(
 		untrack(() => (data?.products?.length ?? 0) === 0 || Boolean(form?.error))
 	);
@@ -449,15 +466,31 @@
 
 	/** @param {string} productId */
 	function enhanceDeleteProduct(productId) {
+		const isDeletingOpenModal = productModalId === productId;
+		const currentFiltered = filteredProducts;
+		const deletedIndex = currentFiltered.findIndex((product) => product.id === productId);
+		const adjacentProductId =
+			deletedIndex >= 0
+				? cleanText(currentFiltered[deletedIndex + 1]?.id ?? currentFiltered[deletedIndex - 1]?.id)
+				: '';
+		const deleteFallbackSelectors = [
+			...(adjacentProductId ? [`button[data-catalog-edit-product="${adjacentProductId}"]`] : []),
+			...DEFAULT_PRODUCT_MODAL_FALLBACKS
+		];
+		if (isDeletingOpenModal) {
+			productModalFallbackSelectors = deleteFallbackSelectors;
+		}
 		return async (/** @type {any} */ { result, update }) => {
 			await update({ reset: false, navigate: false });
 			if (result?.type === 'success') {
-				if (productModalId === productId) {
-					closeProductModal();
+				if (productModalId === productId || isDeletingOpenModal) {
+					closeProductModal(deleteFallbackSelectors);
 				}
 				if ((data.products?.length ?? 0) === 0) {
 					createProductOpen = true;
 				}
+			} else if (isDeletingOpenModal) {
+				productModalFallbackSelectors = null;
 			}
 		};
 	}
@@ -516,20 +549,79 @@
 		);
 	}
 
-	/** @param {string} productId */
-	function openProductModal(productId) {
+	function lockProductModalScroll() {
+		if (!releaseProductModalScrollLock) {
+			releaseProductModalScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockProductModalScroll() {
+		releaseProductModalScrollLock?.();
+		releaseProductModalScrollLock = null;
+	}
+
+	/** @param {string[] | null} [fallbackSelectors] */
+	function restoreProductModalFocus(fallbackSelectors = null) {
+		if (!productModalFocusRestorePending) return;
+		productModalFocusRestorePending = false;
+		const triggerEl = productModalReturnFocusEl;
+		const resolvedFallbacks =
+			Array.isArray(fallbackSelectors) && fallbackSelectors.length > 0
+				? fallbackSelectors
+				: Array.isArray(productModalFallbackSelectors) && productModalFallbackSelectors.length > 0
+					? productModalFallbackSelectors
+					: DEFAULT_PRODUCT_MODAL_FALLBACKS;
+		productModalReturnFocusEl = null;
+		productModalFallbackSelectors = null;
+		void tick().then(() => {
+			restoreDialogFocus(triggerEl, resolvedFallbacks);
+		});
+	}
+
+	onDestroy(() => {
+		unlockProductModalScroll();
+	});
+
+	/**
+	 * @param {string} productId
+	 * @param {EventTarget | null} [triggerEl]
+	 */
+	function openProductModal(productId, triggerEl = null) {
+		productModalReturnFocusEl =
+			triggerEl instanceof HTMLElement
+				? triggerEl
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
+		productModalFallbackSelectors = null;
+		productModalFocusRestorePending = true;
 		productModalId = cleanText(productId);
 		productModalOpen = true;
 	}
 
-	function closeProductModal() {
+	/** @param {string[] | null} [fallbackSelectors] */
+	function closeProductModal(fallbackSelectors = null) {
 		productModalOpen = false;
 		productModalId = '';
+		if (productDialogEl?.open) {
+			productDialogEl.close();
+		}
+		unlockProductModalScroll();
+		restoreProductModalFocus(Array.isArray(fallbackSelectors) ? fallbackSelectors : null);
+	}
+
+	/** @param {MouseEvent} event */
+	function handleProductDialogClick(event) {
+		if (isDialogBackdropClick(event)) {
+			closeProductModal();
+		}
 	}
 
 	function handleProductDialogClose() {
 		productModalOpen = false;
 		productModalId = '';
+		unlockProductModalScroll();
+		restoreProductModalFocus();
 	}
 
 	const selectedProduct = $derived(
@@ -537,11 +629,24 @@
 	);
 
 	// Keep the native <dialog> synchronized with productModalOpen using showModal()
-	// so Escape, focus trap, inert background, and focus restore work natively.
+	// so Escape, focus trap, inert background, scroll lock, and focus restore work cleanly.
 	$effect(() => {
 		if (!productDialogEl) return;
 		if (productModalOpen && selectedProduct) {
-			if (!productDialogEl.open) productDialogEl.showModal();
+			if (!productDialogEl.open) {
+				lockProductModalScroll();
+				try {
+					productDialogEl.showModal();
+				} catch (error) {
+					productModalFocusRestorePending = false;
+					unlockProductModalScroll();
+					throw error;
+				}
+				if (!productDialogEl.open) {
+					productModalFocusRestorePending = false;
+					unlockProductModalScroll();
+				}
+			}
 		} else if (productDialogEl.open) {
 			productDialogEl.close();
 		}
@@ -1859,6 +1964,7 @@
 											class="text-surface-300 pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
 										/>
 										<input
+											id="catalog-product-search"
 											class="input w-full pl-9"
 											placeholder="Search products..."
 											bind:value={productQuery}
@@ -1977,7 +2083,8 @@
 													<button
 														type="button"
 														class="btn btn-sm preset-outlined-surface-500"
-														onclick={() => openProductModal(product.id)}
+														data-catalog-edit-product={product.id}
+														onclick={(event) => openProductModal(product.id, event.currentTarget)}
 													>
 														<IconPencil class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 														Edit<span class="sr-only">, {product.name}</span>
@@ -2312,6 +2419,7 @@
 	<dialog
 		bind:this={productDialogEl}
 		aria-labelledby={selectedProduct ? `product-editor-title-${selectedProduct.id}` : undefined}
+		onclick={handleProductDialogClick}
 		onclose={handleProductDialogClose}
 		class="bg-surface-950 text-surface-50 border-surface-700 border-t-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[92dvh] w-full max-w-[min(72rem,calc(100%-2rem))] flex-col overflow-hidden border-2 border-t-4 p-0 open:flex"
 	>
@@ -2335,7 +2443,7 @@
 						type="button"
 						class="btn btn-sm preset-outlined-surface-500 shrink-0"
 						aria-label="Close product editor"
-						onclick={closeProductModal}
+						onclick={() => closeProductModal()}
 					>
 						<IconX class="h-4 w-4 shrink-0" aria-hidden="true" /> Close
 					</button>

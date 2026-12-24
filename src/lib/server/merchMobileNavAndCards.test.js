@@ -1101,3 +1101,219 @@ test('Merch product cards stay unclipped with single-line cart buttons from 320x
 		await context.close();
 	}
 });
+
+test('Merch lightbox and mobile cart dialogs manage scroll lock, backdrop bounds, thumbnail aria-pressed, and focus restoration', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({
+		viewport: { width: 375, height: 667 },
+		hasTouch: true,
+		isMobile: true
+	});
+
+	try {
+		await context.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const page = await context.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		page.on('pageerror', (err) => pageErrors.push(String(err)));
+
+		await page.goto(`${sharedHarness.origin}/merch`, { waitUntil: 'load' });
+		await page.waitForFunction(
+			() => Reflect.get(globalThis, '__MERCH_MOBILE_HARNESS_READY') === true,
+			null,
+			{ timeout: 30_000 }
+		);
+
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountMerchRoute');
+				await fn(payload);
+			},
+			{
+				routeKey: '/merch',
+				pathname: '/merch',
+				data: MERCH_STORE_DATA,
+				cartItems: POPULATED_CART_FIXTURE
+			}
+		);
+
+		// 1. Lightbox: scroll lock, thumbnail aria-pressed, inside click stays open, backdrop/Escape/Close restore focus
+		const firstSlide = page.locator('#merch-catalog .cinema-slide').first();
+		await firstSlide.click();
+		await page.locator('#merch-lightbox-dialog[open]').waitFor({ state: 'visible' });
+
+		const lightboxOpenState = await page.evaluate(() => {
+			const thumbs = Array.from(
+				document.querySelectorAll('#merch-lightbox-dialog button[aria-label^="View image"]')
+			);
+			return {
+				inlineOverflow: document.documentElement.style.overflow,
+				thumbPressed: thumbs.map((btn) => btn.getAttribute('aria-pressed'))
+			};
+		});
+		assert.equal(lightboxOpenState.inlineOverflow, 'hidden');
+		assert.deepEqual(lightboxOpenState.thumbPressed, ['true', 'false']);
+
+		await page.locator('#merch-lightbox-dialog button[aria-label="View image 2"]').click();
+		const switchedThumbPressed = await page.evaluate(() =>
+			Array.from(
+				document.querySelectorAll('#merch-lightbox-dialog button[aria-label^="View image"]')
+			).map((btn) => btn.getAttribute('aria-pressed'))
+		);
+		assert.deepEqual(switchedThumbPressed, ['false', 'true']);
+
+		// In-bounds click on the dialog element itself must not dismiss the lightbox
+		await page.evaluate(() => {
+			const dialog = document.getElementById('merch-lightbox-dialog');
+			if (!(dialog instanceof HTMLDialogElement)) throw new Error('Missing lightbox dialog');
+			const rect = dialog.getBoundingClientRect();
+			dialog.dispatchEvent(
+				new MouseEvent('click', {
+					bubbles: true,
+					clientX: rect.left + rect.width / 2,
+					clientY: rect.top + rect.height / 2
+				})
+			);
+		});
+		assert.equal(
+			await page.locator('#merch-lightbox-dialog[open]').isVisible(),
+			true,
+			'Expected in-bounds click on #merch-lightbox-dialog to keep it open'
+		);
+
+		// Backdrop click outside bounding box dismisses lightbox, unlocks scroll, and restores focus
+		await page.mouse.click(2, 2);
+		await page.locator('#merch-lightbox-dialog').waitFor({ state: 'detached' });
+		const afterLightboxBackdrop = await page.evaluate(() => ({
+			inlineOverflow: document.documentElement.style.overflow,
+			focusedTrigger:
+				document.activeElement === document.querySelector('#merch-catalog .cinema-slide')
+		}));
+		assert.equal(afterLightboxBackdrop.inlineOverflow, '');
+		assert.equal(afterLightboxBackdrop.focusedTrigger, true);
+
+		// Escape key dismisses lightbox, unlocks scroll, and restores focus
+		await firstSlide.click();
+		await page.locator('#merch-lightbox-dialog[open]').waitFor({ state: 'visible' });
+		await page.keyboard.press('Escape');
+		await page.locator('#merch-lightbox-dialog').waitFor({ state: 'detached' });
+		const afterLightboxEscape = await page.evaluate(() => ({
+			inlineOverflow: document.documentElement.style.overflow,
+			focusedTrigger:
+				document.activeElement === document.querySelector('#merch-catalog .cinema-slide')
+		}));
+		assert.equal(afterLightboxEscape.inlineOverflow, '');
+		assert.equal(afterLightboxEscape.focusedTrigger, true);
+
+		// Close button dismisses lightbox, unlocks scroll, and restores focus
+		await firstSlide.click();
+		await page.locator('#merch-lightbox-dialog[open]').waitFor({ state: 'visible' });
+		await page.locator('#merch-lightbox-dialog button[aria-label="Close gallery"]').click();
+		await page.locator('#merch-lightbox-dialog').waitFor({ state: 'detached' });
+		const afterLightboxCloseBtn = await page.evaluate(() => ({
+			inlineOverflow: document.documentElement.style.overflow,
+			focusedTrigger:
+				document.activeElement === document.querySelector('#merch-catalog .cinema-slide')
+		}));
+		assert.equal(afterLightboxCloseBtn.inlineOverflow, '');
+		assert.equal(afterLightboxCloseBtn.focusedTrigger, true);
+
+		// 2. Mobile cart drawer: scroll lock, inside click stays open, backdrop/Escape/Close restore focus
+		const cartTrigger = page.locator('button[aria-controls="mobile-cart-dialog"]');
+		await cartTrigger.click();
+		await page.locator('#mobile-cart-dialog[open]').waitFor({ state: 'visible' });
+
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'hidden',
+			'Expected #mobile-cart-dialog open to lock document scroll'
+		);
+
+		// In-bounds click on #mobile-cart-dialog must not dismiss it
+		await page.evaluate(() => {
+			const dialog = document.getElementById('mobile-cart-dialog');
+			if (!(dialog instanceof HTMLDialogElement)) throw new Error('Missing mobile cart dialog');
+			const rect = dialog.getBoundingClientRect();
+			dialog.dispatchEvent(
+				new MouseEvent('click', {
+					bubbles: true,
+					clientX: rect.left + rect.width / 2,
+					clientY: rect.top + rect.height / 2
+				})
+			);
+		});
+		assert.equal(
+			await page.locator('#mobile-cart-dialog[open]').isVisible(),
+			true,
+			'Expected in-bounds click on #mobile-cart-dialog to keep it open'
+		);
+
+		// Backdrop click above bottom sheet dismisses drawer, unlocks scroll, and restores focus
+		await page.mouse.click(10, 10);
+		await page.locator('#mobile-cart-dialog[open]').waitFor({ state: 'hidden' });
+		const afterCartBackdrop = await page.evaluate(() => ({
+			inlineOverflow: document.documentElement.style.overflow,
+			focusedTrigger:
+				document.activeElement ===
+				document.querySelector('button[aria-controls="mobile-cart-dialog"]')
+		}));
+		assert.equal(afterCartBackdrop.inlineOverflow, '');
+		assert.equal(afterCartBackdrop.focusedTrigger, true);
+
+		// Escape key dismisses mobile cart drawer, unlocks scroll, and restores focus
+		await cartTrigger.click();
+		await page.locator('#mobile-cart-dialog[open]').waitFor({ state: 'visible' });
+		await page.keyboard.press('Escape');
+		await page.locator('#mobile-cart-dialog[open]').waitFor({ state: 'hidden' });
+		const afterCartEscape = await page.evaluate(() => ({
+			inlineOverflow: document.documentElement.style.overflow,
+			focusedTrigger:
+				document.activeElement ===
+				document.querySelector('button[aria-controls="mobile-cart-dialog"]')
+		}));
+		assert.equal(afterCartEscape.inlineOverflow, '');
+		assert.equal(afterCartEscape.focusedTrigger, true);
+
+		// Close button dismisses mobile cart drawer, unlocks scroll, and restores focus
+		await cartTrigger.click();
+		await page.locator('#mobile-cart-dialog[open]').waitFor({ state: 'visible' });
+		await page.locator('#mobile-cart-dialog button[aria-label="Close cart"]').click();
+		await page.locator('#mobile-cart-dialog[open]').waitFor({ state: 'hidden' });
+		const afterCartCloseBtn = await page.evaluate(() => ({
+			inlineOverflow: document.documentElement.style.overflow,
+			focusedTrigger:
+				document.activeElement ===
+				document.querySelector('button[aria-controls="mobile-cart-dialog"]')
+		}));
+		assert.equal(afterCartCloseBtn.inlineOverflow, '');
+		assert.equal(afterCartCloseBtn.focusedTrigger, true);
+
+		// 3. Unmounting while a merch dialog is open releases the document scroll lock via onDestroy
+		await cartTrigger.click();
+		await page.locator('#mobile-cart-dialog[open]').waitFor({ state: 'visible' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountMerchRoute');
+				await fn(payload);
+			},
+			{
+				routeKey: '/merch/checkout',
+				pathname: '/merch/checkout',
+				data: CHECKOUT_PAGE_DATA,
+				cartItems: POPULATED_CART_FIXTURE
+			}
+		);
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'',
+			'Expected onDestroy to release document scroll lock when unmounting with dialog open'
+		);
+
+		assert.deepEqual(pageErrors, []);
+	} finally {
+		await context.close();
+	}
+});
