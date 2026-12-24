@@ -7,6 +7,7 @@
 	import { onDestroy } from 'svelte';
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 
@@ -48,6 +49,9 @@
 	let balanceOnlyAttestation = $state(false);
 	/** @type {any} */
 	let workspaceDraftId = $state('');
+	let newStatementConfirmOpen = $state(false);
+	/** @type {HTMLElement | null} */
+	let newStatementReturnFocusEl = $state(null);
 	/** @type {any} */
 	let workspaceLines = $state([]);
 	/** @type {any} */
@@ -568,15 +572,7 @@
 			?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 	}
 
-	function startNewStatement() {
-		if (
-			(workspaceDirty || workspaceLines.length || selectedStatementFile || workspaceDraftId) &&
-			globalThis.confirm &&
-			!globalThis.confirm(
-				'Start a new statement? Unsaved edits will be cleared. A saved draft will remain available in history.'
-			)
-		)
-			return;
+	function performStartNewStatement() {
 		if (statementPreviewUrl) URL.revokeObjectURL(statementPreviewUrl);
 		statementPreviewUrl = '';
 		selectedStatementFile = null;
@@ -621,6 +617,23 @@
 			? `New statement ready. Opening balance and period start were prefilled from the completed statement ending ${formatDate(previous.statement_ending_date)}; review them before saving.`
 			: 'New statement ready. Enter the opening balance and statement period to begin.';
 		workspaceError = '';
+	}
+
+	/**
+	 * @param {Event | null} [event]
+	 */
+	function startNewStatement(event = null) {
+		if (workspaceDirty || workspaceLines.length || selectedStatementFile || workspaceDraftId) {
+			newStatementReturnFocusEl =
+				event?.currentTarget instanceof HTMLElement
+					? event.currentTarget
+					: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+						? document.activeElement
+						: null;
+			newStatementConfirmOpen = true;
+			return;
+		}
+		performStartNewStatement();
 	}
 
 	/**
@@ -2028,3 +2041,14 @@
 		{/if}
 	</section>
 </section>
+
+<ConfirmDialog
+	bind:open={newStatementConfirmOpen}
+	title="Start a new statement?"
+	description="Unsaved edits will be cleared. A saved draft will remain available in history."
+	confirmLabel="Start new statement"
+	cancelLabel="Keep editing"
+	tone="warning"
+	returnFocusEl={newStatementReturnFocusEl}
+	onConfirm={performStartNewStatement}
+/>

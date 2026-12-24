@@ -1,6 +1,11 @@
 <script>
 	import { enhance } from '$app/forms';
-	import { untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
 	import IconArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
 	import IconLoaderCircle from '@lucide/svelte/icons/loader-circle';
@@ -18,6 +23,7 @@
 	import IconX from '@lucide/svelte/icons/x';
 	import AdminHero from '#lib/components/admin/AdminHero.svelte';
 	import AdminNotice from '#lib/components/admin/AdminNotice.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 
 	/** @type {Record<string, any>} */
 	let { data, form } = $props();
@@ -94,9 +100,362 @@
 	let productModalOpen = $state(false);
 	/** @type {HTMLDialogElement | null} */
 	let productDialogEl = $state(null);
+	/** @type {(() => void) | null} */
+	let releaseProductModalScrollLock = null;
+	/** @type {HTMLElement | null} */
+	let productModalReturnFocusEl = null;
+	let productModalFocusRestorePending = false;
+	/** @type {string[] | null} */
+	let productModalFallbackSelectors = null;
+	const DEFAULT_PRODUCT_MODAL_FALLBACKS = [
+		'button[data-catalog-edit-product]',
+		'#catalog-product-search',
+		'button[aria-controls="create-product-form"]'
+	];
 	let createProductOpen = $state(
 		untrack(() => (data?.products?.length ?? 0) === 0 || Boolean(form?.error))
 	);
+
+	/**
+	 * @typedef {{
+	 *   title: string;
+	 *   description?: string;
+	 *   details?: Array<{ label: string; value: string }>;
+	 *   warning?: string;
+	 *   confirmLabel?: string;
+	 *   busyLabel?: string;
+	 *   cancelLabel?: string;
+	 *   tone?: 'danger' | 'warning' | 'primary';
+	 *   returnFocusEl?: HTMLElement | null;
+	 *   onConfirm: () => void | Promise<void>;
+	 * }} ConfirmDialogState
+	 */
+
+	/**
+	 * @typedef {{
+	 *   title: string;
+	 *   description: string;
+	 *   details?: Array<{ label: string; value: string }>;
+	 *   warning: string;
+	 *   confirmLabel: string;
+	 *   busyLabel: string;
+	 *   focusFallback?: import('#lib/components/ui/modalDialog.js').DialogFocusCandidate[];
+	 * }} DestructiveConfirmSpec
+	 */
+
+	let confirmDialogOpen = $state(false);
+	let destructiveSubmitting = $state(false);
+	/** @type {ConfirmDialogState} */
+	let confirmDialogConfig = $state({
+		title: 'Confirm action',
+		description: '',
+		details: [],
+		warning: '',
+		confirmLabel: 'Confirm',
+		busyLabel: '',
+		cancelLabel: 'Cancel',
+		tone: 'danger',
+		returnFocusEl: null,
+		onConfirm: () => {}
+	});
+
+	/** @type {HTMLFormElement | null} */
+	let confirmedSubmitFormEl = null;
+	/** @type {(() => void) | null} */
+	let pendingConfirmResolve = null;
+	/**
+	 * @type {{
+	 *   triggerEl: HTMLElement | null;
+	 *   focusFallback: import('#lib/components/ui/modalDialog.js').DialogFocusCandidate[];
+	 * } | null}
+	 */
+	let pendingConfirmFocusRestore = null;
+
+	/**
+	 * @param {ConfirmDialogState} config
+	 */
+	function openConfirmDialog(config) {
+		confirmDialogConfig = {
+			title: config.title,
+			description: config.description || '',
+			details: Array.isArray(config.details) ? config.details : [],
+			warning: config.warning || '',
+			confirmLabel: config.confirmLabel || 'Confirm',
+			busyLabel: config.busyLabel || '',
+			cancelLabel: config.cancelLabel || 'Cancel',
+			tone: config.tone || 'danger',
+			returnFocusEl:
+				config.returnFocusEl instanceof HTMLElement
+					? config.returnFocusEl
+					: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+						? document.activeElement
+						: null,
+			onConfirm: config.onConfirm
+		};
+		confirmDialogOpen = true;
+	}
+
+	/**
+	 * @param {HTMLFormElement} formElement
+	 * @param {HTMLElement | null} triggerEl
+	 * @param {import('#lib/components/ui/modalDialog.js').DialogFocusCandidate[]} focusFallback
+	 * @returns {Promise<void>}
+	 */
+	function submitConfirmedForm(formElement, triggerEl, focusFallback) {
+		if (!formElement || !formElement.isConnected || destructiveSubmitting) {
+			return Promise.resolve();
+		}
+		return new Promise((resolve) => {
+			confirmedSubmitFormEl = formElement;
+			pendingConfirmResolve = resolve;
+			pendingConfirmFocusRestore = { triggerEl, focusFallback };
+			try {
+				formElement.requestSubmit();
+			} catch (error) {
+				confirmedSubmitFormEl = null;
+				pendingConfirmResolve = null;
+				pendingConfirmFocusRestore = null;
+				resolve();
+				throw error;
+			}
+			// If enhance did not synchronously consume the submit event, do not leave the dialog stuck busy.
+			if (confirmedSubmitFormEl === formElement) {
+				confirmedSubmitFormEl = null;
+				pendingConfirmResolve = null;
+				pendingConfirmFocusRestore = null;
+				resolve();
+			}
+		});
+	}
+
+	/**
+	 * Intercepts a destructive `<form>` submission before it posts, opens the shared
+	 * `ConfirmDialog`, and replays `requestSubmit()` on the original form once confirmed
+	 * so its existing `use:enhance` handler runs while keeping the dialog in its busy state.
+	 *
+	 * @param {() => DestructiveConfirmSpec} getSpec
+	 * @param {(input: any) => any} innerEnhance
+	 */
+	function createConfirmedEnhance(getSpec, innerEnhance) {
+		return (/** @type {any} */ input) => {
+			const { formElement, submitter, cancel } = input;
+			if (confirmedSubmitFormEl !== formElement) {
+				cancel();
+				if (confirmDialogOpen || destructiveSubmitting) return;
+				const spec = getSpec();
+				const triggerEl =
+					submitter instanceof HTMLElement
+						? submitter
+						: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+							? document.activeElement
+							: null;
+				const focusFallback = Array.isArray(spec.focusFallback) ? spec.focusFallback : [];
+				openConfirmDialog({
+					title: spec.title,
+					description: spec.description,
+					details: spec.details ?? [],
+					warning: spec.warning,
+					confirmLabel: spec.confirmLabel,
+					busyLabel: spec.busyLabel,
+					cancelLabel: 'Cancel',
+					tone: 'danger',
+					returnFocusEl: triggerEl,
+					onConfirm: () => submitConfirmedForm(formElement, triggerEl, focusFallback)
+				});
+				return;
+			}
+
+			confirmedSubmitFormEl = null;
+			const resolvePending = pendingConfirmResolve;
+			pendingConfirmResolve = null;
+			const focusRestore = pendingConfirmFocusRestore;
+			pendingConfirmFocusRestore = null;
+			destructiveSubmitting = true;
+
+			/** @type {any} */
+			let innerResultHandler;
+			try {
+				innerResultHandler = innerEnhance(input);
+			} catch (error) {
+				destructiveSubmitting = false;
+				resolvePending?.();
+				throw error;
+			}
+
+			return async (/** @type {any} */ resultInput) => {
+				try {
+					if (typeof innerResultHandler === 'function') {
+						await innerResultHandler(resultInput);
+					} else {
+						await resultInput.update({ reset: false, navigate: false });
+					}
+				} finally {
+					destructiveSubmitting = false;
+					resolvePending?.();
+					if (focusRestore) {
+						void tick()
+							.then(() => tick())
+							.then(() => {
+								restoreDialogFocus(focusRestore.triggerEl, focusRestore.focusFallback);
+							});
+					}
+				}
+			};
+		};
+	}
+
+	function getDisconnectPrintfulConfirmSpec() {
+		const connectedChoice = (data.printfulStores ?? []).find(
+			(/** @type {any} */ choice) => Number(choice.id) === Number(data.store?.printful_store_id)
+		);
+		const connectedStoreLabel = connectedChoice?.name
+			? cleanText(connectedChoice.name)
+			: data.store?.printful_store_id
+				? `Printful Store #${data.store.printful_store_id}`
+				: '';
+		/** @type {Array<{ label: string; value: string }>} */
+		const details = [
+			{ label: 'Merch store', value: cleanText(data.store?.name) || 'Main Merch Store' }
+		];
+		if (connectedStoreLabel) {
+			details.push({ label: 'Printful store', value: connectedStoreLabel });
+		}
+		details.push({
+			label: 'Auto-sync',
+			value: data.store?.printful_sync_enabled === true ? 'Enabled' : 'Disabled'
+		});
+		return {
+			title: 'Disconnect Printful?',
+			description: 'Disconnect the Printful OAuth account from this merch store?',
+			details,
+			warning:
+				'Disconnecting clears stored OAuth tokens, disables automatic Printful sync, and pauses live Printful apparel checkout until you reconnect.',
+			confirmLabel: 'Disconnect Printful',
+			busyLabel: 'Disconnecting…',
+			focusFallback: [
+				'a[href="/api/merch/partners/printful/start?recipient=main"]',
+				'#settings-printful-toggle'
+			]
+		};
+	}
+
+	/** @param {any} method */
+	function getDeleteFulfillmentConfirmSpec(method) {
+		const ruleCount = method?.shipping_rules?.length ?? 0;
+		/** @type {Array<{ label: string; value: string }>} */
+		const details = [
+			{ label: 'Method', value: cleanText(method?.name) || 'Unnamed method' },
+			{ label: 'Type', value: toTitleCase(method?.method_type || 'pickup') },
+			{ label: 'Base fee', value: formatCurrency(method?.base_fee_cents) },
+			{ label: 'Status', value: method?.is_active ? 'Active' : 'Disabled' }
+		];
+		if (ruleCount > 0) {
+			details.push({
+				label: 'Shipping rules',
+				value: `${ruleCount} ${ruleCount === 1 ? 'rule' : 'rules'}`
+			});
+		}
+		return {
+			title: 'Delete fulfillment method?',
+			description: 'Permanently remove this fulfillment method from merch checkout?',
+			details,
+			warning:
+				'This permanently deletes the fulfillment method and any attached shipping rules. This action cannot be undone.',
+			confirmLabel: 'Delete Method',
+			busyLabel: 'Deleting…',
+			focusFallback: [
+				'form[action="?/deleteFulfillment"] button[type="submit"]',
+				'#settings-fulfillment-toggle'
+			]
+		};
+	}
+
+	/**
+	 * @param {any} method
+	 * @param {any} rule
+	 */
+	function getDeleteShippingRuleConfirmSpec(method, rule) {
+		return {
+			title: 'Delete shipping rule?',
+			description: 'Permanently remove this tiered shipping rate rule?',
+			details: [
+				{ label: 'Method', value: cleanText(method?.name) || 'Shipping method' },
+				{ label: 'Range', value: metricValueLabel(rule) },
+				{ label: 'Metric', value: rule?.metric_type === 'subtotal' ? 'Cart value' : 'Quantity' },
+				{ label: 'Rate', value: formatCurrency(rule?.rate_cents) }
+			],
+			warning:
+				'This permanently deletes the shipping rule. Orders that matched this range will fall back to another matching rule or the base fee.',
+			confirmLabel: 'Delete Rule',
+			busyLabel: 'Deleting…',
+			focusFallback: [
+				`form[action="?/deleteShippingRule"][data-method-id="${method?.id ?? ''}"] button[type="submit"]`,
+				`#rule-min-${method?.id ?? ''}`,
+				'#settings-fulfillment-toggle'
+			]
+		};
+	}
+
+	/** @param {any} product */
+	function getDeleteProductConfirmSpec(product) {
+		const variantCount = product?.variants?.length ?? 0;
+		return {
+			title: 'Delete product?',
+			description: 'Permanently delete this product and all of its variants from the catalog?',
+			details: [
+				{ label: 'Product', value: cleanText(product?.name) || 'Unnamed product' },
+				{
+					label: 'Variants',
+					value: `${variantCount} ${variantCount === 1 ? 'variant' : 'variants'}`
+				},
+				{
+					label: 'Source',
+					value: product?.source_of_truth === 'printful' ? 'Printful' : 'Local'
+				},
+				{ label: 'Status', value: toTitleCase(product?.status || 'active') }
+			],
+			warning:
+				'This permanently deletes the product and its variants from the store catalog. This action cannot be undone.',
+			confirmLabel: 'Delete Product',
+			busyLabel: 'Deleting…',
+			focusFallback: [
+				'[data-catalog-edit-btn]',
+				'#catalog-product-search',
+				'#create-product-toggle',
+				'#new_product_name'
+			]
+		};
+	}
+
+	/**
+	 * @param {any} product
+	 * @param {any} variant
+	 */
+	function getDeleteVariantConfirmSpec(product, variant) {
+		/** @type {Array<{ label: string; value: string }>} */
+		const details = [
+			{ label: 'Product', value: cleanText(product?.name) || 'Product' },
+			{ label: 'Variant', value: cleanText(variant?.name) || 'Unnamed variant' },
+			{ label: 'Price', value: formatCurrency(variant?.price_cents) }
+		];
+		if (cleanText(variant?.sku)) {
+			details.push({ label: 'SKU', value: cleanText(variant.sku) });
+		}
+		return {
+			title: 'Delete variant?',
+			description: 'Permanently remove this variant from the product?',
+			details,
+			warning:
+				'This permanently deletes the variant from the catalog. Customers will no longer be able to purchase this option.',
+			confirmLabel: 'Delete Variant',
+			busyLabel: 'Deleting…',
+			focusFallback: [
+				'[data-modal-delete-variant-btn]',
+				`#modal-new-variant-name-${product?.id ?? ''}`,
+				'[data-product-modal-close]'
+			]
+		};
+	}
 
 	/** @type {any[]} */
 	let newProductVariants = $state([
@@ -449,15 +808,31 @@
 
 	/** @param {string} productId */
 	function enhanceDeleteProduct(productId) {
+		const isDeletingOpenModal = productModalId === productId;
+		const currentFiltered = filteredProducts;
+		const deletedIndex = currentFiltered.findIndex((product) => product.id === productId);
+		const adjacentProductId =
+			deletedIndex >= 0
+				? cleanText(currentFiltered[deletedIndex + 1]?.id ?? currentFiltered[deletedIndex - 1]?.id)
+				: '';
+		const deleteFallbackSelectors = [
+			...(adjacentProductId ? [`button[data-catalog-edit-product="${adjacentProductId}"]`] : []),
+			...DEFAULT_PRODUCT_MODAL_FALLBACKS
+		];
+		if (isDeletingOpenModal) {
+			productModalFallbackSelectors = deleteFallbackSelectors;
+		}
 		return async (/** @type {any} */ { result, update }) => {
 			await update({ reset: false, navigate: false });
 			if (result?.type === 'success') {
-				if (productModalId === productId) {
-					closeProductModal();
+				if (productModalId === productId || isDeletingOpenModal) {
+					closeProductModal(deleteFallbackSelectors);
 				}
 				if ((data.products?.length ?? 0) === 0) {
 					createProductOpen = true;
 				}
+			} else if (isDeletingOpenModal) {
+				productModalFallbackSelectors = null;
 			}
 		};
 	}
@@ -516,20 +891,79 @@
 		);
 	}
 
-	/** @param {string} productId */
-	function openProductModal(productId) {
+	function lockProductModalScroll() {
+		if (!releaseProductModalScrollLock) {
+			releaseProductModalScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockProductModalScroll() {
+		releaseProductModalScrollLock?.();
+		releaseProductModalScrollLock = null;
+	}
+
+	/** @param {string[] | null} [fallbackSelectors] */
+	function restoreProductModalFocus(fallbackSelectors = null) {
+		if (!productModalFocusRestorePending) return;
+		productModalFocusRestorePending = false;
+		const triggerEl = productModalReturnFocusEl;
+		const resolvedFallbacks =
+			Array.isArray(fallbackSelectors) && fallbackSelectors.length > 0
+				? fallbackSelectors
+				: Array.isArray(productModalFallbackSelectors) && productModalFallbackSelectors.length > 0
+					? productModalFallbackSelectors
+					: DEFAULT_PRODUCT_MODAL_FALLBACKS;
+		productModalReturnFocusEl = null;
+		productModalFallbackSelectors = null;
+		void tick().then(() => {
+			restoreDialogFocus(triggerEl, resolvedFallbacks);
+		});
+	}
+
+	onDestroy(() => {
+		unlockProductModalScroll();
+	});
+
+	/**
+	 * @param {string} productId
+	 * @param {EventTarget | null} [triggerEl]
+	 */
+	function openProductModal(productId, triggerEl = null) {
+		productModalReturnFocusEl =
+			triggerEl instanceof HTMLElement
+				? triggerEl
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
+		productModalFallbackSelectors = null;
+		productModalFocusRestorePending = true;
 		productModalId = cleanText(productId);
 		productModalOpen = true;
 	}
 
-	function closeProductModal() {
+	/** @param {string[] | null} [fallbackSelectors] */
+	function closeProductModal(fallbackSelectors = null) {
 		productModalOpen = false;
 		productModalId = '';
+		if (productDialogEl?.open) {
+			productDialogEl.close();
+		}
+		unlockProductModalScroll();
+		restoreProductModalFocus(Array.isArray(fallbackSelectors) ? fallbackSelectors : null);
+	}
+
+	/** @param {MouseEvent} event */
+	function handleProductDialogClick(event) {
+		if (isDialogBackdropClick(event)) {
+			closeProductModal();
+		}
 	}
 
 	function handleProductDialogClose() {
 		productModalOpen = false;
 		productModalId = '';
+		unlockProductModalScroll();
+		restoreProductModalFocus();
 	}
 
 	const selectedProduct = $derived(
@@ -537,11 +971,24 @@
 	);
 
 	// Keep the native <dialog> synchronized with productModalOpen using showModal()
-	// so Escape, focus trap, inert background, and focus restore work natively.
+	// so Escape, focus trap, inert background, scroll lock, and focus restore work cleanly.
 	$effect(() => {
 		if (!productDialogEl) return;
 		if (productModalOpen && selectedProduct) {
-			if (!productDialogEl.open) productDialogEl.showModal();
+			if (!productDialogEl.open) {
+				lockProductModalScroll();
+				try {
+					productDialogEl.showModal();
+				} catch (error) {
+					productModalFocusRestorePending = false;
+					unlockProductModalScroll();
+					throw error;
+				}
+				if (!productDialogEl.open) {
+					productModalFocusRestorePending = false;
+					unlockProductModalScroll();
+				}
+			}
 		} else if (productDialogEl.open) {
 			productDialogEl.close();
 		}
@@ -776,6 +1223,7 @@
 					aria-labelledby="settings-printful-heading"
 				>
 					<button
+						id="settings-printful-toggle"
 						type="button"
 						class="hover:bg-surface-800 flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left"
 						aria-expanded={settingsPrintfulOpen}
@@ -864,7 +1312,10 @@
 										<form
 											method="POST"
 											action="?/disconnectPrintful"
-											use:enhance={enhancePreserveState}
+											use:enhance={createConfirmedEnhance(
+												getDisconnectPrintfulConfirmSpec,
+												enhancePreserveState
+											)}
 										>
 											<button class="btn btn-sm preset-outlined-error-500" type="submit">
 												Disconnect
@@ -1073,6 +1524,7 @@
 					aria-labelledby="settings-fulfillment-heading"
 				>
 					<button
+						id="settings-fulfillment-toggle"
 						type="button"
 						class="hover:bg-surface-800 flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left"
 						aria-expanded={settingsFulfillmentOpen}
@@ -1155,7 +1607,10 @@
 													<form
 														method="POST"
 														action="?/deleteFulfillment"
-														use:enhance={() => enhanceFulfillmentDelete(method.id)}
+														use:enhance={createConfirmedEnhance(
+															() => getDeleteFulfillmentConfirmSpec(method),
+															() => enhanceFulfillmentDelete(method.id)
+														)}
 													>
 														<input type="hidden" name="method_id" value={method.id} />
 														<button class="btn btn-sm preset-filled-error-500" type="submit">
@@ -1333,7 +1788,11 @@
 																	<form
 																		method="POST"
 																		action="?/deleteShippingRule"
-																		use:enhance={enhancePreserveState}
+																		data-method-id={method.id}
+																		use:enhance={createConfirmedEnhance(
+																			() => getDeleteShippingRuleConfirmSpec(method, rule),
+																			enhancePreserveState
+																		)}
 																	>
 																		<input type="hidden" name="rule_id" value={rule.id} />
 																		<button
@@ -1596,6 +2055,7 @@
 					aria-labelledby="create-product-heading"
 				>
 					<button
+						id="create-product-toggle"
 						type="button"
 						class="hover:bg-surface-800 flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left"
 						aria-expanded={createProductOpen}
@@ -1859,6 +2319,7 @@
 											class="text-surface-300 pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
 										/>
 										<input
+											id="catalog-product-search"
 											class="input w-full pl-9"
 											placeholder="Search products..."
 											bind:value={productQuery}
@@ -1976,8 +2437,10 @@
 												<div class="flex flex-wrap items-center justify-between gap-2">
 													<button
 														type="button"
+														data-catalog-edit-btn
 														class="btn btn-sm preset-outlined-surface-500"
-														onclick={() => openProductModal(product.id)}
+														data-catalog-edit-product={product.id}
+														onclick={(event) => openProductModal(product.id, event.currentTarget)}
 													>
 														<IconPencil class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 														Edit<span class="sr-only">, {product.name}</span>
@@ -1985,7 +2448,10 @@
 													<form
 														method="POST"
 														action="?/deleteProduct"
-														use:enhance={() => enhanceDeleteProduct(product.id)}
+														use:enhance={createConfirmedEnhance(
+															() => getDeleteProductConfirmSpec(product),
+															() => enhanceDeleteProduct(product.id)
+														)}
 													>
 														<input type="hidden" name="product_id" value={product.id} />
 														<button class="btn btn-sm preset-filled-error-500" type="submit">
@@ -2312,6 +2778,7 @@
 	<dialog
 		bind:this={productDialogEl}
 		aria-labelledby={selectedProduct ? `product-editor-title-${selectedProduct.id}` : undefined}
+		onclick={handleProductDialogClick}
 		onclose={handleProductDialogClose}
 		class="bg-surface-950 text-surface-50 border-surface-700 border-t-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[92dvh] w-full max-w-[min(72rem,calc(100%-2rem))] flex-col overflow-hidden border-2 border-t-4 p-0 open:flex"
 	>
@@ -2333,9 +2800,10 @@
 					</div>
 					<button
 						type="button"
+						data-product-modal-close
 						class="btn btn-sm preset-outlined-surface-500 shrink-0"
 						aria-label="Close product editor"
-						onclick={closeProductModal}
+						onclick={() => closeProductModal()}
 					>
 						<IconX class="h-4 w-4 shrink-0" aria-hidden="true" /> Close
 					</button>
@@ -2656,10 +3124,17 @@
 											<form
 												method="POST"
 												action="?/deleteVariant"
-												use:enhance={enhancePreserveState}
+												use:enhance={createConfirmedEnhance(
+													() => getDeleteVariantConfirmSpec(selectedProduct, variant),
+													enhancePreserveState
+												)}
 											>
 												<input type="hidden" name="variant_id" value={variant.id} />
-												<button class="btn btn-sm preset-filled-error-500" type="submit">
+												<button
+													data-modal-delete-variant-btn
+													class="btn btn-sm preset-filled-error-500"
+													type="submit"
+												>
 													Delete Variant
 												</button>
 											</form>
@@ -2807,7 +3282,10 @@
 						<form
 							method="POST"
 							action="?/deleteProduct"
-							use:enhance={() => enhanceDeleteProduct(selectedProduct.id)}
+							use:enhance={createConfirmedEnhance(
+								() => getDeleteProductConfirmSpec(selectedProduct),
+								() => enhanceDeleteProduct(selectedProduct.id)
+							)}
 						>
 							<input type="hidden" name="product_id" value={selectedProduct.id} />
 							<button class="btn btn-sm preset-filled-error-500" type="submit">
@@ -2820,6 +3298,21 @@
 		{/if}
 	</dialog>
 </div>
+
+<ConfirmDialog
+	bind:open={confirmDialogOpen}
+	title={confirmDialogConfig.title}
+	description={confirmDialogConfig.description}
+	details={confirmDialogConfig.details}
+	warning={confirmDialogConfig.warning}
+	confirmLabel={confirmDialogConfig.confirmLabel}
+	busyLabel={confirmDialogConfig.busyLabel}
+	cancelLabel={confirmDialogConfig.cancelLabel}
+	tone={confirmDialogConfig.tone}
+	busy={destructiveSubmitting}
+	returnFocusEl={confirmDialogConfig.returnFocusEl}
+	onConfirm={confirmDialogConfig.onConfirm}
+/>
 
 <style>
 	@layer base {

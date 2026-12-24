@@ -143,7 +143,7 @@ before(async () => {
 					event.preventDefault();
 					const action =
 						event.submitter?.getAttribute?.('formaction') || form.getAttribute('action') || '';
-					const formData = new FormData(form);
+					const formData = new FormData(form, event.submitter || undefined);
 					let cancelled = false;
 					const callback =
 						typeof submit === 'function'
@@ -207,6 +207,7 @@ before(async () => {
 			import GroupAssetsPage from '/src/routes/groups/[slug]/assets/+page.svelte';
 			import GroupMembershipPage from '/src/routes/groups/[slug]/membership/+page.svelte';
 			import GroupManageMembershipPage from '/src/routes/groups/[slug]/manage/membership/+page.svelte';
+			import GroupManageAccountingPage from '/src/routes/groups/[slug]/manage/accounting/+page.svelte';
 			import GroupManageSocialPage from '/src/routes/groups/[slug]/manage/social/+page.svelte';
 			import ArtworkStyleFields from '/src/lib/components/ai/ArtworkStyleFields.svelte';
 			import GroupManagePresencePage from '/src/routes/groups/[slug]/manage/presence/+page.svelte';
@@ -244,6 +245,7 @@ before(async () => {
 				'/groups/tempe-bicycle-action-group/assets': GroupAssetsPage,
 				'/groups/tempe-bicycle-action-group/membership': GroupMembershipPage,
 				'/groups/tempe-bicycle-action-group/manage/membership': GroupManageMembershipPage,
+				'/groups/tempe-bicycle-action-group/manage/accounting': GroupManageAccountingPage,
 				'/groups/tempe-bicycle-action-group/manage/presence': GroupManagePresencePage,
 				'/groups/tempe-bicycle-action-group/manage/email': GroupManageEmailPage,
 				'/__test/group-site-block-editor': GroupSiteBlockEditor,
@@ -4516,6 +4518,12 @@ test('Group Social Studio preserves 2px focus-visible outlines, live-region role
 
 		await page.locator('.ai-draft-panel__textarea').fill('Draft a Tuesday community ride post');
 		await page.locator('button.ai-draft-panel__send-btn').click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Replace caption' })
+			.click();
 		const modalNotice = page.locator(
 			'dialog.composer-dialog .composer-feedback--success[role="status"][aria-live="polite"]'
 		);
@@ -8083,6 +8091,920 @@ test('/groups/[slug]/manage/membership uses ConfirmDialog for tier removal, star
 		});
 		assert.equal(nativeDialogs.length, 0, 'Must not trigger native window.confirm()');
 	} finally {
+		page.off('dialog', onNativeDialog);
+		await page.close();
+	}
+});
+
+test('GroupAssetManager uses ConfirmDialog for list and lightbox asset deletion with Cancel-first focus, lightbox Escape preservation, and requestSubmit execution', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	/** @type {string[]} */
+	const nativeDialogs = [];
+	const onNativeDialog = async (dialog) => {
+		nativeDialogs.push(dialog.message());
+		await dialog.dismiss();
+	};
+	page.on('dialog', onNativeDialog);
+
+	const svgPhoto =
+		'data:image/svg+xml;utf8,' +
+		encodeURIComponent(
+			'<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#0f172a"/></svg>'
+		);
+
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		await page.evaluate(
+			async ({ componentProps }) => {
+				/** @type {any} */ (window).__ASSET_DELETE_SUBMISSIONS = [];
+				/** @type {any} */ (window).__ENHANCE_SUBMIT_HANDLER = async ({ action, formData }) => {
+					/** @type {any} */ (window).__ASSET_DELETE_SUBMISSIONS.push({
+						action,
+						assetId: formData.get('asset_id')
+					});
+					return { type: 'success', status: 200, data: { success: 'Asset removed.' } };
+				};
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/__test/group-asset-manager',
+					componentProps
+				});
+			},
+			{
+				componentProps: {
+					slug: 'tempe-bicycle-action-group',
+					initialTab: 'photos',
+					buckets: [
+						{
+							slug: 'photos',
+							label: 'Photos',
+							asset_count: 1,
+							assets: [
+								{
+									id: 'photo-1',
+									bucket_slug: 'photos',
+									title: 'Tempe Sunset Ride',
+									description: 'Evening group rollout',
+									isImage: true,
+									href: svgPhoto
+								}
+							]
+						},
+						{ slug: 'links', label: 'Links', asset_count: 0, assets: [] },
+						{ slug: 'files', label: 'Files', asset_count: 0, assets: [] }
+					]
+				}
+			}
+		);
+
+		// 1. Asset list delete -> ConfirmDialog, Cancel-first focus, Escape restores focus, Confirm submits ?/deleteAsset
+		const listDeleteBtn = page.getByRole('button', { name: 'Remove Tempe Sunset Ride' }).first();
+		await listDeleteBtn.waitFor({ state: 'visible' });
+		await listDeleteBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+
+		const listOpenState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const text = dialog?.textContent || '';
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel',
+				hasTitle: text.includes('Remove asset?'),
+				hasAssetTitle: text.includes('Tempe Sunset Ride')
+			};
+		});
+		assert.deepEqual(listOpenState, {
+			isModal: true,
+			activeIsCancel: true,
+			hasTitle: true,
+			hasAssetTitle: true
+		});
+
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		const afterListEscape = await page.evaluate(
+			() =>
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.getAttribute('aria-label') === 'Remove Tempe Sunset Ride'
+		);
+		assert.equal(afterListEscape, true, 'Escape must restore focus to asset list delete button');
+		assert.equal(
+			await page.evaluate(() => /** @type {any} */ (window).__ASSET_DELETE_SUBMISSIONS.length),
+			0
+		);
+
+		await listDeleteBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Remove asset' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		const listSubmissions = await page.evaluate(
+			() => /** @type {any} */ (window).__ASSET_DELETE_SUBMISSIONS
+		);
+		assert.deepEqual(listSubmissions, [{ action: '?/deleteAsset', assetId: 'photo-1' }]);
+
+		// 2. Lightbox delete -> ConfirmDialog stacks over open lightbox, Escape keeps lightbox open and restores focus, Confirm submits and closes lightbox
+		await page.getByRole('button', { name: 'Preview Tempe Sunset Ride' }).click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog[aria-labelledby="asset-lightbox-title"][open]'))
+		);
+		const lightboxDeleteBtn = page.locator(
+			'dialog[aria-labelledby="asset-lightbox-title"][open] button[aria-label="Remove Tempe Sunset Ride"]'
+		);
+		await lightboxDeleteBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+
+		const lightboxConfirmState = await page.evaluate(() => {
+			const lightbox = document.querySelector(
+				'dialog[aria-labelledby="asset-lightbox-title"][open]'
+			);
+			const confirmDialog = document.querySelector('dialog.confirm-dialog[open]');
+			return {
+				lightboxOpen: lightbox instanceof HTMLDialogElement && lightbox.open,
+				confirmIsModal:
+					confirmDialog instanceof HTMLDialogElement && confirmDialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel'
+			};
+		});
+		assert.deepEqual(lightboxConfirmState, {
+			lightboxOpen: true,
+			confirmIsModal: true,
+			activeIsCancel: true
+		});
+
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		const afterLightboxEscape = await page.evaluate(() => {
+			const lightbox = document.querySelector(
+				'dialog[aria-labelledby="asset-lightbox-title"][open]'
+			);
+			return {
+				lightboxStillOpen: lightbox instanceof HTMLDialogElement && lightbox.open,
+				focusedLightboxDelete:
+					document.activeElement instanceof HTMLButtonElement &&
+					Boolean(lightbox?.contains(document.activeElement)) &&
+					document.activeElement.getAttribute('aria-label') === 'Remove Tempe Sunset Ride'
+			};
+		});
+		assert.deepEqual(afterLightboxEscape, {
+			lightboxStillOpen: true,
+			focusedLightboxDelete: true
+		});
+
+		await lightboxDeleteBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Remove asset' }).click();
+		await page.waitForFunction(
+			() =>
+				!document.querySelector('dialog.confirm-dialog[open]') &&
+				!document.querySelector('dialog[aria-labelledby="asset-lightbox-title"][open]')
+		);
+		const allSubmissions = await page.evaluate(
+			() => /** @type {any} */ (window).__ASSET_DELETE_SUBMISSIONS
+		);
+		assert.deepEqual(allSubmissions, [
+			{ action: '?/deleteAsset', assetId: 'photo-1' },
+			{ action: '?/deleteAsset', assetId: 'photo-1' }
+		]);
+		assert.equal(nativeDialogs.length, 0, 'GroupAssetManager must not trigger native confirm()');
+	} finally {
+		await page.evaluate(() => {
+			/** @type {any} */ (window).__ENHANCE_SUBMIT_HANDLER = null;
+		});
+		page.off('dialog', onNativeDialog);
+		await page.close();
+	}
+});
+
+test('GroupSocialManager uses ConfirmDialog for composer discard, AI caption overwrite, and AI reply overwrite with Cancel-first focus, Escape preservation, and zero native dialogs', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const slug = 'tempe-bicycle-action-group';
+	const now = new Date();
+	const tomorrowNoon = new Date(now.getTime() + 24 * 3600_000);
+	const svgPoster =
+		'data:image/svg+xml;utf8,' +
+		encodeURIComponent(
+			'<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600"><rect width="600" height="600" fill="#1e293b"/></svg>'
+		);
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	/** @type {string[]} */
+	const nativeDialogs = [];
+	const onNativeDialog = async (dialog) => {
+		nativeDialogs.push(dialog.message());
+		await dialog.dismiss();
+	};
+	page.on('dialog', onNativeDialog);
+
+	try {
+		await page.route(`**/api/groups/${slug}/social`, async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					data: {
+						group: {
+							id: 'group-1',
+							slug,
+							name: 'Tempe Bicycle Action Group',
+							city: 'Tempe',
+							state_region: 'AZ',
+							country: 'US'
+						},
+						accounts: [
+							{
+								id: 'conn-fb',
+								platform: 'facebook',
+								account_name: 'Tempe Bicycle Action Group',
+								status: 'active',
+								connected_at: now.toISOString()
+							}
+						],
+						pending_connections: []
+					}
+				})
+			});
+		});
+
+		await page.route(`**/api/groups/${slug}/social/posts*`, async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					data: [
+						{
+							id: 'post-scheduled-1',
+							status: 'scheduled',
+							post_target: 'page',
+							platforms: ['facebook'],
+							caption: 'Join our Tuesday evening social ride.',
+							scheduled_for: tomorrowNoon.toISOString(),
+							media: [{ url: svgPoster, file_name: 'ride.png', mime_type: 'image/png' }]
+						}
+					]
+				})
+			});
+		});
+
+		await page.route(`**/api/groups/${slug}/social/comments**`, async (route) => {
+			if (route.request().url().includes('/ai-reply')) {
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						data: { reply: 'Meet at the Tempe Beach Park boat dock by 6:15 PM!' }
+					})
+				});
+				return;
+			}
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					data: [
+						{
+							id: 'comment-1',
+							platform: 'facebook',
+							author_name: 'East Valley Rider',
+							body: 'Where is the meetup spot?',
+							commented_at: new Date(now.getTime() - 3600_000).toISOString(),
+							can_reply: true,
+							post: { id: 'post-scheduled-1', origin: 'group_social_post', caption: 'Ride' },
+							replies: []
+						}
+					],
+					pagination: { total: 1, limit: 25, offset: 0, has_more: false }
+				})
+			});
+		});
+
+		await page.route(`**/api/groups/${slug}/social/library*`, async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ data: [] })
+			});
+		});
+
+		await page.route(`**/api/groups/${slug}/social/ai-caption`, async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					data: {
+						caption: 'AI-crafted sunset rollout caption for Tempe riders!',
+						ai_prompt: 'sunset ride'
+					}
+				})
+			});
+		});
+
+		await page.route('**/api/ai/generate-image', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					imageUrl: svgPoster,
+					fileName: 'ai-poster.png',
+					mimeType: 'image/png'
+				})
+			});
+		});
+
+		await page.goto(`${sharedHarness.origin}/groups/${slug}/manage/social`, {
+			waitUntil: 'networkidle'
+		});
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+		await page.evaluate(
+			async ({ pathname, data }) => {
+				await /** @type {any} */ (window).__mountRoute({ pathname, data });
+			},
+			{
+				pathname: `/groups/${slug}/manage/social`,
+				data: {
+					group: { id: 'group-1', slug, name: 'Tempe Bicycle Action Group' },
+					can_manage_social: true,
+					is_claimed: true,
+					session_user_id: 'owner-1'
+				}
+			}
+		);
+
+		// 1. Open composer, make it dirty, test AI caption overwrite ConfirmDialog (Escape keeps original, Confirm replaces)
+		const newPostBtn = page.locator('button', { hasText: 'Schedule Content' }).first();
+		await newPostBtn.waitFor({ state: 'visible' });
+		await newPostBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.composer-dialog[open]'))
+		);
+
+		const captionTextarea = page.locator('dialog.composer-dialog[open] #composer-caption');
+		await captionTextarea.fill('Original handcrafted caption.');
+
+		// Open AI Draft panel
+		await page.locator('dialog.composer-dialog summary', { hasText: 'Draft with AI' }).click();
+
+		const aiPromptInput = page.locator('.ai-draft-panel__textarea');
+		await aiPromptInput.waitFor({ state: 'visible' });
+		await aiPromptInput.fill('Make it punchy for Tuesday riders');
+		await page.locator('button.ai-draft-panel__send-btn').click();
+
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		const aiCaptionOpenState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const text = dialog?.textContent || '';
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Keep current',
+				hasTitle: text.includes('Replace current caption?'),
+				hasSuggestion: text.includes('AI-crafted sunset rollout caption')
+			};
+		});
+		assert.deepEqual(aiCaptionOpenState, {
+			isModal: true,
+			activeIsCancel: true,
+			hasTitle: true,
+			hasSuggestion: true
+		});
+
+		// Escape preserves original caption and keeps composer open
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(await captionTextarea.inputValue(), 'Original handcrafted caption.');
+		assert.equal(
+			await page.evaluate(() => Boolean(document.querySelector('dialog.composer-dialog[open]'))),
+			true,
+			'Composer dialog must stay open when AI caption overwrite is dismissed'
+		);
+
+		// Wait for image generation to settle, then trigger AI caption overwrite again and confirm
+		await page.waitForFunction(
+			() =>
+				!document.querySelector(
+					'dialog.composer-dialog[open] button[aria-label="Send message"] .animate-spin'
+				)
+		);
+		await aiPromptInput.fill('Try another angle');
+		await page.locator('dialog.composer-dialog[open] button[aria-label="Send message"]').click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Replace caption' })
+			.click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(
+			await captionTextarea.inputValue(),
+			'AI-crafted sunset rollout caption for Tempe riders!'
+		);
+
+		// 2. Dirty composer close -> ConfirmDialog, Escape keeps composer open and restores focus, Confirm closes composer
+		const closeComposerBtn = page.locator(
+			'dialog.composer-dialog[open] button[aria-label="Close dialog"]'
+		);
+		await closeComposerBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		const composerDiscardState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const text = dialog?.textContent || '';
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Keep editing',
+				hasTitle: text.includes('Discard unsaved post changes?')
+			};
+		});
+		assert.deepEqual(composerDiscardState, {
+			isModal: true,
+			activeIsCancel: true,
+			hasTitle: true
+		});
+
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		const afterDiscardEscape = await page.evaluate(() => ({
+			composerStillOpen: Boolean(document.querySelector('dialog.composer-dialog[open]')),
+			focusedCloseBtn:
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.getAttribute('aria-label') === 'Close dialog'
+		}));
+		assert.deepEqual(afterDiscardEscape, {
+			composerStillOpen: true,
+			focusedCloseBtn: true
+		});
+
+		await closeComposerBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Discard changes' })
+			.click();
+		await page.waitForFunction(
+			() =>
+				!document.querySelector('dialog.confirm-dialog[open]') &&
+				!document.querySelector('dialog.composer-dialog[open]')
+		);
+
+		// 3. Comments -> AI reply overwrite ConfirmDialog
+		const replyToggleBtn = page.locator('button.comment-reply-trigger').first();
+		await replyToggleBtn.waitFor({ state: 'visible' });
+		await replyToggleBtn.click();
+
+		const replyTextarea = page.locator('textarea.reply-textarea').first();
+		await replyTextarea.waitFor({ state: 'visible' });
+		await replyTextarea.fill('Manual reply draft.');
+
+		const aiReplyBtn = page.locator('button.ai-reply-btn').first();
+		await aiReplyBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		const aiReplyOpenState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const text = dialog?.textContent || '';
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Keep current',
+				hasTitle: text.includes('Replace reply draft?'),
+				hasSuggestion: text.includes('Tempe Beach Park boat dock')
+			};
+		});
+		assert.deepEqual(aiReplyOpenState, {
+			isModal: true,
+			activeIsCancel: true,
+			hasTitle: true,
+			hasSuggestion: true
+		});
+
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(await replyTextarea.inputValue(), 'Manual reply draft.');
+		const afterAiReplyEscape = await page.evaluate(
+			() =>
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.classList.contains('ai-reply-btn')
+		);
+		assert.equal(afterAiReplyEscape, true, 'Escape must restore focus to AI reply button');
+
+		await aiReplyBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Replace reply' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(
+			await replyTextarea.inputValue(),
+			'Meet at the Tempe Beach Park boat dock by 6:15 PM!'
+		);
+
+		assert.equal(nativeDialogs.length, 0, 'GroupSocialManager must not trigger native confirm()');
+	} finally {
+		page.off('dialog', onNativeDialog);
+		await page.close();
+	}
+});
+
+test('GroupNewsEditorForm uses ConfirmDialog for dirty draft reset with Cancel-first focus, Escape focus restoration, and zero native dialogs', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	/** @type {string[]} */
+	const nativeDialogs = [];
+	const onNativeDialog = async (dialog) => {
+		nativeDialogs.push(dialog.message());
+		await dialog.dismiss();
+	};
+	page.on('dialog', onNativeDialog);
+
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		await page.evaluate(
+			async ({ componentProps }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/__test/group-news-editor-form',
+					componentProps
+				});
+			},
+			{
+				componentProps: {
+					group: {
+						id: 'group-1',
+						slug: 'tempe-bicycle-action-group',
+						name: 'Tempe Bicycle Action Group'
+					},
+					values: { title: '', summary: '', bodyMarkdown: '' },
+					isEditing: false,
+					resetHref: '/groups/tempe-bicycle-action-group/manage/news'
+				}
+			}
+		);
+
+		const titleInput = page.locator('#update-title-input');
+		await titleInput.waitFor({ state: 'visible' });
+		await titleInput.fill('Spring Bike Month Kickoff');
+
+		const resetLink = page.getByRole('link', { name: 'Reset', exact: true });
+		await resetLink.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+
+		const resetOpenState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const text = dialog?.textContent || '';
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Keep editing',
+				hasTitle: text.includes('Discard unsaved update changes?')
+			};
+		});
+		assert.deepEqual(resetOpenState, {
+			isModal: true,
+			activeIsCancel: true,
+			hasTitle: true
+		});
+
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(await titleInput.inputValue(), 'Spring Bike Month Kickoff');
+		const afterResetEscape = await page.evaluate(
+			() =>
+				document.activeElement instanceof HTMLAnchorElement &&
+				document.activeElement.textContent?.trim() === 'Reset'
+		);
+		assert.equal(afterResetEscape, true, 'Escape must restore focus to Reset link');
+
+		await resetLink.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Discard changes' })
+			.click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(await titleInput.inputValue(), '');
+		assert.equal(nativeDialogs.length, 0, 'GroupNewsEditorForm must not trigger native confirm()');
+	} finally {
+		page.off('dialog', onNativeDialog);
+		await page.close();
+	}
+});
+
+test('/groups/[slug]/manage/accounting and ReconciliationWorkspace use ConfirmDialog for dashboard void, ledger void (preserving formaction and reason), and new statement reset', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const slug = 'tempe-bicycle-action-group';
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	/** @type {string[]} */
+	const nativeDialogs = [];
+	const onNativeDialog = async (dialog) => {
+		nativeDialogs.push(dialog.message());
+		await dialog.dismiss();
+	};
+	page.on('dialog', onNativeDialog);
+
+	const accountingData = {
+		group: { id: 'group-1', slug, name: 'Tempe Bicycle Action Group' },
+		settings: { currency: 'usd', fiscal_year_start_month: 1 },
+		accounts: [
+			{
+				id: 'acc-checking',
+				code: '1000',
+				name: 'Operating Checking',
+				kind: 'asset',
+				display_group: 'Cash',
+				is_archived: false
+			},
+			{
+				id: 'acc-events',
+				code: '5100',
+				name: 'Ride Supplies',
+				kind: 'expense',
+				display_group: 'Programs',
+				is_archived: false
+			}
+		],
+		entries: [
+			{
+				id: 'entry-1',
+				entry_date: '2026-12-10',
+				description: 'Bike Light Purchase',
+				entry_type: 'expense',
+				source: 'manual',
+				status: 'posted',
+				amount_cents: 4500,
+				locked_at: null,
+				lines: [
+					{
+						id: 'line-1',
+						account_id: 'acc-events',
+						debit_cents: 4500,
+						credit_cents: 0,
+						account: { id: 'acc-events', code: '5100', name: 'Ride Supplies' }
+					},
+					{
+						id: 'line-2',
+						account_id: 'acc-checking',
+						debit_cents: 0,
+						credit_cents: 4500,
+						account: { id: 'acc-checking', code: '1000', name: 'Operating Checking' }
+					}
+				],
+				receipts: []
+			}
+		],
+		entries_total: 1,
+		entries_page: 1,
+		history_page_size: 25,
+		reconciliations: [],
+		reconciliation_feed_items: [],
+		reconciliation_entries: [],
+		reconciliation_statement_lines: [],
+		reconciliation_matches: [],
+		bank_feed_items: [],
+		bank_connections: [],
+		audit_events: [],
+		audit_total: 0,
+		audit_page: 1,
+		audit_page_size: 20,
+		summary: {
+			cash_balance_cents: 125000,
+			income_cents: 200000,
+			expense_cents: 75000,
+			net_cents: 125000
+		}
+	};
+
+	try {
+		await page.goto(`${sharedHarness.origin}/groups/${slug}/manage/accounting`, {
+			waitUntil: 'networkidle'
+		});
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		await page.evaluate(
+			async ({ pathname, data }) => {
+				/** @type {any} */ (window).__VOID_SUBMISSIONS = [];
+				/** @type {any} */ (window).__ENHANCE_SUBMIT_HANDLER = async ({ action, formData }) => {
+					/** @type {any} */ (window).__VOID_SUBMISSIONS.push({
+						action,
+						entryId: formData.get('entryId'),
+						reason: formData.get('reason')
+					});
+					return { type: 'success', status: 200, data: { success: 'Voided.' } };
+				};
+				await /** @type {any} */ (window).__mountRoute({ pathname, data });
+			},
+			{ pathname: `/groups/${slug}/manage/accounting`, data: accountingData }
+		);
+
+		// 1. Dashboard Recent Activity Void button -> ConfirmDialog, Cancel-first focus, Escape restores focus, Confirm submits ?/voidEntry
+		const dashboardVoidBtn = page
+			.locator('#accounting-recent-activity-card button[type="submit"]')
+			.first();
+		await dashboardVoidBtn.waitFor({ state: 'visible' });
+		await dashboardVoidBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+
+		const dashboardOpenState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const text = dialog?.textContent || '';
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel',
+				hasTitle: text.includes('Void transaction?'),
+				hasDescription: text.includes('Bike Light Purchase')
+			};
+		});
+		assert.deepEqual(dashboardOpenState, {
+			isModal: true,
+			activeIsCancel: true,
+			hasTitle: true,
+			hasDescription: true
+		});
+
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		const afterDashboardEscape = await page.evaluate(
+			() =>
+				document.activeElement instanceof HTMLButtonElement &&
+				Boolean(document.activeElement.textContent?.includes('Bike Light Purchase'))
+		);
+		assert.equal(afterDashboardEscape, true, 'Escape must restore focus to dashboard Void button');
+		assert.equal(
+			await page.evaluate(() => /** @type {any} */ (window).__VOID_SUBMISSIONS.length),
+			0
+		);
+
+		await dashboardVoidBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Void transaction' })
+			.click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		const afterDashboardConfirm = await page.evaluate(
+			() => /** @type {any} */ (window).__VOID_SUBMISSIONS
+		);
+		assert.deepEqual(afterDashboardConfirm, [
+			{
+				action: '?/voidEntry',
+				entryId: 'entry-1',
+				reason: 'Voided from dashboard'
+			}
+		]);
+
+		// 2. Transaction Ledger tab -> Void button preserves formaction="?/voidEntry" and name="reason" value="Voided from transaction ledger"
+		await page
+			.getByRole('button', { name: /Transactions/i })
+			.first()
+			.click();
+		const ledgerVoidBtn = page
+			.locator('#accounting-ledger-entries button[formaction="?/voidEntry"]')
+			.first();
+		await ledgerVoidBtn.waitFor({ state: 'visible' });
+		await ledgerVoidBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		const afterLedgerEscape = await page.evaluate(
+			() =>
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.getAttribute('formaction') === '?/voidEntry'
+		);
+		assert.equal(afterLedgerEscape, true, 'Escape must restore focus to ledger Void button');
+
+		await ledgerVoidBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Void transaction' })
+			.click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		const allVoidSubmissions = await page.evaluate(
+			() => /** @type {any} */ (window).__VOID_SUBMISSIONS
+		);
+		assert.deepEqual(allVoidSubmissions, [
+			{
+				action: '?/voidEntry',
+				entryId: 'entry-1',
+				reason: 'Voided from dashboard'
+			},
+			{
+				action: '?/voidEntry',
+				entryId: 'entry-1',
+				reason: 'Voided from transaction ledger'
+			}
+		]);
+
+		// 3. Bank Feeds tab -> ReconciliationWorkspace New statement when dirty uses ConfirmDialog
+		await page
+			.getByRole('button', { name: /Bank Feeds/i })
+			.first()
+			.click();
+		const newStatementBtn = page.getByRole('button', { name: 'New statement', exact: true });
+		await newStatementBtn.waitFor({ state: 'visible' });
+
+		// Dirty the reconciliation workspace by typing an ending balance
+		const endingBalanceInput = page
+			.locator('#reconciliation-workspace input[name="statementEndingBalance"]')
+			.first();
+		await endingBalanceInput.waitFor({ state: 'visible' });
+		await endingBalanceInput.fill('1250.00');
+
+		await newStatementBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		const reconcileOpenState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const text = dialog?.textContent || '';
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Keep editing',
+				hasTitle: text.includes('Start a new statement?'),
+				hasHistoryNote: text.includes('saved draft will remain available in history')
+			};
+		});
+		assert.deepEqual(reconcileOpenState, {
+			isModal: true,
+			activeIsCancel: true,
+			hasTitle: true,
+			hasHistoryNote: true
+		});
+
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(await endingBalanceInput.inputValue(), '1250.00');
+		const afterReconcileEscape = await page.evaluate(
+			() =>
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.textContent?.trim() === 'New statement'
+		);
+		assert.equal(afterReconcileEscape, true, 'Escape must restore focus to New statement button');
+
+		await newStatementBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Start new statement' })
+			.click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(await endingBalanceInput.inputValue(), '');
+
+		assert.equal(
+			nativeDialogs.length,
+			0,
+			'Accounting and ReconciliationWorkspace must not trigger native confirm()'
+		);
+	} finally {
+		await page.evaluate(() => {
+			/** @type {any} */ (window).__ENHANCE_SUBMIT_HANDLER = null;
+		});
 		page.off('dialog', onNativeDialog);
 		await page.close();
 	}

@@ -31,6 +31,7 @@
 	import { loadStripe } from '@stripe/stripe-js';
 	import { completeFormUpdate, refreshPageData } from '#lib/client/navigation';
 	import ActionSelectForm from '#lib/components/ui/ActionSelectForm.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import ResponsiveTableScroll from '#lib/components/ui/ResponsiveTableScroll.svelte';
 	import SearchableSelect from '#lib/components/ui/SearchableSelect.svelte';
 	import { buildAccountingBucketOptions } from '#lib/ui/formControlHelpers';
@@ -784,14 +785,74 @@
 		return `${kind}::${displayGroup}`;
 	}
 
-	function confirmVoid(event, description) {
-		if (
-			!confirm(
-				`Void “${description}”? This creates a reversal entry and preserves the audit trail.`
-			)
-		) {
-			event.preventDefault();
+	let voidConfirmOpen = $state(false);
+	let voidConfirmDescription = $state('');
+	/** @type {HTMLElement | null} */
+	let voidConfirmReturnFocusEl = $state(null);
+	/** @type {HTMLFormElement | null} */
+	let pendingVoidForm = null;
+	/** @type {HTMLButtonElement | null} */
+	let pendingVoidSubmitter = null;
+
+	/**
+	 * @param {string} fallbackId
+	 */
+	async function restoreConnectedFocusIfDetached(fallbackId) {
+		await tick();
+		if (typeof document === 'undefined') return;
+		const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+		if (!activeEl || activeEl === document.body || !activeEl.isConnected) {
+			const fallbackEl = document.getElementById(fallbackId);
+			if (fallbackEl instanceof HTMLElement) {
+				fallbackEl.focus({ preventScroll: true });
+			}
 		}
+	}
+
+	/**
+	 * @param {MouseEvent} event
+	 * @param {string} description
+	 */
+	function confirmVoid(event, description) {
+		event.preventDefault();
+		const submitter = event.currentTarget instanceof HTMLButtonElement ? event.currentTarget : null;
+		const formEl = submitter?.form instanceof HTMLFormElement ? submitter.form : null;
+		if (!formEl) return;
+		pendingVoidForm = formEl;
+		pendingVoidSubmitter = submitter;
+		voidConfirmDescription = description || 'this transaction';
+		voidConfirmReturnFocusEl = submitter;
+		voidConfirmOpen = true;
+	}
+
+	function clearPendingVoid() {
+		voidConfirmOpen = false;
+		pendingVoidForm = null;
+		pendingVoidSubmitter = null;
+	}
+
+	function executeConfirmedVoid() {
+		const formEl = pendingVoidForm;
+		const submitter = pendingVoidSubmitter;
+		clearPendingVoid();
+		if (!formEl || !formEl.isConnected) return;
+		if (submitter && submitter.isConnected) {
+			formEl.requestSubmit(submitter);
+		} else {
+			formEl.requestSubmit();
+		}
+	}
+
+	function enhanceDashboardVoid() {
+		return () => {
+			return async ({ result, update }) => {
+				await completeFormUpdate(update, result, {
+					onSuccess: async () => {
+						await restoreConnectedFocusIfDetached('accounting-recent-activity-card');
+					}
+				});
+			};
+		};
 	}
 
 	$effect(() => {
@@ -1089,17 +1150,21 @@
 	function enhanceTransactionEdit(entryId) {
 		return ({ submitter }) => {
 			const isReceiptUpload = submitter?.name === 'attachReceipt';
+			const isVoidAction = submitter?.getAttribute('formaction') === '?/voidEntry';
 			if (isReceiptUpload) uploadingReceiptTarget = `entry:${entryId}`;
 			else setSavingTransaction(entryId, true);
 			return async ({ result, update, formElement }) => {
 				try {
 					await completeFormUpdate(update, result, {
-						onSuccess: () => {
+						onSuccess: async () => {
 							if (isReceiptUpload) {
 								clearReceiptInput(formElement);
 								receiptUploadEntryId = '';
 							} else {
 								stopTransactionEdit();
+							}
+							if (isVoidAction) {
+								await restoreConnectedFocusIfDetached('accounting-ledger-entries');
 							}
 						}
 					});
@@ -1940,7 +2005,11 @@
 				</div>
 
 				<!-- Recent Activity -->
-				<div class="card preset-tonal-surface border-surface-500/10 space-y-4 border p-5 shadow-sm">
+				<div
+					id="accounting-recent-activity-card"
+					tabindex="-1"
+					class="card preset-tonal-surface border-surface-500/10 space-y-4 border p-5 shadow-sm"
+				>
 					<ManageCardHeader
 						icon={IconReceipt}
 						tone="secondary"
@@ -1954,7 +2023,7 @@
 							{@const presentation = transactionAmountPresentation(entry)}
 							<form
 								method="POST"
-								use:enhance
+								use:enhance={enhanceDashboardVoid()}
 								action="?/voidEntry"
 								class="bg-surface-500/5 hover:bg-surface-500/10 border-surface-500/5 flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5 text-sm transition-all duration-150"
 							>
@@ -3126,7 +3195,7 @@
 				{/if}
 
 				<!-- Ledger Entries -->
-				<div class="space-y-4">
+				<div id="accounting-ledger-entries" tabindex="-1" class="space-y-4">
 					{#each transactionDisplayEntries as entry}
 						<form
 							method="POST"
@@ -4947,3 +5016,18 @@
 		</section>
 	{/if}
 </div>
+
+<!-- Pass `open` one-way (not `bind:open`) so Svelte 5 SSR does not wrap this page in `$$renderer.copy()`, which breaks `<svelte:head><title>` precedence over ManageLayout. -->
+<ConfirmDialog
+	open={voidConfirmOpen}
+	title="Void transaction?"
+	description={`Void “${voidConfirmDescription}”? This creates a reversal entry and preserves the audit trail.`}
+	details={voidConfirmDescription ? [{ label: 'Transaction', value: voidConfirmDescription }] : []}
+	warning="This creates a reversal entry in the ledger and cannot be undone."
+	confirmLabel="Void transaction"
+	cancelLabel="Cancel"
+	tone="danger"
+	returnFocusEl={voidConfirmReturnFocusEl}
+	onConfirm={executeConfirmedVoid}
+	onCancel={clearPendingVoid}
+/>

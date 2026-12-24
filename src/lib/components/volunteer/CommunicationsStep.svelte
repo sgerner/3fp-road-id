@@ -1097,7 +1097,8 @@
 									class={`border-surface-300-700/60 ${surfaceClass} text-surface-800-200 space-y-2 border p-3 text-xs`}
 								>
 									<div class="flex items-center justify-between gap-2">
-										<code class="text-primary-800-200 text-xs">{tag.token}</code>
+										<code class="text-secondary-700 dark:text-primary-200 text-xs">{tag.token}</code
+										>
 									</div>
 									{#if tag.exampleHtml}
 										<div
@@ -1193,7 +1194,7 @@
 				<div class="flex flex-wrap items-start justify-between gap-3">
 					<div class="space-y-1">
 						<div class="flex items-center gap-2">
-							<IconSend class="text-primary-700-300 h-4 w-4" />
+							<IconSend class="text-secondary-700 dark:text-primary-300 h-4 w-4" />
 							<h3 class="text-surface-900-100 text-base font-semibold">Send immediate update</h3>
 						</div>
 						<p class="text-surface-600-400 text-sm">
@@ -1209,7 +1210,7 @@
 						</span>
 						<span class="text-surface-600-400 flex items-center gap-2">
 							<span
-								class="border-primary-500/30 bg-primary-500/10 text-primary-800-200 border px-2 py-0.5 font-semibold tracking-wide uppercase"
+								class="border-primary-500 bg-primary-500 text-surface-950 dark:border-primary-500/30 dark:bg-primary-500/10 dark:text-primary-200 border px-2 py-0.5 font-semibold tracking-wide uppercase"
 							>
 								Send timing: Now
 							</span>

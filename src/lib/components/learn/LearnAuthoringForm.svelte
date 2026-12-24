@@ -397,7 +397,9 @@
 
 <div class="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-6">
 	<header class="border-primary-500 min-w-0 space-y-2 border-l-4 pl-4">
-		<h1 class="m-0 text-3xl font-black tracking-tight uppercase italic sm:text-4xl">
+		<h1
+			class="text-surface-50! m-0 text-3xl font-black tracking-tight uppercase italic sm:text-4xl"
+		>
 			{editing ? 'Edit article' : 'Create an article'}
 		</h1>
 		<p class="text-surface-300 m-0 max-w-2xl text-sm leading-6">

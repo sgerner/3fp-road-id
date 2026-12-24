@@ -691,18 +691,26 @@ test('Playwright verifies unsaved navigation, beforeunload, local close/switch g
 		await page.locator('dialog.composer-dialog[open]').waitFor({ state: 'visible' });
 		await page.locator('dialog.composer-dialog textarea').first().fill('Saturday ride photos!');
 
-		// Escape (cancel event) prompts and keeps dialog open when declined
-		const socialDirtyEscape = await page.evaluate(() => {
-			const win = /** @type {any} */ (window);
+		// Escape (cancel event) opens ConfirmDialog and keeps composer dialog open when declined
+		await page.evaluate(() => {
 			const dialog = document.querySelector('dialog.composer-dialog');
 			if (!dialog) throw new Error('Composer dialog not found');
 			dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+		});
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		const socialDirtyEscape = await page.evaluate(() => {
+			const win = /** @type {any} */ (window);
 			return {
 				stillOpen: Boolean(document.querySelector('dialog.composer-dialog[open]')),
+				confirmOpen: Boolean(document.querySelector('dialog.confirm-dialog[open]')),
 				prompts: win.__CONFIRM_MESSAGES.length
 			};
 		});
-		assert.deepEqual(socialDirtyEscape, { stillOpen: true, prompts: 1 });
+		assert.deepEqual(socialDirtyEscape, { stillOpen: true, confirmOpen: true, prompts: 0 });
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Keep editing' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
 
 		// Route navigation and beforeunload also warn while composer is dirty
 		await installConfirmSpy(false);

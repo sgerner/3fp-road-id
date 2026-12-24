@@ -14,6 +14,7 @@
 	import { enhance } from '$app/forms';
 	import { completeFormUpdate, replaceShallowQueryParam } from '#lib/client/navigation.js';
 	import LearnEditor from '#lib/components/learn/LearnEditor.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import { buildGroupNewsPreviewText } from '#lib/groups/newsPreview.js';
 
@@ -119,6 +120,9 @@
 	);
 	/** @type {any} */
 	let aiMessagesEl = $state(null);
+	let resetConfirmOpen = $state(false);
+	/** @type {HTMLElement | null} */
+	let resetConfirmReturnFocusEl = $state(null);
 
 	const isSubmitting = $derived(Boolean(savingIntent));
 	const isDirty = $derived(
@@ -215,16 +219,7 @@
 		aiStatus = '';
 	}
 
-	function handleResetDraft(event) {
-		event.preventDefault();
-		if (
-			isDirty &&
-			typeof window !== 'undefined' &&
-			typeof window.confirm === 'function' &&
-			!window.confirm('Discard your unsaved update changes?')
-		) {
-			return;
-		}
+	function performResetDraft() {
 		formTitle = '';
 		formSummary = '';
 		formSlug = '';
@@ -236,6 +231,21 @@
 			editorApi.setMarkdown('');
 		}
 		resetAiChat();
+	}
+
+	function handleResetDraft(event) {
+		event.preventDefault();
+		if (isDirty) {
+			resetConfirmReturnFocusEl =
+				event?.currentTarget instanceof HTMLElement
+					? event.currentTarget
+					: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+						? document.activeElement
+						: null;
+			resetConfirmOpen = true;
+			return;
+		}
+		performResetDraft();
 	}
 
 	async function scrollAiMessagesToBottom() {
@@ -849,6 +859,17 @@
 		<p class="form-error" role="alert">{error}</p>
 	{/if}
 </form>
+
+<ConfirmDialog
+	bind:open={resetConfirmOpen}
+	title="Discard unsaved update changes?"
+	description="Resetting the form will clear your unsaved title, summary, body, and AI chat history."
+	confirmLabel="Discard changes"
+	cancelLabel="Keep editing"
+	tone="warning"
+	returnFocusEl={resetConfirmReturnFocusEl}
+	onConfirm={performResetDraft}
+/>
 
 <style>
 	.editor-form,

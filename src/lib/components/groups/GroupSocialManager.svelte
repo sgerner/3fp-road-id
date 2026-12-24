@@ -116,7 +116,9 @@
 	 *   busyLabel: string;
 	 *   cancelLabel: string;
 	 *   tone: 'danger' | 'warning' | 'primary';
+	 *   returnFocusEl: HTMLElement | null;
 	 *   onConfirm: () => void | Promise<void>;
+	 *   onCancel: () => void;
 	 * }}
 	 */
 	let confirmDialogConfig = $state({
@@ -128,7 +130,9 @@
 		busyLabel: '',
 		cancelLabel: 'Cancel',
 		tone: 'danger',
-		onConfirm: () => {}
+		returnFocusEl: null,
+		onConfirm: () => {},
+		onCancel: () => {}
 	});
 
 	$effect(() => {
@@ -200,6 +204,8 @@
 
 	/** @type {any} */
 	let aiPromptInput = $state('');
+	/** @type {HTMLTextAreaElement | null} */
+	let aiPromptTextareaEl = $state(null);
 	/** @type {any} */
 	let aiToneId = $state(AI_TONE_OPTIONS[0].id);
 	/** @type {any} */
@@ -685,15 +691,28 @@
 	 * @param {any} [options]
 	 */
 	function closeComposerModal(options = {}) {
-		const force = options?.force === true;
-		if (
-			!force &&
-			isComposerDirty &&
-			!submittingIntent &&
-			typeof window !== 'undefined' &&
-			typeof window.confirm === 'function' &&
-			!window.confirm('Discard your unsaved post changes?')
-		) {
+		const isEventArg = typeof Event !== 'undefined' && options instanceof Event;
+		const force = !isEventArg && options?.force === true;
+		if (!force && isComposerDirty && !submittingIntent) {
+			const triggerEl =
+				!isEventArg && options?.triggerEl instanceof HTMLElement
+					? options.triggerEl
+					: isEventArg && options.currentTarget instanceof HTMLElement
+						? options.currentTarget
+						: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+							? document.activeElement
+							: null;
+			openConfirmDialog({
+				title: 'Discard unsaved post changes?',
+				description: 'Your unsaved edits in the post composer will be lost.',
+				confirmLabel: 'Discard changes',
+				cancelLabel: 'Keep editing',
+				tone: 'warning',
+				returnFocusEl: triggerEl,
+				onConfirm: () => {
+					closeComposerModal({ force: true });
+				}
+			});
 			return false;
 		}
 		savedComposerSnapshot = '';
@@ -1572,7 +1591,9 @@
 	 *   busyLabel?: string;
 	 *   cancelLabel?: string;
 	 *   tone?: 'danger' | 'warning' | 'primary';
+	 *   returnFocusEl?: HTMLElement | null;
 	 *   onConfirm: () => void | Promise<void>;
+	 *   onCancel?: () => void;
 	 * }} config
 	 */
 	function openConfirmDialog(config) {
@@ -1585,9 +1606,49 @@
 			busyLabel: config.busyLabel || '',
 			cancelLabel: config.cancelLabel || 'Cancel',
 			tone: config.tone || 'danger',
-			onConfirm: config.onConfirm
+			returnFocusEl:
+				config.returnFocusEl instanceof HTMLElement
+					? config.returnFocusEl
+					: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+						? document.activeElement
+						: null,
+			onConfirm: config.onConfirm,
+			onCancel: typeof config.onCancel === 'function' ? config.onCancel : () => {}
 		};
 		confirmDialogOpen = true;
+	}
+
+	/**
+	 * @param {{
+	 *   title: string;
+	 *   description?: string;
+	 *   details?: Array<{ label: string; value: string }>;
+	 *   warning?: string;
+	 *   confirmLabel?: string;
+	 *   busyLabel?: string;
+	 *   cancelLabel?: string;
+	 *   tone?: 'danger' | 'warning' | 'primary';
+	 *   returnFocusEl?: HTMLElement | null;
+	 * }} config
+	 * @returns {Promise<boolean>}
+	 */
+	function requestConfirmDecision(config) {
+		return new Promise((resolve) => {
+			let settled = false;
+			/**
+			 * @param {boolean} accepted
+			 */
+			const finish = (accepted) => {
+				if (settled) return;
+				settled = true;
+				resolve(accepted);
+			};
+			openConfirmDialog({
+				...config,
+				onConfirm: () => finish(true),
+				onCancel: () => finish(false)
+			});
+		});
 	}
 
 	/**
@@ -1978,9 +2039,15 @@
 				const prompt = captionPayload?.data?.ai_prompt || '';
 				if (caption) {
 					if (composerCaption.trim() && composerCaption.trim() !== caption.trim()) {
-						const overwrite = window.confirm(
-							'Replace your current caption with this AI suggestion?'
-						);
+						const overwrite = await requestConfirmDecision({
+							title: 'Replace current caption?',
+							description: 'Replace your current caption with this AI suggestion?',
+							details: [{ label: 'AI suggestion', value: captionPreview(caption, 140) }],
+							confirmLabel: 'Replace caption',
+							cancelLabel: 'Keep current',
+							tone: 'warning',
+							returnFocusEl: aiPromptTextareaEl
+						});
 						if (overwrite) composerCaption = caption;
 					} else {
 						composerCaption = caption;
@@ -2348,10 +2415,17 @@
 
 	/**
 	 * @param {any} comment
+	 * @param {Event | null} [event]
 	 */
-	async function generateReplyDraft(comment) {
+	async function generateReplyDraft(comment, event = null) {
 		const commentId = comment?.id;
 		if (!slug || !commentId) return;
+		const triggerEl =
+			event?.currentTarget instanceof HTMLElement
+				? event.currentTarget
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
 		clearFeedback();
 		setPending('ai-reply', commentId, true);
 		try {
@@ -2369,9 +2443,16 @@
 			if (!suggested) throw new Error('AI did not return a reply draft.');
 			const existing = String(replyDrafts[commentId] || '').trim();
 			if (existing && existing !== suggested) {
-				const overwrite = window.confirm(
-					'Replace your current reply draft with the AI suggestion?'
-				);
+				setPending('ai-reply', commentId, false);
+				const overwrite = await requestConfirmDecision({
+					title: 'Replace reply draft?',
+					description: 'Replace your current reply draft with the AI suggestion?',
+					details: [{ label: 'AI suggestion', value: captionPreview(suggested, 140) }],
+					confirmLabel: 'Replace reply',
+					cancelLabel: 'Keep current',
+					tone: 'warning',
+					returnFocusEl: triggerEl
+				});
 				if (!overwrite) return;
 			}
 			updateReplyDraft(commentId, suggested);
@@ -3572,6 +3653,7 @@
 											{/if}
 											<div class="ai-draft-panel__composer">
 												<textarea
+													bind:this={aiPromptTextareaEl}
 													class="composer-textarea ai-draft-panel__textarea"
 													bind:value={aiPromptInput}
 													onkeydown={handleAiPromptKeydown}
@@ -4282,7 +4364,7 @@
 																		<button
 																			type="button"
 																			class="ai-reply-btn"
-																			onclick={() => generateReplyDraft(comment)}
+																			onclick={(event) => generateReplyDraft(comment, event)}
 																			disabled={Boolean(aiReplyPending[comment.id])}
 																		>
 																			{#if aiReplyPending[comment.id]}
@@ -4376,7 +4458,9 @@
 			busyLabel={confirmDialogConfig.busyLabel}
 			cancelLabel={confirmDialogConfig.cancelLabel}
 			tone={confirmDialogConfig.tone}
+			returnFocusEl={confirmDialogConfig.returnFocusEl}
 			onConfirm={confirmDialogConfig.onConfirm}
+			onCancel={confirmDialogConfig.onCancel}
 		/>
 	</section>
 {/if}
