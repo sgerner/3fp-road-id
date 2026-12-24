@@ -1950,6 +1950,10 @@ test('LearnMediaUploader exposes search label and filter group, updates persiste
 			.locator('dialog[open]')
 			.getByRole('button', { name: /^Copy markdown/i })
 			.click();
+		await page.waitForFunction(() => {
+			const node = /** @type {any} */ (window).__SECTION_LIVE_REGION;
+			return Boolean(node && /protected-lane-dusk\.jpg copied\./.test(node.textContent || ''));
+		});
 		const afterCopyLive = await page.evaluate(() => {
 			const nodes = document.querySelectorAll('section [role="status"][aria-live="polite"]');
 			return {
@@ -1997,6 +2001,9 @@ test('LearnMediaUploader exposes search label and filter group, updates persiste
 		await page.mouse.click(4, 4);
 		await page.waitForSelector('dialog[open]', { state: 'hidden' });
 		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		await page.waitForFunction(() =>
+			/Preview.*protected-lane-dusk\.jpg/.test(document.activeElement?.textContent?.trim() || '')
+		);
 		assert.match(
 			(await page.evaluate(() => document.activeElement?.textContent?.trim() || '')) || '',
 			/Preview.*protected-lane-dusk\.jpg/
@@ -2009,6 +2016,9 @@ test('LearnMediaUploader exposes search label and filter group, updates persiste
 		await page.keyboard.press('Escape');
 		await page.waitForSelector('dialog[open]', { state: 'hidden' });
 		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		await page.waitForFunction(() =>
+			/Preview.*protected-lane-dusk\.jpg/.test(document.activeElement?.textContent?.trim() || '')
+		);
 		assert.match(
 			(await page.evaluate(() => document.activeElement?.textContent?.trim() || '')) || '',
 			/Preview.*protected-lane-dusk\.jpg/
@@ -2026,6 +2036,7 @@ test('LearnMediaUploader exposes search label and filter group, updates persiste
 		});
 		await page.getByRole('button', { name: 'Close media preview' }).click();
 		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		await page.waitForFunction(() => document.activeElement?.getAttribute('type') === 'search');
 		assert.equal(
 			await page.evaluate(() => document.activeElement?.getAttribute('type')),
 			'search',
@@ -2049,6 +2060,7 @@ test('LearnMediaUploader exposes search label and filter group, updates persiste
 		});
 		await page.getByRole('button', { name: 'Close media preview' }).click();
 		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		await page.waitForFunction(() => document.activeElement?.getAttribute('type') === 'file');
 		assert.equal(
 			await page.evaluate(() => document.activeElement?.getAttribute('type')),
 			'file',

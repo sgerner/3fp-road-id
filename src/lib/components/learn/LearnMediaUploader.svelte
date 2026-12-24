@@ -204,12 +204,19 @@
 		previewAssetId = item.assetKey;
 	}
 
+	function closePreviewDialog() {
+		if (previewDialog?.open) {
+			previewDialog.close();
+		}
+		unlockPreviewScroll();
+	}
+
 	/**
 	 * @param {MouseEvent} event
 	 */
 	function handlePreviewBackdropClick(event) {
 		if (isDialogBackdropClick(event)) {
-			previewDialog?.close();
+			closePreviewDialog();
 		}
 	}
 
@@ -793,6 +800,7 @@
 		class="border-surface-700 border-t-primary-500 bg-surface-950 text-surface-50 backdrop:bg-surface-950/80 fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-[min(56rem,calc(100vw-2rem))] min-w-0 overflow-hidden border-2 border-t-4 p-0"
 		aria-label={`Preview ${previewAsset.fileName}`}
 		onclose={handlePreviewClose}
+		oncancel={unlockPreviewScroll}
 		onclick={handlePreviewBackdropClick}
 	>
 		<div class="flex max-h-[90dvh] min-w-0 flex-col">
@@ -815,7 +823,7 @@
 					class="border-surface-600 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex min-h-9 min-w-9 shrink-0 items-center justify-center border-2 p-2 transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					type="button"
 					aria-label="Close media preview"
-					onclick={() => previewDialog?.close()}
+					onclick={closePreviewDialog}
 				>
 					<IconX class="h-4 w-4" aria-hidden="true" />
 				</button>
