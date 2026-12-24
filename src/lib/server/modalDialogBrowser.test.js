@@ -671,6 +671,58 @@ async function startModalViteHarness() {
 				};
 			}
 		`,
+		'virtual:LearnMediaUploaderHarness.svelte': `
+			<script>
+				import LearnMediaUploader from '#lib/components/learn/LearnMediaUploader.svelte';
+
+				let mounted = $state(true);
+				let uploaded = $state([
+					{
+						id: 'asset-img-1',
+						fileName: 'protected-lane-dusk.jpg',
+						mimeType: 'image/jpeg',
+						url: 'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22320%22%20height%3D%22180%22%3E%3Crect%20width%3D%22320%22%20height%3D%22180%22%20fill%3D%22%231e293b%22/%3E%3Ctext%20x%3D%2250%25%22%20y%3D%2250%25%22%20fill%3D%22%23f8fafc%22%20dominant-baseline%3D%22middle%22%20text-anchor%3D%22middle%22%3EBike%20lane%3C/text%3E%3C/svg%3E',
+						altText: 'Cyclists riding along a protected bike lane at dusk',
+						sizeBytes: 42100,
+						createdAt: '2026-10-01T12:00:00.000Z',
+						usageKind: 'attachment'
+					},
+					{
+						id: 'asset-doc-1',
+						fileName: 'safety-brief.pdf',
+						mimeType: 'application/pdf',
+						url: 'about:blank',
+						sizeBytes: 128000,
+						createdAt: '2026-10-02T12:00:00.000Z',
+						usageKind: 'attachment'
+					}
+				]);
+				let insertedSnippets = $state([]);
+
+				if (typeof window !== 'undefined') {
+					window.__UNMOUNT_LEARN_MEDIA = () => {
+						mounted = false;
+					};
+					window.__LEARN_MEDIA_INSERTED = () => insertedSnippets;
+				}
+			</script>
+
+			<div class="min-h-[2400px] bg-surface-950 p-6 text-surface-50">
+				<main class="mx-auto max-w-4xl space-y-4">
+					<h1 class="text-2xl font-bold">Learn Media Uploader Harness</h1>
+					{#if mounted}
+						<LearnMediaUploader
+							articleId="article-1"
+							{uploaded}
+							onInsertMedia={(media) => {
+								insertedSnippets = [...insertedSnippets, media.markdown];
+								return true;
+							}}
+						/>
+					{/if}
+				</main>
+			</div>
+		`,
 		'virtual:modal-harness-entry': `
 			import { mount } from 'svelte';
 			import '/src/app.css';
@@ -681,6 +733,7 @@ async function startModalViteHarness() {
 			import VolunteerShiftsHarness from 'virtual:VolunteerShiftsHarness.svelte';
 			import VolunteerHostedHarness from 'virtual:VolunteerHostedHarness.svelte';
 			import VolunteerEditHarness from 'virtual:VolunteerEditHarness.svelte';
+			import LearnMediaUploaderHarness from 'virtual:LearnMediaUploaderHarness.svelte';
 
 			document.documentElement.dataset.theme = '3fp';
 			document.documentElement.classList.add('dark');
@@ -698,6 +751,8 @@ async function startModalViteHarness() {
 				mount(VolunteerEditHarness, { target });
 			} else if (window.location.pathname === '/__test/calendar-overflow') {
 				mount(CalendarDayOverflowHarness, { target });
+			} else if (window.location.pathname === '/__test/learn-media-uploader') {
+				mount(LearnMediaUploaderHarness, { target });
 			} else {
 				mount(ShareHarness, { target });
 			}
@@ -840,7 +895,8 @@ async function startModalViteHarness() {
 				url.pathname === '/__test/volunteer-shifts' ||
 				url.pathname === '/__test/volunteer-hosted' ||
 				url.pathname === '/__test/volunteer-edit' ||
-				url.pathname === '/__test/calendar-overflow'
+				url.pathname === '/__test/calendar-overflow' ||
+				url.pathname === '/__test/learn-media-uploader'
 			) {
 				res.statusCode = 200;
 				res.setHeader('content-type', 'text/html; charset=utf-8');
@@ -1757,5 +1813,271 @@ test('CalendarDayOverflow locks document scroll, dismisses on backdrop/Close/Esc
 		} finally {
 			await context.close();
 		}
+	}
+});
+
+test('LearnMediaUploader exposes search label and filter group, updates persistent live regions, locks scroll, dismisses on backdrop, and falls back focus on close', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.route('**/api/learn/assets', (route) =>
+			route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ ok: true })
+			})
+		);
+		await page.route('**/api/learn/ai', (route) =>
+			route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ altText: 'Evening cyclists riding in a protected bike lane' })
+			})
+		);
+
+		await page.addInitScript(() => {
+			Object.defineProperty(navigator, 'clipboard', {
+				configurable: true,
+				value: {
+					writeText: async (text) => {
+						/** @type {any} */ (window).__LAST_COPIED_TEXT = text;
+					}
+				}
+			});
+		});
+
+		await page.goto(`${harness.origin}/__test/learn-media-uploader`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		// 1. Accessible search input label, decorative search icon, and filter group semantics
+		const searchInput = page.getByRole('searchbox', { name: 'Search media library' });
+		assert.equal(await searchInput.isVisible(), true);
+		const searchIconAriaHidden = await page.evaluate(() => {
+			const input = document.querySelector('input[type="search"]');
+			const icon = input?.closest('label')?.querySelector('svg');
+			return icon?.getAttribute('aria-hidden') || null;
+		});
+		assert.equal(
+			searchIconAriaHidden,
+			'true',
+			'expected decorative IconSearch inside search label to have aria-hidden="true"'
+		);
+
+		const filterGroup = page.getByRole('group', { name: 'Filter media files' });
+		assert.equal(await filterGroup.isVisible(), true);
+		assert.equal(
+			await filterGroup.getByRole('button', { name: 'All files' }).getAttribute('aria-pressed'),
+			'true'
+		);
+
+		// 2. Persistent live region updates in place on Insert and Copy without mounting a new role="status" node
+		const initialLiveRegionCount = await page.evaluate(() => {
+			const nodes = document.querySelectorAll('section [role="status"][aria-live="polite"]');
+			/** @type {any} */ (window).__SECTION_LIVE_REGION = nodes[0] || null;
+			return nodes.length;
+		});
+		assert.equal(initialLiveRegionCount, 1, 'expected a single persistent live region in section');
+
+		await page
+			.getByRole('button', { name: /^Insert\s*,\s*protected-lane-dusk\.jpg into article$/i })
+			.click();
+		const afterInsertLive = await page.evaluate(() => {
+			const nodes = document.querySelectorAll('section [role="status"][aria-live="polite"]');
+			const checkIcon = nodes[0]?.querySelector('svg');
+			return {
+				count: nodes.length,
+				sameNode: nodes[0] === /** @type {any} */ (window).__SECTION_LIVE_REGION,
+				text: nodes[0]?.textContent?.trim() || '',
+				checkAriaHidden: checkIcon?.getAttribute('aria-hidden') || null
+			};
+		});
+		assert.equal(afterInsertLive.count, 1, 'expected no extra role="status" node after insert');
+		assert.equal(
+			afterInsertLive.sameNode,
+			true,
+			'expected insert to update the existing live region'
+		);
+		assert.match(afterInsertLive.text, /protected-lane-dusk\.jpg inserted into the article\./);
+		assert.equal(
+			afterInsertLive.checkAriaHidden,
+			'true',
+			'expected decorative IconCheck inside copied/inserted notice to have aria-hidden="true"'
+		);
+
+		// 3. Open preview dialog -> scroll lock acquired, persistent dialog live region updates on Draft with AI and Copy
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+
+		const imagePreviewTrigger = page.getByRole('button', {
+			name: /^Preview\s*,\s*protected-lane-dusk\.jpg$/i
+		});
+		await imagePreviewTrigger.click();
+		await page.waitForSelector('dialog[open]');
+
+		const openDialogInfo = await page.evaluate(() => {
+			const dialog = /** @type {HTMLDialogElement | null} */ (
+				document.querySelector('dialog[open]')
+			);
+			const liveNodes = dialog?.querySelectorAll('[role="status"][aria-live="polite"]') ?? [];
+			/** @type {any} */ (window).__DIALOG_LIVE_REGION = liveNodes[0] || null;
+			const rect = dialog ? dialog.getBoundingClientRect() : null;
+			return {
+				overflow: document.documentElement.style.overflow,
+				liveNodeCount: liveNodes.length,
+				rect: rect
+					? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+					: null
+			};
+		});
+		assert.equal(openDialogInfo.overflow, 'hidden');
+		assert.equal(
+			openDialogInfo.liveNodeCount,
+			1,
+			'expected a persistent role="status" live region inside the preview dialog'
+		);
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.screenshot({ path: '/tmp/learn-media-uploader-preview-dialog.png' });
+		}
+
+		// Copy markdown inside preview updates the persistent section live region without mounting a new node
+		await page
+			.locator('dialog[open]')
+			.getByRole('button', { name: /^Copy markdown/i })
+			.click();
+		const afterCopyLive = await page.evaluate(() => {
+			const nodes = document.querySelectorAll('section [role="status"][aria-live="polite"]');
+			return {
+				count: nodes.length,
+				sameNode: nodes[0] === /** @type {any} */ (window).__SECTION_LIVE_REGION,
+				text: nodes[0]?.textContent?.trim() || ''
+			};
+		});
+		assert.equal(afterCopyLive.count, 1);
+		assert.equal(afterCopyLive.sameNode, true, 'expected copy to update the existing live region');
+		assert.match(afterCopyLive.text, /protected-lane-dusk\.jpg copied\./);
+
+		// Draft with AI updates the persistent dialog live region in place
+		await page
+			.locator('dialog[open]')
+			.getByRole('button', { name: /^Draft with AI/i })
+			.click();
+		await page.waitForFunction(() => {
+			const node = /** @type {any} */ (window).__DIALOG_LIVE_REGION;
+			return Boolean(node && /AI drafted alt text/.test(node.textContent || ''));
+		});
+		const afterDraftDialogLive = await page.evaluate(() => {
+			const nodes = document.querySelectorAll('dialog[open] [role="status"][aria-live="polite"]');
+			return {
+				count: nodes.length,
+				sameNode: nodes[0] === /** @type {any} */ (window).__DIALOG_LIVE_REGION
+			};
+		});
+		assert.equal(afterDraftDialogLive.count, 1);
+		assert.equal(
+			afterDraftDialogLive.sameNode,
+			true,
+			'expected preview dialog status notice to update its existing live region node'
+		);
+
+		// Clicking inside the preview dialog keeps it open
+		assert.ok(openDialogInfo.rect);
+		await page.mouse.click(
+			(openDialogInfo.rect.left + openDialogInfo.rect.right) / 2,
+			openDialogInfo.rect.top + 20
+		);
+		assert.equal(await page.locator('dialog[open]').count(), 1);
+
+		// 4. Backdrop click dismisses preview dialog, restores prior overflow, and restores trigger focus
+		await page.mouse.click(4, 4);
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		assert.match(
+			(await page.evaluate(() => document.activeElement?.textContent?.trim() || '')) || '',
+			/Preview.*protected-lane-dusk\.jpg/
+		);
+
+		// 5. Escape dismissal still restores overflow and trigger focus
+		await imagePreviewTrigger.click();
+		await page.waitForSelector('dialog[open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+		await page.keyboard.press('Escape');
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		assert.match(
+			(await page.evaluate(() => document.activeElement?.textContent?.trim() || '')) || '',
+			/Preview.*protected-lane-dusk\.jpg/
+		);
+
+		// 6. Focus restoration falls back to search input when trigger disconnects while dialog is open
+		await imagePreviewTrigger.click();
+		await page.waitForSelector('dialog[open]');
+		await page.evaluate(() => {
+			const buttons = Array.from(document.querySelectorAll('section button'));
+			const trigger = buttons.find((btn) =>
+				/Preview.*protected-lane-dusk\.jpg/.test(btn.textContent || '')
+			);
+			trigger?.remove();
+		});
+		await page.getByRole('button', { name: 'Close media preview' }).click();
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.getAttribute('type')),
+			'search',
+			'expected focus fallback to media search input when preview trigger disconnects'
+		);
+
+		// 7. Focus restoration falls back to upload input when both trigger and search input are unavailable
+		const pdfPreviewTrigger = page.getByRole('button', {
+			name: /^Preview\s*,\s*safety-brief\.pdf$/i
+		});
+		await pdfPreviewTrigger.click();
+		await page.waitForSelector('dialog[open]');
+		await page.evaluate(() => {
+			const buttons = Array.from(document.querySelectorAll('section button'));
+			const trigger = buttons.find((btn) =>
+				/Preview.*safety-brief\.pdf/.test(btn.textContent || '')
+			);
+			trigger?.remove();
+			const search = document.querySelector('input[type="search"]');
+			search?.setAttribute('disabled', '');
+		});
+		await page.getByRole('button', { name: 'Close media preview' }).click();
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.getAttribute('type')),
+			'file',
+			'expected focus fallback to file upload input when trigger and search input are unavailable'
+		);
+
+		// 8. Unmounting while preview dialog is open releases document scroll lock
+		await page
+			.getByRole('button', { name: /^Insert\s*,\s*safety-brief\.pdf into article$/i })
+			.waitFor();
+		await page.evaluate(() => {
+			// Re-enable search and open dialog via remaining card or fresh reload
+			document.querySelector('input[type="search"]')?.removeAttribute('disabled');
+		});
+		await page.goto(`${harness.origin}/__test/learn-media-uploader`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+		await page.getByRole('button', { name: /^Preview\s*,\s*protected-lane-dusk\.jpg$/i }).click();
+		await page.waitForSelector('dialog[open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+		await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_LEARN_MEDIA());
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'clip',
+			'expected unmounting LearnMediaUploader while preview dialog is open to release scroll lock'
+		);
+	} finally {
+		await context.close();
 	}
 });
