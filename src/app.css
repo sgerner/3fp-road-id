@@ -560,7 +560,8 @@ p {
 	border-bottom-color: color-mix(in oklab, var(--color-surface-500) 20%, transparent);
 }
 
-.learn-editor .toastui-editor-tab-item {
+.learn-editor .toastui-editor-tab-item,
+.learn-editor .toastui-editor-md-tab-container .tab-item {
 	background: color-mix(
 		in oklab,
 		light-dark(var(--color-surface-100), var(--color-surface-900)) 90%,
@@ -570,7 +571,8 @@ p {
 	border-color: color-mix(in oklab, var(--color-surface-500) 18%, transparent);
 }
 
-.learn-editor .toastui-editor-tab-item.active {
+.learn-editor .toastui-editor-tab-item.active,
+.learn-editor .toastui-editor-md-tab-container .tab-item.active {
 	background: color-mix(
 		in oklab,
 		light-dark(var(--color-surface-100), var(--color-surface-50)) 95%,
@@ -620,6 +622,8 @@ p {
 	color: light-dark(var(--color-primary-700), var(--color-primary-300));
 }
 
+.learn-editor .toastui-editor-contents code,
+.learn-editor .toastui-editor-contents pre,
 .learn-editor .toastui-editor-md-preview .toastui-editor-contents code,
 .learn-editor .toastui-editor-md-preview .toastui-editor-contents pre {
 	background: color-mix(

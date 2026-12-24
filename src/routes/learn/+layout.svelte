@@ -194,7 +194,7 @@
 		{/if}
 
 		{#if isEditorRoute}
-			<div class="p-4 sm:p-6 lg:p-10">
+			<div class="bg-surface-950 flex-1 p-4 sm:p-6 lg:p-10">
 				{@render children()}
 			</div>
 		{:else}
