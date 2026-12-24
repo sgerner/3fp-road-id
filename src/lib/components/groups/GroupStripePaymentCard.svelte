@@ -195,13 +195,13 @@
 
 <div class="space-y-3" data-testid="group-stripe-payment-card">
 	<div>
-		<h2 class="text-lg font-semibold">{title}</h2>
+		<h2 class="text-surface-50! text-lg font-semibold">{title}</h2>
 		{#if description}
-			<p class="text-surface-600-400 mt-1 text-sm">{description}</p>
+			<p class="text-surface-300 mt-1 text-sm">{description}</p>
 		{/if}
 	</div>
 
-	<div class="border-surface-800 bg-surface-900 border p-4">
+	<div class="border-surface-800 bg-surface-900 text-surface-50 border p-4">
 		<div class="flex min-w-0 flex-wrap items-start justify-between gap-3">
 			<div class="min-w-[min(100%,12rem)] flex-1 space-y-1 text-sm [overflow-wrap:anywhere]">
 				<div class="flex flex-wrap items-center gap-2 font-semibold">
@@ -221,15 +221,15 @@
 
 				{#if connected}
 					{#if accountLabel}
-						<div class="text-surface-600-400 text-xs">{accountLabel}</div>
+						<div class="text-surface-300 text-xs">{accountLabel}</div>
 					{/if}
-					<div class="text-surface-600-400 text-xs">
+					<div class="text-surface-300 text-xs">
 						{chargesEnabled
 							? 'Ready to process donations and paid membership tiers.'
 							: 'Finish Stripe onboarding so paid membership tiers and donations can accept charges.'}
 					</div>
 					{#if hasActiveBilling}
-						<div class="text-surface-600-400 pt-1 text-xs">
+						<div class="text-surface-300 pt-1 text-xs">
 							Active billing: {activePaidTierCount} paid {activePaidTierCount === 1
 								? 'tier'
 								: 'tiers'} · {activeSubscriptionCount} member {activeSubscriptionCount === 1
@@ -239,7 +239,7 @@
 						</div>
 					{/if}
 				{:else}
-					<div class="text-surface-600-400 text-xs">
+					<div class="text-surface-300 text-xs">
 						Connect Stripe before enabling paid membership tiers or recurring billing.
 					</div>
 				{/if}
@@ -271,7 +271,7 @@
 		{#if blockedReason}
 			<div
 				role="alert"
-				class="border-warning-500 bg-surface-950 mt-3 border p-3 text-sm"
+				class="border-warning-500 bg-surface-950 text-surface-50 mt-3 border p-3 text-sm"
 				data-testid="stripe-disconnect-guard-alert"
 			>
 				<p class="font-medium">{blockedTitle}</p>
@@ -291,13 +291,13 @@
 		{/if}
 
 		{#if errorMessage || initialErrorBanner}
-			<div role="alert" class="text-error-600-400 mt-3 text-sm">
+			<div role="alert" class="text-error-400 mt-3 text-sm">
 				{errorMessage || initialErrorBanner}
 			</div>
 		{/if}
 
 		{#if initialBannerMessage}
-			<div class="text-success-600-400 mt-3 text-sm">{initialBannerMessage}</div>
+			<div class="text-success-400 mt-3 text-sm">{initialBannerMessage}</div>
 		{/if}
 	</div>
 </div>
