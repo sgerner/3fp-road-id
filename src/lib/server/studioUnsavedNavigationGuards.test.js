@@ -98,7 +98,12 @@ test('Updates Studio derives dirty state in GroupNewsEditorForm and guards navig
 	assert.match(formSource, /let\s+savedDraftSnapshot\s*=\s*\$state\(/);
 	assert.match(formSource, /const\s+isDirty\s*=\s*\$derived\(/);
 	assert.match(formSource, /onDirtyChange\?\.\(isDirty\s*&&\s*!isSubmitting\)/);
-	assert.match(formSource, /function\s+handleResetDraft\(event\)[\s\S]*window\.confirm\(/);
+	assert.match(
+		formSource,
+		/function\s+handleResetDraft\(event\)[\s\S]*resetConfirmOpen\s*=\s*true;/
+	);
+	assert.match(formSource, /<ConfirmDialog[\s\S]*bind:open=\{resetConfirmOpen\}/);
+	assert.doesNotMatch(formSource, /\bwindow\.confirm\(/);
 
 	// Updates Studio page route, unload, and click guards
 	assert.match(pageSource, /import\s*\{[^}]*\bonMount\b[^}]*\}\s*from\s*'svelte'/);
@@ -140,8 +145,9 @@ test('Social Media Studio tracks composer dirty state, guards closeComposerModal
 	);
 	assert.match(
 		source,
-		/function\s+closeComposerModal\(options\s*=\s*\{\}\)[\s\S]*window\.confirm\(/
+		/function\s+closeComposerModal\(options\s*=\s*\{\}\)[\s\S]*openConfirmDialog\(/
 	);
+	assert.doesNotMatch(source, /\bwindow\.confirm\(/);
 	assert.match(
 		source,
 		/function\s+handleComposerDialogCancel\(event\)\s*\{\s*event\.preventDefault\(\);\s*closeComposerModal\(\);\s*\}/s
