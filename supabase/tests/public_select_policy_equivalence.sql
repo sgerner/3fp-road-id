@@ -21,7 +21,7 @@ insert into public.groups (id, name, slug, microsite_slug, city, state_region, i
 	('00000000-0000-4000-8000-000000000712', 'Policy hidden', 'policy-hidden', 'policy-hidden', 'Phoenix', 'AZ', false);
 
 insert into public.group_members (group_id, user_id, role)
-select g::uuid, ('00000000-0000-4000-8000-00000000070' || n)::uuid, r
+select g::uuid, ('00000000-0000-4000-8000-00000000070' || n)::uuid, r::public.group_member_role
 from unnest(array[
 	'00000000-0000-4000-8000-000000000711',
 	'00000000-0000-4000-8000-000000000712'
