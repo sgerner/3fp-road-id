@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
 	applyGroupSearchFilter,
@@ -586,6 +586,25 @@ test('groups loader clamps PGRST103 pages, proximity pages, and normalizes direc
 	assert.ok(
 		statsClient.recordedQueries.some((q) => q.table === 'groups' && q.selectOptions?.head === true)
 	);
+
+	// Expired stats are served immediately and replaced for the next request.
+	const realNow = Date.now.bind(Date);
+	const clock = mock.method(Date, 'now', () => realNow() + 6 * 60_000);
+	try {
+		loaderTestRuntime.supabase = createMockSupabase({
+			listRows: [{ ...sampleGroups[0], latitude: 33.4, longitude: -111.9, description: 'Long' }],
+			statsRows: [{ country: 'US', state_region: 'AZ' }]
+		});
+		const staleRes = await runLoad('https://3fp.org/groups?view=map&sort=name');
+		assert.equal(staleRes.regionCount, 3);
+		assert.equal(staleRes.mapPoints[0].name, 'Alpha');
+		assert.ok(!('description' in staleRes.mapPoints[0]));
+		await new Promise((resolve) => setImmediate(resolve));
+		const freshRes = await runLoad('https://3fp.org/groups?sort=name');
+		assert.equal(freshRes.regionCount, 1);
+	} finally {
+		clock.mock.restore();
+	}
 
 	// 3. PGRST103 with 0 matches clamps to page 1 without error and allows postal geocode fallback
 	loaderTestRuntime.searchGeocode = async () => [

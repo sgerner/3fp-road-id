@@ -1105,6 +1105,9 @@ function buildSimpleTsVectorPositions(rawText) {
 	return positionsByToken;
 }
 
+/** @type {Map<string, string[]>} Terms come from the fixed definitions and option names. */
+const queryTermWords = new Map();
+
 /**
  * Evaluates whether a single term or space-separated phrase matches a `simple` tsvector position map.
  *
@@ -1113,7 +1116,11 @@ function buildSimpleTsVectorPositions(rawText) {
  * @returns {boolean}
  */
 function matchesSimpleTsQueryTerm(positionsByToken, termOrPhrase) {
-	const words = safeTrim(termOrPhrase).toLowerCase().split(/\s+/).filter(Boolean);
+	let words = queryTermWords.get(termOrPhrase);
+	if (!words) {
+		words = safeTrim(termOrPhrase).toLowerCase().split(/\s+/).filter(Boolean);
+		queryTermWords.set(termOrPhrase, words);
+	}
 	if (!words.length) return false;
 
 	const firstPositions = positionsByToken.get(words[0]);
@@ -1328,6 +1335,7 @@ export function buildFacetHybridOrClause(facet, selectedOptionRows = [], explici
  * @param {{ id: number | string; name?: string | null }} optionRow
  * @param {Set<string>} [explicitGroupIdsForOption]
  * @param {Map<string, Set<number>> | null} [precomputedTsPositions]
+ * @param {CanonicalTaxonomyDefinition | null} [def]
  * @returns {boolean}
  */
 function matchesHybridTaxonomyOption(
@@ -1335,7 +1343,8 @@ function matchesHybridTaxonomyOption(
 	facet,
 	optionRow,
 	explicitGroupIdsForOption = new Set(),
-	precomputedTsPositions = null
+	precomputedTsPositions = null,
+	def = findCanonicalTaxonomyDefinition(facet, optionRow?.name, { strictCanonicalOnly: true })
 ) {
 	if (!groupRow || typeof groupRow !== 'object') return false;
 	const groupId = safeTrim(groupRow.id);
@@ -1350,9 +1359,6 @@ function matchesHybridTaxonomyOption(
 		return true;
 	}
 
-	const def = findCanonicalTaxonomyDefinition(facet, optionRow?.name, {
-		strictCanonicalOnly: true
-	});
 	if (def) {
 		return matchesTaxonomyDefinitionText(groupRow, def, precomputedTsPositions);
 	}
@@ -1441,9 +1447,14 @@ export function computeHybridFacetCounts({ groups = [], facets = {}, explicitLin
 			const optionId = Number(option?.id);
 			if (!Number.isFinite(optionId) || optionId <= 0) continue;
 			const explicitSet = explicitMap.get(optionId) || new Set();
+			const def = findCanonicalTaxonomyDefinition(facet, option.name, {
+				strictCanonicalOnly: true
+			});
 			let matchCount = 0;
 			for (const entry of preparedGroups) {
-				if (matchesHybridTaxonomyOption(entry.group, facet, option, explicitSet, entry.positions)) {
+				if (
+					matchesHybridTaxonomyOption(entry.group, facet, option, explicitSet, entry.positions, def)
+				) {
 					matchCount += 1;
 				}
 			}

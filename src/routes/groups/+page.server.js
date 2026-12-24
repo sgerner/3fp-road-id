@@ -31,6 +31,7 @@ const MAP_EMBEDDED_TYPES_COLUMN_LIST = `${MAP_BASE_COLUMN_LIST}, group_x_group_t
 const STATS_GROUP_COLUMN_LIST =
 	'id, name, tagline, description, membership_info, service_area_description, skill_levels_description, city, state_region, country, zip_code, specific_meeting_point_address';
 const DIRECTORY_STATS_CACHE_TTL_MS = 5 * 60_000;
+const DIRECTORY_STATS_MAX_STALE_MS = 24 * 60 * 60_000;
 
 /**
  * @typedef {Record<'group_types' | 'riding_disciplines' | 'audience_focuses' | 'skill_levels', Record<number, number>>} DirectoryFacetCounts
@@ -94,16 +95,17 @@ function fetchFacets() {
 }
 
 /**
- * @type {{
- *   expiresAt: number;
- *   promise: Promise<{
- *     directoryTotalGroups: number;
- *     regionCount: number;
- *     facetCounts: DirectoryFacetCounts;
- *   }>;
- * } | null}
+ * @typedef {{
+ *   directoryTotalGroups: number;
+ *   regionCount: number;
+ *   facetCounts: DirectoryFacetCounts;
+ * }} DirectoryStats
  */
+
+/** @type {{ fetchedAt: number, stats: DirectoryStats } | null} */
 let directoryStatsCacheEntry = null;
+/** @type {Promise<DirectoryStats> | null} */
+let directoryStatsRefresh = null;
 
 async function fetchUncachedDirectoryStats() {
 	const pageSize = 1000;
@@ -189,29 +191,35 @@ async function fetchUncachedDirectoryStats() {
 	};
 }
 
+function refreshDirectoryStats() {
+	directoryStatsRefresh ??= fetchUncachedDirectoryStats()
+		.then((stats) => {
+			directoryStatsCacheEntry = { fetchedAt: Date.now(), stats };
+			return stats;
+		})
+		.finally(() => {
+			directoryStatsRefresh = null;
+		});
+	return directoryStatsRefresh;
+}
+
+// Public counts that are slow to compute: serve the last value while a newer one loads.
 function getDirectoryStats() {
-	const now = Date.now();
-	if (directoryStatsCacheEntry && directoryStatsCacheEntry.expiresAt > now) {
-		return directoryStatsCacheEntry.promise;
+	const entry = directoryStatsCacheEntry;
+	const age = entry ? Date.now() - entry.fetchedAt : Infinity;
+	if (entry && age < DIRECTORY_STATS_CACHE_TTL_MS) return Promise.resolve(entry.stats);
+
+	const refresh = refreshDirectoryStats();
+	if (entry && age < DIRECTORY_STATS_MAX_STALE_MS) {
+		refresh.catch(() => {});
+		return Promise.resolve(entry.stats);
 	}
 
-	const promise = fetchUncachedDirectoryStats();
-	const entry = {
-		expiresAt: now + DIRECTORY_STATS_CACHE_TTL_MS,
-		promise
-	};
-	directoryStatsCacheEntry = entry;
-
-	return promise.catch(() => {
-		if (directoryStatsCacheEntry === entry) {
-			directoryStatsCacheEntry = null;
-		}
-		return {
-			directoryTotalGroups: 0,
-			regionCount: 0,
-			facetCounts: EMPTY_FACET_COUNTS
-		};
-	});
+	return refresh.catch(() => ({
+		directoryTotalGroups: 0,
+		regionCount: 0,
+		facetCounts: EMPTY_FACET_COUNTS
+	}));
 }
 
 function buildStateFilterClauses(country, stateRegion) {
@@ -772,11 +780,16 @@ export const load = async ({ url, fetch, locals, setHeaders }) => {
 			? groupsRes.page
 			: Math.min(Math.max(1, page), totalPages);
 	const group_types_map = await fetchGroupTypesMap(groups, allGroupTypes);
+	// The badge is derived from these text columns; the browser does not need them.
 	const mapPoints =
 		view === 'map'
-			? (mapRes.data || []).map((point) =>
-					mapGroupPointWithBadge(point, allGroupTypes, group_types_map)
-				)
+			? (mapRes.data || []).map((point) => {
+					const mapped = mapGroupPointWithBadge(point, allGroupTypes, group_types_map);
+					delete mapped.tagline;
+					delete mapped.description;
+					delete mapped.skill_levels_description;
+					return mapped;
+				})
 			: [];
 	const directoryTotalGroups =
 		directoryStats.directoryTotalGroups || (!hasActiveFilters ? totalGroups : 0);
