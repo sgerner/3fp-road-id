@@ -826,6 +826,7 @@
 	}
 
 	function clearPendingVoid() {
+		voidConfirmOpen = false;
 		pendingVoidForm = null;
 		pendingVoidSubmitter = null;
 	}
@@ -5016,8 +5017,9 @@
 	{/if}
 </div>
 
+<!-- Pass `open` one-way (not `bind:open`) so Svelte 5 SSR does not wrap this page in `$$renderer.copy()`, which breaks `<svelte:head><title>` precedence over ManageLayout. -->
 <ConfirmDialog
-	bind:open={voidConfirmOpen}
+	open={voidConfirmOpen}
 	title="Void transaction?"
 	description={`Void “${voidConfirmDescription}”? This creates a reversal entry and preserves the audit trail.`}
 	details={voidConfirmDescription ? [{ label: 'Transaction', value: voidConfirmDescription }] : []}
