@@ -1415,7 +1415,7 @@
 								{#each quote.printful.options as option (option.id)}
 									{@const isSelected = printfulShippingOptionId === option.id}
 									<label
-										class="border-surface-800 flex cursor-pointer items-center gap-4 border-b px-4 py-4 transition {isSelected
+										class="border-surface-800 has-[:focus-visible]:outline-primary-500 flex cursor-pointer items-center gap-4 border-b px-4 py-4 transition has-[:focus-visible]:relative has-[:focus-visible]:z-10 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 {isSelected
 											? 'bg-primary-500 text-surface-950'
 											: 'text-surface-50 hover:bg-surface-900'}"
 									>
