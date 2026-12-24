@@ -855,7 +855,9 @@
 	<header class="card border-surface-300-700 bg-surface-50-950/80 border p-5 sm:p-6">
 		<div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
 			<div class="min-w-0 space-y-1">
-				<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
+				<p
+					class="text-secondary-700 dark:text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase"
+				>
 					Volunteer Event Editor
 				</p>
 				<h1
