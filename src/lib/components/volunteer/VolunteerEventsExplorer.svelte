@@ -1093,16 +1093,20 @@
 												: 'bg-surface-900 text-surface-300 opacity-50'
 										}`}
 									>
-										<div class="flex h-32 flex-col p-2">
+										<div
+											class="flex h-32 flex-col p-2 pointer-coarse:h-auto pointer-coarse:min-h-32"
+										>
 											<div class="text-xs font-black tabular-nums">
 												<span aria-hidden="true">{day.date.getDate()}</span>
 												<span class="sr-only">{calendarDayFormat.format(day.date)}</span>
 											</div>
-											<div class="mt-1 flex flex-col gap-1 overflow-y-auto">
+											<div
+												class="mt-1 flex flex-col gap-1 overflow-y-auto pointer-coarse:overflow-visible"
+											>
 												{#each day.items.slice(0, 3) as event (event.id)}
 													{@const chipTzBadge = eventTimezoneBadge(event)}
 													<a
-														class="bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex min-w-0 items-center gap-1 px-1.5 py-1 text-[11px] font-bold transition hover:no-underline"
+														class="bg-secondary-500 text-surface-50 hover:bg-primary-500 hover:text-surface-950 flex min-w-0 items-center gap-1 overflow-hidden px-1.5 py-1 text-[11px] font-bold transition hover:no-underline pointer-coarse:min-h-11 pointer-coarse:flex-wrap pointer-coarse:content-center"
 														href={`/volunteer/${event.slug}`}
 													>
 														<span class="shrink-0 font-mono text-[10px] tabular-nums">
