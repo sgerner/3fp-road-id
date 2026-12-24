@@ -1007,11 +1007,12 @@ test('Merch manager product editor dialog locks scroll, dismisses on backdrop cl
 		);
 
 		const firstEditBtn = page.locator('button[data-catalog-edit-product="prod-jersey-1"]');
-		const dialogLocator = page.locator('dialog[open]');
+		const productDialogLocator = page.locator('dialog:not(.confirm-dialog)');
+		const confirmDialogLocator = page.locator('dialog.confirm-dialog');
 
 		// 1. Opening locks scroll; in-bounds click keeps dialog open; backdrop click closes & restores focus
 		await firstEditBtn.click();
-		await dialogLocator.waitFor({ state: 'visible' });
+		await productDialogLocator.waitFor({ state: 'visible' });
 		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
 
 		await page.evaluate(() => {
@@ -1027,13 +1028,13 @@ test('Merch manager product editor dialog locks scroll, dismisses on backdrop cl
 			);
 		});
 		assert.equal(
-			await dialogLocator.isVisible(),
+			await productDialogLocator.isVisible(),
 			true,
 			'Expected in-bounds click on productDialogEl to keep it open'
 		);
 
 		await page.mouse.click(2, 2);
-		await dialogLocator.waitFor({ state: 'hidden' });
+		await productDialogLocator.waitFor({ state: 'hidden' });
 		const afterBackdrop = await page.evaluate(() => ({
 			inlineOverflow: document.documentElement.style.overflow,
 			focusedEditId: document.activeElement?.getAttribute('data-catalog-edit-product') ?? null
@@ -1043,9 +1044,9 @@ test('Merch manager product editor dialog locks scroll, dismisses on backdrop cl
 
 		// 2. Escape key and Close button release scroll lock and restore focus to Edit button
 		await firstEditBtn.click();
-		await dialogLocator.waitFor({ state: 'visible' });
+		await productDialogLocator.waitFor({ state: 'visible' });
 		await page.keyboard.press('Escape');
-		await dialogLocator.waitFor({ state: 'hidden' });
+		await productDialogLocator.waitFor({ state: 'hidden' });
 		const afterEscape = await page.evaluate(() => ({
 			inlineOverflow: document.documentElement.style.overflow,
 			focusedEditId: document.activeElement?.getAttribute('data-catalog-edit-product') ?? null
@@ -1054,9 +1055,9 @@ test('Merch manager product editor dialog locks scroll, dismisses on backdrop cl
 		assert.equal(afterEscape.focusedEditId, 'prod-jersey-1');
 
 		await firstEditBtn.click();
-		await dialogLocator.waitFor({ state: 'visible' });
-		await page.locator('dialog[open] button[aria-label="Close product editor"]').click();
-		await dialogLocator.waitFor({ state: 'hidden' });
+		await productDialogLocator.waitFor({ state: 'visible' });
+		await productDialogLocator.locator('button[aria-label="Close product editor"]').click();
+		await productDialogLocator.waitFor({ state: 'hidden' });
 		const afterCloseBtn = await page.evaluate(() => ({
 			inlineOverflow: document.documentElement.style.overflow,
 			focusedEditId: document.activeElement?.getAttribute('data-catalog-edit-product') ?? null
@@ -1088,9 +1089,14 @@ test('Merch manager product editor dialog locks scroll, dismisses on backdrop cl
 		}, twoProducts);
 
 		await firstEditBtn.click();
-		await dialogLocator.waitFor({ state: 'visible' });
-		await page.locator('dialog[open] form[action="?/deleteProduct"] button[type="submit"]').click();
-		await dialogLocator.waitFor({ state: 'hidden' });
+		await productDialogLocator.waitFor({ state: 'visible' });
+		await productDialogLocator
+			.locator('form[action="?/deleteProduct"] button[type="submit"]')
+			.click();
+		await confirmDialogLocator.waitFor({ state: 'visible' });
+		await confirmDialogLocator.locator('button', { hasText: 'Delete Product' }).click();
+		await confirmDialogLocator.waitFor({ state: 'hidden' });
+		await productDialogLocator.waitFor({ state: 'hidden' });
 
 		const afterFirstDelete = await page.evaluate(() => ({
 			inlineOverflow: document.documentElement.style.overflow,
@@ -1103,9 +1109,14 @@ test('Merch manager product editor dialog locks scroll, dismisses on backdrop cl
 
 		// 4. Deleting the last remaining product falls back to the Create Product toggle button
 		await page.locator('button[data-catalog-edit-product="prod-cap-2"]').click();
-		await dialogLocator.waitFor({ state: 'visible' });
-		await page.locator('dialog[open] form[action="?/deleteProduct"] button[type="submit"]').click();
-		await dialogLocator.waitFor({ state: 'hidden' });
+		await productDialogLocator.waitFor({ state: 'visible' });
+		await productDialogLocator
+			.locator('form[action="?/deleteProduct"] button[type="submit"]')
+			.click();
+		await confirmDialogLocator.waitFor({ state: 'visible' });
+		await confirmDialogLocator.locator('button', { hasText: 'Delete Product' }).click();
+		await confirmDialogLocator.waitFor({ state: 'hidden' });
+		await productDialogLocator.waitFor({ state: 'hidden' });
 
 		const afterLastDelete = await page.evaluate(() => ({
 			inlineOverflow: document.documentElement.style.overflow,
@@ -1129,7 +1140,7 @@ test('Merch manager product editor dialog locks scroll, dismisses on backdrop cl
 			}
 		);
 		await page.locator('button[data-catalog-edit-product="prod-jersey-1"]').click();
-		await dialogLocator.waitFor({ state: 'visible' });
+		await productDialogLocator.waitFor({ state: 'visible' });
 		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
 
 		await page.evaluate(
