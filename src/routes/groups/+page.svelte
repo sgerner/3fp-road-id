@@ -32,6 +32,7 @@
 	import { fade } from 'svelte/transition';
 	import { navigating, page as appPage } from '$app/state';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
+	import { LAZY_IMAGE_PLACEHOLDER } from '#lib/media/lazyImage';
 	import {
 		hasActiveDistinctGroupCover,
 		hasDistinctGroupCover,
@@ -707,17 +708,24 @@
 			<div
 				class="bg-surface-900 border-surface-800 relative hidden min-h-[16rem] border-l-2 lg:block"
 			>
-				<img
-					src={heroImage || '/images/default-ride.webp'}
-					alt={heroGroup ? heroGroup.name : 'Cyclists riding together'}
-					class="absolute inset-0 h-full w-full object-cover opacity-85"
-					width="1200"
-					height="736"
-					fetchpriority="high"
-					use:watchImageError={() => {
-						if (heroImage) markImageFailed(heroImage);
-					}}
-				/>
+				<!-- The hero is hidden below lg; the source keeps phones from downloading it. -->
+				<picture>
+					<source
+						media="(min-width: 64rem)"
+						srcset={(heroImage || '/images/default-ride.webp').replaceAll(' ', '%20')}
+					/>
+					<img
+						src={LAZY_IMAGE_PLACEHOLDER}
+						alt={heroGroup ? heroGroup.name : 'Cyclists riding together'}
+						class="absolute inset-0 h-full w-full object-cover opacity-85"
+						width="1200"
+						height="736"
+						fetchpriority="high"
+						use:watchImageError={() => {
+							if (heroImage) markImageFailed(heroImage);
+						}}
+					/>
+				</picture>
 				<div class="bg-tertiary-500 absolute inset-y-0 left-0 w-2" aria-hidden="true"></div>
 
 				{#if heroGroup}
@@ -1184,7 +1192,8 @@
 										<img
 											src={coverUrl}
 											alt="{g.name} cover"
-											loading="lazy"
+											loading={index === 0 ? 'eager' : 'lazy'}
+											fetchpriority={index === 0 ? 'high' : undefined}
 											class="absolute inset-0 h-full w-full object-cover"
 											width="768"
 											height="576"

@@ -239,7 +239,7 @@
 			as="image"
 			href={heroImageLarge}
 			imagesrcset={`${heroImageSmall} 768w, ${heroImageLarge} 1200w`}
-			imagesizes="100vw"
+			imagesizes="(min-width: 1024px) 50vw, 100vw"
 			fetchpriority="high"
 		/>
 	{/if}

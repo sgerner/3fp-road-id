@@ -17,6 +17,7 @@
 	import { DIRECTORY_STATES_BY_COUNTRY } from '#lib/geo/usStates';
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import { watchImageError } from '#lib/media/optimized';
+	import { LAZY_IMAGE_PLACEHOLDER } from '#lib/media/lazyImage';
 	import { classifyExternalRideUrl, normalizeExternalRideUrl } from '#lib/rides/externalLinks';
 	import { DEFAULT_RIDE_IMAGE_URL, getCustomRideImage, hasCustomRideImage } from '#lib/rides/media';
 	import { formatRideCardLocation } from '#lib/rides/widgetConfig';
@@ -754,18 +755,22 @@
 			<div
 				class="bg-surface-900 border-surface-800 relative hidden min-h-[12rem] border-l-2 lg:block lg:min-h-0"
 			>
-				<img
-					src={heroImageUrl}
-					alt={heroRide.title}
-					class="absolute inset-0 h-full w-full object-cover opacity-80"
-					width="1200"
-					height="736"
-					fetchpriority="high"
-					use:watchImageError={{
-						fallbackSrc: DEFAULT_RIDE_IMAGE_URL,
-						onError: () => markImageFailed(rawHeroImage)
-					}}
-				/>
+				<!-- The hero is hidden below lg; the source keeps phones from downloading it. -->
+				<picture>
+					<source media="(min-width: 64rem)" srcset={heroImageUrl.replaceAll(' ', '%20')} />
+					<img
+						src={LAZY_IMAGE_PLACEHOLDER}
+						alt={heroRide.title}
+						class="absolute inset-0 h-full w-full object-cover opacity-80"
+						width="1200"
+						height="736"
+						fetchpriority="high"
+						use:watchImageError={{
+							fallbackSrc: DEFAULT_RIDE_IMAGE_URL,
+							onError: () => markImageFailed(rawHeroImage)
+						}}
+					/>
+				</picture>
 				<div class="bg-tertiary-500 absolute inset-y-0 left-0 w-2" aria-hidden="true"></div>
 
 				<a
@@ -1318,7 +1323,8 @@
 										src={cardImg || DEFAULT_RIDE_IMAGE_URL}
 										alt={ride.title}
 										class="h-full w-full object-cover"
-										loading="lazy"
+										loading={i === 0 ? 'eager' : 'lazy'}
+										fetchpriority={i === 0 ? 'high' : undefined}
 										width="768"
 										height="432"
 										decoding="async"
