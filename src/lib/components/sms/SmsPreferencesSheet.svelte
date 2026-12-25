@@ -1,6 +1,11 @@
 <script>
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import IconMessageSquare from '@lucide/svelte/icons/message-square';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
 	import { SMS_INLINE_DEFAULT_CONSENT_TEXT } from '#lib/sms/inlineEnrollment';
 
 	let {
@@ -32,22 +37,22 @@
 	let sheetError = $state('');
 	let bannerNotice = $state('');
 	let sheetDialog = $state();
+	/** @type {HTMLElement | null} */
+	let bannerSection = $state(null);
+	/** @type {HTMLElement | null} */
+	let lastTriggerEl = null;
 	/** @type {(() => void) | null} */
-	let restoreDocumentOverflow = null;
+	let releaseScrollLock = null;
 
 	function lockDocumentScroll() {
-		if (restoreDocumentOverflow || typeof document === 'undefined') return;
-		const root = document.documentElement;
-		const previousOverflow = root.style.overflow;
-		root.style.overflow = 'hidden';
-		restoreDocumentOverflow = () => {
-			root.style.overflow = previousOverflow;
-			restoreDocumentOverflow = null;
-		};
+		if (!releaseScrollLock) {
+			releaseScrollLock = acquireDocumentScrollLock();
+		}
 	}
 
 	function unlockDocumentScroll() {
-		restoreDocumentOverflow?.();
+		releaseScrollLock?.();
+		releaseScrollLock = null;
 	}
 
 	function closeSheet() {
@@ -55,6 +60,20 @@
 			sheetDialog.close();
 		}
 		unlockDocumentScroll();
+	}
+
+	async function handleDialogClose() {
+		unlockDocumentScroll();
+		const trigger = lastTriggerEl;
+		lastTriggerEl = null;
+		await tick();
+		restoreDialogFocus(trigger, [
+			() =>
+				/** @type {HTMLElement | null} */ (
+					bannerSection?.querySelector('button[aria-haspopup="dialog"]') ?? null
+				),
+			() => /** @type {HTMLElement | null} */ (bannerSection?.querySelector('a[href]') ?? null)
+		]);
 	}
 
 	onDestroy(() => {
@@ -129,7 +148,16 @@
 		}
 	});
 
-	function openSheet() {
+	/**
+	 * @param {MouseEvent} [event]
+	 */
+	function openSheet(event) {
+		lastTriggerEl =
+			event?.currentTarget instanceof HTMLElement
+				? event.currentTarget
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
 		sheetPhone = phone;
 		sheetRideReminders = activeRideReminders;
 		sheetAdminMessages = activeAdminMessages;
@@ -138,23 +166,19 @@
 		phoneInvalid = false;
 		bannerNotice = '';
 		lockDocumentScroll();
-		sheetDialog?.showModal();
+		try {
+			sheetDialog?.showModal();
+		} catch (error) {
+			unlockDocumentScroll();
+			throw error;
+		}
 		if (!sheetDialog?.open) {
 			unlockDocumentScroll();
 		}
 	}
 
 	function handleBackdropClick(event) {
-		if (event.target !== event.currentTarget) return;
-		const rect = event.currentTarget.getBoundingClientRect();
-		const clickedInside =
-			rect.width > 0 &&
-			rect.height > 0 &&
-			event.clientX >= rect.left &&
-			event.clientX <= rect.right &&
-			event.clientY >= rect.top &&
-			event.clientY <= rect.bottom;
-		if (!clickedInside) {
+		if (isDialogBackdropClick(event)) {
 			closeSheet();
 		}
 	}
@@ -220,6 +244,7 @@
 </script>
 
 <section
+	bind:this={bannerSection}
 	class="bg-surface-950 text-surface-50 border-surface-700 border-b-2 px-4 py-3.5 sm:px-10 lg:px-14"
 	aria-labelledby={bannerHeadingId}
 >
@@ -320,7 +345,7 @@
 	bind:this={sheetDialog}
 	aria-labelledby={sheetHeadingId}
 	onclick={handleBackdropClick}
-	onclose={unlockDocumentScroll}
+	onclose={handleDialogClose}
 	oncancel={unlockDocumentScroll}
 	class="sms-preferences-sheet bg-surface-950 text-surface-50 border-surface-600 border-t-primary-400 fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[min(calc(100vw-1.5rem),34rem)] max-w-none overflow-y-auto overscroll-contain border-2 border-t-4 p-0"
 >

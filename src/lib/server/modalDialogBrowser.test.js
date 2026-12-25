@@ -734,6 +734,209 @@ async function startModalViteHarness() {
 				</main>
 			</div>
 		`,
+		'virtual:SmsPreferencesSheetHarness.svelte': `
+			<script>
+				import { onDestroy } from 'svelte';
+				import SmsPreferencesSheet from '#lib/components/sms/SmsPreferencesSheet.svelte';
+				import { acquireDocumentScrollLock } from '#lib/components/ui/modalDialog.js';
+
+				let mounted = $state(true);
+				/** @type {(() => void) | null} */
+				let releaseOuterLock = null;
+
+				onDestroy(() => {
+					releaseOuterLock?.();
+					releaseOuterLock = null;
+				});
+
+				if (typeof window !== 'undefined') {
+					window.__SMS_ACQUIRE_OUTER_LOCK = () => {
+						if (!releaseOuterLock) {
+							releaseOuterLock = acquireDocumentScrollLock();
+						}
+					};
+					window.__SMS_RELEASE_OUTER_LOCK = () => {
+						releaseOuterLock?.();
+						releaseOuterLock = null;
+					};
+					window.__UNMOUNT_SMS_SHEET = () => {
+						mounted = false;
+					};
+				}
+			</script>
+
+			<div class="min-h-[2400px] bg-surface-950 text-surface-50">
+				{#if mounted}
+					<SmsPreferencesSheet />
+				{/if}
+			</div>
+		`,
+		'virtual:MicrositeLightboxHarness.svelte': `
+			<script>
+				import { onDestroy } from 'svelte';
+				import MicrositeGalleryLightbox from '#lib/components/microsites/MicrositeGalleryLightbox.svelte';
+				import { acquireDocumentScrollLock } from '#lib/components/ui/modalDialog.js';
+
+				const svgOne =
+					'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22400%22%20height%3D%22300%22%3E%3Crect%20width%3D%22400%22%20height%3D%22300%22%20fill%3D%22%231e293b%22/%3E%3C/svg%3E';
+				const svgTwo =
+					'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22400%22%20height%3D%22300%22%3E%3Crect%20width%3D%22400%22%20height%3D%22300%22%20fill%3D%22%23334155%22/%3E%3C/svg%3E';
+				const images = [
+					{ href: svgOne, title: 'Canal sunrise rollout' },
+					{ href: svgTwo, title: 'Coffee stop crew' }
+				];
+
+				let lightboxOpen = $state(false);
+				let startIndex = $state(0);
+				let passReturnFocusProp = $state(false);
+				/** @type {HTMLElement | null} */
+				let triggerEl = $state(null);
+				/** @type {(() => void) | null} */
+				let releaseOuterLock = null;
+
+				onDestroy(() => {
+					releaseOuterLock?.();
+					releaseOuterLock = null;
+				});
+
+				if (typeof window !== 'undefined') {
+					window.__LIGHTBOX_ACQUIRE_OUTER_LOCK = () => {
+						if (!releaseOuterLock) {
+							releaseOuterLock = acquireDocumentScrollLock();
+						}
+					};
+					window.__LIGHTBOX_RELEASE_OUTER_LOCK = () => {
+						releaseOuterLock?.();
+						releaseOuterLock = null;
+					};
+					window.__UNMOUNT_LIGHTBOX = () => {
+						lightboxOpen = false;
+					};
+				}
+			</script>
+
+			<div class="min-h-[2400px] bg-surface-950 p-6 text-surface-50">
+				<main class="mx-auto max-w-xl space-y-4">
+					<h1 class="text-2xl font-bold">Microsite Lightbox Harness</h1>
+					<div class="flex gap-3">
+						<button
+							id="photo-trigger-active"
+							type="button"
+							class="btn preset-filled-primary-500"
+							onclick={() => {
+								passReturnFocusProp = false;
+								triggerEl = null;
+								startIndex = 0;
+								lightboxOpen = true;
+							}}
+						>
+							View photo 1
+						</button>
+						<button
+							id="photo-trigger-prop"
+							type="button"
+							class="btn preset-tonal-surface"
+							onclick={(event) => {
+								passReturnFocusProp = true;
+								triggerEl = event.currentTarget;
+								startIndex = 1;
+								lightboxOpen = true;
+							}}
+						>
+							View photo 2
+						</button>
+					</div>
+				</main>
+
+				{#if lightboxOpen}
+					<MicrositeGalleryLightbox
+						{images}
+						{startIndex}
+						returnFocusEl={passReturnFocusProp ? triggerEl : null}
+						onClose={() => {
+							lightboxOpen = false;
+							triggerEl = null;
+						}}
+					/>
+				{/if}
+			</div>
+		`,
+		'virtual:DesignGalleryHarness.svelte': `
+			<script>
+				import { onDestroy } from 'svelte';
+				import DesignGallery from '#lib/components/safety-report/DesignGallery.svelte';
+				import { acquireDocumentScrollLock } from '#lib/components/ui/modalDialog.js';
+
+				const svgPoster =
+					'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22600%22%20height%3D%22450%22%3E%3Crect%20width%3D%22600%22%20height%3D%22450%22%20fill%3D%22%231e293b%22/%3E%3C/svg%3E';
+				const report = {
+					campaignGallery: [
+						{
+							id: 'poster-1-p1',
+							assetId: 'poster-space',
+							title: 'Give People Space Poster',
+							campaign: '01-give-people-space',
+							kind: 'poster',
+							page: 1,
+							src: svgPoster,
+							alt: 'Give people space passing poster',
+							dimensions: [8.5, 11],
+							pdfUrl: '/downloads/space.pdf',
+							pdfBytes: 240000
+						},
+						{
+							id: 'card-1-p1',
+							assetId: 'card-lights',
+							title: 'Light The Ride Card',
+							campaign: '05-light-the-ride',
+							kind: 'card',
+							page: 1,
+							src: svgPoster,
+							alt: 'Light the ride practice card',
+							dimensions: [4, 6],
+							pdfUrl: '/downloads/lights.pdf',
+							pdfBytes: 180000
+						}
+					]
+				};
+
+				let mounted = $state(true);
+				let type = $state('All');
+				let topic = $state('All');
+				/** @type {(() => void) | null} */
+				let releaseOuterLock = null;
+
+				onDestroy(() => {
+					releaseOuterLock?.();
+					releaseOuterLock = null;
+				});
+
+				if (typeof window !== 'undefined') {
+					window.__GALLERY_ACQUIRE_OUTER_LOCK = () => {
+						if (!releaseOuterLock) {
+							releaseOuterLock = acquireDocumentScrollLock();
+						}
+					};
+					window.__GALLERY_RELEASE_OUTER_LOCK = () => {
+						releaseOuterLock?.();
+						releaseOuterLock = null;
+					};
+					window.__GALLERY_SET_FILTER = (nextType, nextTopic) => {
+						type = nextType;
+						topic = nextTopic;
+					};
+					window.__UNMOUNT_DESIGN_GALLERY = () => {
+						mounted = false;
+					};
+				}
+			</script>
+
+			<div class="min-h-[2400px] bg-surface-950 p-6 text-surface-50">
+				{#if mounted}
+					<DesignGallery {report} bind:type bind:topic />
+				{/if}
+			</div>
+		`,
 		'virtual:AdminWorkspaceHarness.svelte': `
 			<script>
 				import AdminWorkspacePage from '/src/routes/admin/workspace/+page.svelte';
@@ -846,6 +1049,9 @@ async function startModalViteHarness() {
 			import VolunteerHostedHarness from 'virtual:VolunteerHostedHarness.svelte';
 			import VolunteerEditHarness from 'virtual:VolunteerEditHarness.svelte';
 			import LearnMediaUploaderHarness from 'virtual:LearnMediaUploaderHarness.svelte';
+			import SmsPreferencesSheetHarness from 'virtual:SmsPreferencesSheetHarness.svelte';
+			import MicrositeLightboxHarness from 'virtual:MicrositeLightboxHarness.svelte';
+			import DesignGalleryHarness from 'virtual:DesignGalleryHarness.svelte';
 			import AdminWorkspaceHarness from 'virtual:AdminWorkspaceHarness.svelte';
 			import AdminOutreachHarness from 'virtual:AdminOutreachHarness.svelte';
 
@@ -867,6 +1073,12 @@ async function startModalViteHarness() {
 				mount(CalendarDayOverflowHarness, { target });
 			} else if (window.location.pathname === '/__test/learn-media-uploader') {
 				mount(LearnMediaUploaderHarness, { target });
+			} else if (window.location.pathname === '/__test/sms-preferences-sheet') {
+				mount(SmsPreferencesSheetHarness, { target });
+			} else if (window.location.pathname === '/__test/microsite-lightbox') {
+				mount(MicrositeLightboxHarness, { target });
+			} else if (window.location.pathname === '/__test/design-gallery') {
+				mount(DesignGalleryHarness, { target });
 			} else if (window.location.pathname === '/__test/admin-workspace') {
 				mount(AdminWorkspaceHarness, { target });
 			} else if (window.location.pathname === '/__test/admin-outreach') {
@@ -1015,6 +1227,9 @@ async function startModalViteHarness() {
 				url.pathname === '/__test/volunteer-edit' ||
 				url.pathname === '/__test/calendar-overflow' ||
 				url.pathname === '/__test/learn-media-uploader' ||
+				url.pathname === '/__test/sms-preferences-sheet' ||
+				url.pathname === '/__test/microsite-lightbox' ||
+				url.pathname === '/__test/design-gallery' ||
 				url.pathname === '/__test/admin-workspace' ||
 				url.pathname === '/__test/admin-outreach'
 			) {
@@ -2209,6 +2424,328 @@ test('LearnMediaUploader exposes search label and filter group, updates persiste
 			'clip',
 			'expected unmounting LearnMediaUploader while preview dialog is open to release scroll lock'
 		);
+	} finally {
+		await context.close();
+	}
+});
+
+test('SmsPreferencesSheet uses reference-counted scroll lock, backdrop bounds check, and restores focus across Re-enable -> Manage swap and blocked fallback', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+
+	try {
+		const page = await context.newPage();
+		let nextPutStatus = 'active';
+		await page.route('**/api/sms/preferences', async (route) => {
+			if (route.request().method() === 'GET') {
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						preferences: {
+							phone: '+14805550199',
+							status: 'unsubscribed',
+							ride_reminders: false,
+							admin_messages: false
+						}
+					})
+				});
+				return;
+			}
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					preferences: {
+						phone: '+14805550199',
+						status: nextPutStatus,
+						ride_reminders: nextPutStatus === 'active',
+						admin_messages: false
+					}
+				})
+			});
+		});
+
+		await page.goto(`${harness.origin}/__test/sms-preferences-sheet`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		const reenableBtn = page.getByRole('button', { name: 'Re-enable SMS' });
+		await reenableBtn.waitFor();
+
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+
+		// 1. Stacked scroll lock stays hidden until outer lock releases, and interior click stays open
+		await page.evaluate(() => /** @type {any} */ (window).__SMS_ACQUIRE_OUTER_LOCK());
+		await reenableBtn.click();
+		await page.waitForSelector('dialog.sms-preferences-sheet[open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+
+		const dialogRect = await page.evaluate(() => {
+			const rect = document
+				.querySelector('dialog.sms-preferences-sheet[open]')
+				?.getBoundingClientRect();
+			return rect
+				? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+				: null;
+		});
+		assert.ok(dialogRect);
+		await page.mouse.click((dialogRect.left + dialogRect.right) / 2, dialogRect.top + 16);
+		assert.equal(await page.locator('dialog.sms-preferences-sheet[open]').count(), 1);
+
+		// Backdrop click dismisses sheet, keeps outer scroll lock active, and restores focus to Re-enable SMS
+		await page.mouse.click(4, 4);
+		await page.waitForSelector('dialog.sms-preferences-sheet[open]', { state: 'hidden' });
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'hidden',
+			'expected outer scroll lock to remain active after SmsPreferencesSheet closes'
+		);
+		await page.waitForFunction(
+			() => document.activeElement?.textContent?.trim() === 'Re-enable SMS'
+		);
+
+		await page.evaluate(() => /** @type {any} */ (window).__SMS_RELEASE_OUTER_LOCK());
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+		// 2. Escape restores focus to Re-enable SMS
+		await reenableBtn.click();
+		await page.waitForSelector('dialog.sms-preferences-sheet[open]');
+		await page.keyboard.press('Escape');
+		await page.waitForSelector('dialog.sms-preferences-sheet[open]', { state: 'hidden' });
+		await page.waitForFunction(
+			() => document.activeElement?.textContent?.trim() === 'Re-enable SMS'
+		);
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+		// 3. Saving preferences swaps Re-enable SMS -> Manage SMS and focuses Manage SMS instead of document.body
+		await reenableBtn.click();
+		await page.waitForSelector('dialog.sms-preferences-sheet[open]');
+		await page.locator('dialog input[role="switch"]').first().click();
+		await page.locator('dialog input.sms-consent-box').check();
+		await page.getByRole('button', { name: 'Save SMS preferences' }).click();
+		await page.waitForSelector('dialog.sms-preferences-sheet[open]', { state: 'hidden' });
+		await page.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Manage SMS');
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.textContent?.trim()),
+			'Manage SMS',
+			'expected focus to land on Manage SMS after Re-enable SMS unmounts'
+		);
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+		// 4. Transitioning to blocked status falls back to the banner mailto link
+		nextPutStatus = 'blocked';
+		await page.getByRole('button', { name: 'Manage SMS' }).click();
+		await page.waitForSelector('dialog.sms-preferences-sheet[open]');
+		await page.locator('dialog input[role="switch"]').first().click();
+		await page.getByRole('button', { name: 'Turn off ride SMS' }).click();
+		await page.waitForSelector('dialog.sms-preferences-sheet[open]', { state: 'hidden' });
+		await page.waitForFunction(
+			() => document.activeElement?.getAttribute('href') === 'mailto:hi@3fp.org'
+		);
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.getAttribute('href')),
+			'mailto:hi@3fp.org'
+		);
+
+		// 5. Unmounting while open releases scroll lock
+		await page.goto(`${harness.origin}/__test/sms-preferences-sheet`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await page.getByRole('button', { name: 'Re-enable SMS' }).waitFor();
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+		await page.getByRole('button', { name: 'Re-enable SMS' }).click();
+		await page.waitForSelector('dialog.sms-preferences-sheet[open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+		await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_SMS_SHEET());
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+	} finally {
+		await context.close();
+	}
+});
+
+test('MicrositeGalleryLightbox uses reference-counted scroll lock, panel-sized backdrop clicks, and restores trigger focus', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+	const context = await browser.newContext({
+		viewport: { width: 1280, height: 800 },
+		reducedMotion: 'reduce'
+	});
+
+	try {
+		const page = await context.newPage();
+		await page.goto(`${harness.origin}/__test/microsite-lightbox`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+
+		// 1. Stacked scroll lock + panel-sized dialog rect + interior click stays open + backdrop click closes & restores focus
+		await page.evaluate(() => /** @type {any} */ (window).__LIGHTBOX_ACQUIRE_OUTER_LOCK());
+		await page.locator('#photo-trigger-active').click();
+		await page.waitForSelector('dialog.lightbox-dialog[open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+
+		const bounds = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.lightbox-dialog[open]');
+			const panel = dialog?.querySelector('.lightbox-panel');
+			const dRect = dialog?.getBoundingClientRect();
+			const pRect = panel?.getBoundingClientRect();
+			return {
+				dialog: dRect
+					? { left: dRect.left, top: dRect.top, width: dRect.width, height: dRect.height }
+					: null,
+				panel: pRect
+					? { left: pRect.left, top: pRect.top, width: pRect.width, height: pRect.height }
+					: null
+			};
+		});
+		assert.ok(bounds.dialog && bounds.panel);
+		assert.ok(
+			bounds.dialog.left > 0 && bounds.dialog.top > 0,
+			`Expected dialog.lightbox-dialog to be sized to visible panel box with backdrop margin, got ${JSON.stringify(bounds.dialog)}`
+		);
+		assert.ok(Math.abs(bounds.dialog.width - bounds.panel.width) <= 2);
+		assert.ok(Math.abs(bounds.dialog.height - bounds.panel.height) <= 2);
+
+		// Clicking inside the panel keeps lightbox open
+		await page.mouse.click(bounds.panel.left + 40, bounds.panel.top + 100);
+		assert.equal(await page.locator('dialog.lightbox-dialog[open]').count(), 1);
+
+		// Clicking outside the panel on the native backdrop closes lightbox and returns focus to photo trigger 1
+		await page.mouse.click(2, 2);
+		await page.waitForFunction(() => !document.querySelector('dialog.lightbox-dialog[open]'));
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'hidden',
+			'expected outer scroll lock to remain active after lightbox closes'
+		);
+		await page.waitForFunction(() => document.activeElement?.id === 'photo-trigger-active');
+
+		await page.evaluate(() => /** @type {any} */ (window).__LIGHTBOX_RELEASE_OUTER_LOCK());
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+		// 2. Close button and Escape restore focus when returnFocusEl prop is provided
+		await page.locator('#photo-trigger-prop').click();
+		await page.waitForSelector('dialog.lightbox-dialog[open]');
+		await page.locator('button.lightbox-close').click();
+		await page.waitForFunction(() => !document.querySelector('dialog.lightbox-dialog[open]'));
+		await page.waitForFunction(() => document.activeElement?.id === 'photo-trigger-prop');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+		await page.locator('#photo-trigger-prop').click();
+		await page.waitForSelector('dialog.lightbox-dialog[open]');
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.lightbox-dialog[open]'));
+		await page.waitForFunction(() => document.activeElement?.id === 'photo-trigger-prop');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+		// 3. Unmounting while open releases scroll lock
+		await page.locator('#photo-trigger-active').click();
+		await page.waitForSelector('dialog.lightbox-dialog[open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+		await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_LIGHTBOX());
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+	} finally {
+		await context.close();
+	}
+});
+
+test('DesignGallery locks scroll with reference counting, sets overscroll-behavior contain, handles backdrop clicks, and restores trigger or fallback focus', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+
+	try {
+		const page = await context.newPage();
+		await page.goto(`${harness.origin}/__test/design-gallery`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+
+		const firstPreviewBtn = page.locator('article#asset-poster-space button.image-button');
+		await firstPreviewBtn.waitFor();
+
+		// 1. Stacked scroll lock + overscroll-behavior: contain + interior vs backdrop clicks
+		await page.evaluate(() => /** @type {any} */ (window).__GALLERY_ACQUIRE_OUTER_LOCK());
+		await firstPreviewBtn.click();
+		await page.waitForSelector('dialog[open]');
+
+		const openInfo = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog[open]');
+			const rect = dialog?.getBoundingClientRect();
+			return {
+				overflow: document.documentElement.style.overflow,
+				overscroll: dialog ? getComputedStyle(dialog).overscrollBehavior : '',
+				rect: rect
+					? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+					: null
+			};
+		});
+		assert.equal(openInfo.overflow, 'hidden');
+		assert.equal(openInfo.overscroll, 'contain');
+		assert.ok(openInfo.rect);
+
+		// Interior click keeps preview dialog open
+		await page.mouse.click((openInfo.rect.left + openInfo.rect.right) / 2, openInfo.rect.top + 20);
+		assert.equal(await page.locator('dialog[open]').count(), 1);
+
+		// Backdrop click dismisses dialog, preserves outer lock, and restores trigger focus
+		await page.mouse.click(4, 4);
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+		await page.waitForFunction(
+			() => document.activeElement?.closest('article')?.id === 'asset-poster-space'
+		);
+
+		await page.evaluate(() => /** @type {any} */ (window).__GALLERY_RELEASE_OUTER_LOCK());
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+		// 2. Escape dismisses and restores trigger focus
+		await firstPreviewBtn.click();
+		await page.waitForSelector('dialog[open]');
+		await page.keyboard.press('Escape');
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		await page.waitForFunction(
+			() => document.activeElement?.closest('article')?.id === 'asset-poster-space'
+		);
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+		// 3. When active filter hides the trigger card while dialog is open, focus falls back to a visible gallery preview button
+		await firstPreviewBtn.click();
+		await page.waitForSelector('dialog[open]');
+		await page.evaluate(() => /** @type {any} */ (window).__GALLERY_SET_FILTER('card', 'All'));
+		await page.getByRole('button', { name: 'Close preview' }).click();
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		await page.waitForFunction(
+			() => document.activeElement?.closest('article')?.id === 'asset-card-lights'
+		);
+
+		// 4. When filters hide all cards while dialog is open, focus falls back to the Format <select>
+		await page.locator('article#asset-card-lights button.image-button').click();
+		await page.waitForSelector('dialog[open]');
+		await page.evaluate(() =>
+			/** @type {any} */ (window).__GALLERY_SET_FILTER('card', '01-give-people-space')
+		);
+		await page.keyboard.press('Escape');
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		await page.waitForFunction(() => document.activeElement?.tagName === 'SELECT');
+
+		// 5. Unmounting while open releases scroll lock
+		await page.evaluate(() => /** @type {any} */ (window).__GALLERY_SET_FILTER('All', 'All'));
+		await firstPreviewBtn.click();
+		await page.waitForSelector('dialog[open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+		await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_DESIGN_GALLERY());
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
 	} finally {
 		await context.close();
 	}
