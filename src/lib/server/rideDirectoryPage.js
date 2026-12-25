@@ -231,13 +231,13 @@ function isPublishedCyclingFacetMatch(row, { nowIso, restrictToUsScope }) {
  * @param {any} supabase
  * @param {Array<Record<string, any>>} difficultyRows
  * @param {string[]} canonicalOptions
- * @param {{ selectedDifficulty?: string; nowIso: string; restrictToUsScope: boolean }} options
+ * @param {{ selectedDifficulty?: string; nowIso: string; restrictToUsScope: boolean; useMaterializedView?: boolean }} options
  */
 async function resolvePopulatedDifficultyOptions(
 	supabase,
 	difficultyRows,
 	canonicalOptions,
-	{ selectedDifficulty = 'all', nowIso, restrictToUsScope }
+	{ selectedDifficulty = 'all', nowIso, restrictToUsScope, useMaterializedView = false }
 ) {
 	if (!Array.isArray(difficultyRows) || !difficultyRows.length) {
 		return canonicalOptions;
@@ -260,6 +260,27 @@ async function resolvePopulatedDifficultyOptions(
 				return name;
 			}
 			try {
+				if (useMaterializedView) {
+					let mvQuery = supabase
+						.from('ride_directory_upcoming_mv')
+						.select(MV_DIRECTORY_SELECT_COLUMNS)
+						.gte('next_occurrence_start', nowIso)
+						.contains('difficulty_keys', [name.toLowerCase()]);
+					if (restrictToUsScope) {
+						mvQuery = mvQuery.or(US_TIMEZONE_POSTGREST_OR);
+					}
+					const { data, error } = await mvQuery.limit(25);
+					// Fall through to the live tables if the view cannot be read.
+					if (!error && Array.isArray(data)) {
+						const hasMatch = data.some((row) =>
+							isPublishedCyclingFacetMatch(mapMaterializedViewRowToActivity(row), {
+								nowIso,
+								restrictToUsScope
+							})
+						);
+						return hasMatch ? name : null;
+					}
+				}
 				let probeQuery = supabase
 					.from('activity_events')
 					.select(probeSelect)
@@ -878,7 +899,8 @@ export async function queryRideDirectoryPage(
 		{
 			selectedDifficulty: parsedUrl.difficulty,
 			nowIso,
-			restrictToUsScope
+			restrictToUsScope,
+			useMaterializedView
 		}
 	);
 	const activeHostGroupPromise = parsedUrl.host_group_id
