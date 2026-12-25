@@ -1,0 +1,50 @@
+name: Cron health
+on:
+  schedule:
+    - cron: '47 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cron-health
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PRODUCTION_URL: https://3fp.org
+    steps:
+      - name: Check scheduled job outcomes
+        run: |
+          set -euo pipefail
+
+          # curl fails on 503, so an unrunnable check neither opens nor closes an issue.
+          response="$(curl -fsS --retry 3 --retry-delay 5 --max-time 20 "${PRODUCTION_URL}/api/health/cron")" || response=''
+          cron_ok="$(jq -r '.cron_ok | select(type == "boolean")' <<< "$response" 2>/dev/null)" || cron_ok=''
+          if [ -z "$cron_ok" ]; then
+            printf '::warning::%s/api/health/cron did not report cron_ok; skipping the cron check.\n' "$PRODUCTION_URL"
+            exit 0
+          fi
+          printf 'cron_ok=%s\n' "$cron_ok"
+
+          gh label create cron-failing --color D93F0B --description 'Scheduled jobs are failing' --force
+          issue_number="$(gh issue list --label cron-failing --state open --limit 1 --json number --jq '.[0].number // empty')"
+
+          if [ "$cron_ok" = 'true' ]; then
+            if [ -n "$issue_number" ]; then
+              gh issue close "$issue_number" --comment 'Scheduled jobs are succeeding again.'
+            fi
+            exit 0
+          fi
+
+          if [ -z "$issue_number" ]; then
+            body="$(printf '%s/api/health/cron reports that scheduled jobs are failing: 6 or more failed calls, or no successful call, in the last hour.\n\nLook in net._http_response on the production database (status_code, timed_out, error_msg; kept for 6 hours), not cron.job_run_details, which says "succeeded" even when the HTTP call fails.\nRun: %s/%s/actions/runs/%s\n' \
+              "$PRODUCTION_URL" "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_RUN_ID")"
+            gh issue create --label cron-failing --title 'scheduled jobs are failing' --body "$body"
+          fi
