@@ -1102,6 +1102,17 @@ test('Merch product cards stay unclipped with single-line cart buttons from 320x
 	}
 });
 
+/**
+ * Native dialog closing removes `open` at once but fires `close` (which releases the
+ * scroll lock) on a later frame, so a hidden dialog is not yet a released one.
+ * @param {import('playwright').Page} page
+ */
+function waitForScrollRelease(page) {
+	return page.waitForFunction(() => document.documentElement.style.overflow === '', null, {
+		timeout: 10_000
+	});
+}
+
 test('Merch lightbox and mobile cart dialogs manage scroll lock, backdrop bounds, thumbnail aria-pressed, and focus restoration', async (t) => {
 	const browser = await getSharedBrowserOrSkip(t);
 	if (!browser || !sharedHarness) return;
@@ -1186,6 +1197,7 @@ test('Merch lightbox and mobile cart dialogs manage scroll lock, backdrop bounds
 		// Backdrop click outside bounding box dismisses lightbox, unlocks scroll, and restores focus
 		await page.mouse.click(2, 2);
 		await page.locator('#merch-lightbox-dialog').waitFor({ state: 'detached' });
+		await waitForScrollRelease(page);
 		const afterLightboxBackdrop = await page.evaluate(() => ({
 			inlineOverflow: document.documentElement.style.overflow,
 			focusedTrigger:
@@ -1199,6 +1211,7 @@ test('Merch lightbox and mobile cart dialogs manage scroll lock, backdrop bounds
 		await page.locator('#merch-lightbox-dialog[open]').waitFor({ state: 'visible' });
 		await page.keyboard.press('Escape');
 		await page.locator('#merch-lightbox-dialog').waitFor({ state: 'detached' });
+		await waitForScrollRelease(page);
 		const afterLightboxEscape = await page.evaluate(() => ({
 			inlineOverflow: document.documentElement.style.overflow,
 			focusedTrigger:
@@ -1212,6 +1225,7 @@ test('Merch lightbox and mobile cart dialogs manage scroll lock, backdrop bounds
 		await page.locator('#merch-lightbox-dialog[open]').waitFor({ state: 'visible' });
 		await page.locator('#merch-lightbox-dialog button[aria-label="Close gallery"]').click();
 		await page.locator('#merch-lightbox-dialog').waitFor({ state: 'detached' });
+		await waitForScrollRelease(page);
 		const afterLightboxCloseBtn = await page.evaluate(() => ({
 			inlineOverflow: document.documentElement.style.overflow,
 			focusedTrigger:
@@ -1253,6 +1267,7 @@ test('Merch lightbox and mobile cart dialogs manage scroll lock, backdrop bounds
 		// Backdrop click above bottom sheet dismisses drawer, unlocks scroll, and restores focus
 		await page.mouse.click(10, 10);
 		await page.locator('#mobile-cart-dialog[open]').waitFor({ state: 'hidden' });
+		await waitForScrollRelease(page);
 		const afterCartBackdrop = await page.evaluate(() => ({
 			inlineOverflow: document.documentElement.style.overflow,
 			focusedTrigger:
@@ -1267,6 +1282,7 @@ test('Merch lightbox and mobile cart dialogs manage scroll lock, backdrop bounds
 		await page.locator('#mobile-cart-dialog[open]').waitFor({ state: 'visible' });
 		await page.keyboard.press('Escape');
 		await page.locator('#mobile-cart-dialog[open]').waitFor({ state: 'hidden' });
+		await waitForScrollRelease(page);
 		const afterCartEscape = await page.evaluate(() => ({
 			inlineOverflow: document.documentElement.style.overflow,
 			focusedTrigger:
@@ -1281,6 +1297,7 @@ test('Merch lightbox and mobile cart dialogs manage scroll lock, backdrop bounds
 		await page.locator('#mobile-cart-dialog[open]').waitFor({ state: 'visible' });
 		await page.locator('#mobile-cart-dialog button[aria-label="Close cart"]').click();
 		await page.locator('#mobile-cart-dialog[open]').waitFor({ state: 'hidden' });
+		await waitForScrollRelease(page);
 		const afterCartCloseBtn = await page.evaluate(() => ({
 			inlineOverflow: document.documentElement.style.overflow,
 			focusedTrigger:

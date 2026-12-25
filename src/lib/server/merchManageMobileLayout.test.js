@@ -952,6 +952,17 @@ test('Merch manager Settings, Catalog, and Orders forms have zero horizontal ove
 	}
 });
 
+/**
+ * Native dialog closing removes `open` at once but fires `close` (which releases the
+ * scroll lock) on a later frame, so a hidden dialog is not yet a released one.
+ * @param {import('playwright').Page} page
+ */
+function waitForScrollRelease(page) {
+	return page.waitForFunction(() => document.documentElement.style.overflow === '', null, {
+		timeout: 10_000
+	});
+}
+
 test('Merch manager product editor dialog locks scroll, dismisses on backdrop click, and restores focus on close and delete', async (t) => {
 	const browser = await getSharedBrowserOrSkip(t);
 	if (!browser || !sharedHarness) return;
@@ -1035,6 +1046,7 @@ test('Merch manager product editor dialog locks scroll, dismisses on backdrop cl
 
 		await page.mouse.click(2, 2);
 		await productDialogLocator.waitFor({ state: 'hidden' });
+		await waitForScrollRelease(page);
 		const afterBackdrop = await page.evaluate(() => ({
 			inlineOverflow: document.documentElement.style.overflow,
 			focusedEditId: document.activeElement?.getAttribute('data-catalog-edit-product') ?? null
@@ -1047,6 +1059,7 @@ test('Merch manager product editor dialog locks scroll, dismisses on backdrop cl
 		await productDialogLocator.waitFor({ state: 'visible' });
 		await page.keyboard.press('Escape');
 		await productDialogLocator.waitFor({ state: 'hidden' });
+		await waitForScrollRelease(page);
 		const afterEscape = await page.evaluate(() => ({
 			inlineOverflow: document.documentElement.style.overflow,
 			focusedEditId: document.activeElement?.getAttribute('data-catalog-edit-product') ?? null
@@ -1058,6 +1071,7 @@ test('Merch manager product editor dialog locks scroll, dismisses on backdrop cl
 		await productDialogLocator.waitFor({ state: 'visible' });
 		await productDialogLocator.locator('button[aria-label="Close product editor"]').click();
 		await productDialogLocator.waitFor({ state: 'hidden' });
+		await waitForScrollRelease(page);
 		const afterCloseBtn = await page.evaluate(() => ({
 			inlineOverflow: document.documentElement.style.overflow,
 			focusedEditId: document.activeElement?.getAttribute('data-catalog-edit-product') ?? null
@@ -1098,6 +1112,7 @@ test('Merch manager product editor dialog locks scroll, dismisses on backdrop cl
 		await confirmDialogLocator.waitFor({ state: 'hidden' });
 		await productDialogLocator.waitFor({ state: 'hidden' });
 
+		await waitForScrollRelease(page);
 		const afterFirstDelete = await page.evaluate(() => ({
 			inlineOverflow: document.documentElement.style.overflow,
 			activeTag: document.activeElement?.tagName ?? null,
@@ -1118,6 +1133,7 @@ test('Merch manager product editor dialog locks scroll, dismisses on backdrop cl
 		await confirmDialogLocator.waitFor({ state: 'hidden' });
 		await productDialogLocator.waitFor({ state: 'hidden' });
 
+		await waitForScrollRelease(page);
 		const afterLastDelete = await page.evaluate(() => ({
 			inlineOverflow: document.documentElement.style.overflow,
 			activeTag: document.activeElement?.tagName ?? null,
