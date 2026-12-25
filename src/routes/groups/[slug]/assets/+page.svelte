@@ -22,7 +22,12 @@
 		resolveActiveThumbnailScrollLeft
 	} from '#lib/groups/assets';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
-	import { tick } from 'svelte';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
+	import { onDestroy, tick } from 'svelte';
 	import { fade } from 'svelte/transition';
 
 	/** @type {Record<string, any>} */
@@ -59,8 +64,29 @@
 
 	let searchQuery = $derived(serverQuery);
 
+	/** @type {HTMLElement | null} */
+	let assetsRootEl = $state(null);
 	/** @type {HTMLDialogElement | null} */
 	let lightboxDialog = $state(null);
+	/** @type {HTMLElement | null} */
+	let lightboxReturnFocusEl = null;
+	/** @type {(() => void) | null} */
+	let releaseLightboxScrollLock = null;
+
+	function lockLightboxScroll() {
+		if (!releaseLightboxScrollLock) {
+			releaseLightboxScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockLightboxScroll() {
+		releaseLightboxScrollLock?.();
+		releaseLightboxScrollLock = null;
+	}
+
+	onDestroy(() => {
+		unlockLightboxScroll();
+	});
 	/** @type {HTMLElement | null} */
 	let lightboxThumbnailsEl = $state(null);
 	let lightboxIndex = $state(0);
@@ -127,11 +153,24 @@
 
 	async function openLightbox(items, index) {
 		if (!items?.length) return;
+		lightboxReturnFocusEl =
+			typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
 		lightboxItems = items;
 		lightboxIndex = index;
 		await tick();
 		if (lightboxDialog && !lightboxDialog.open) {
-			lightboxDialog.showModal();
+			lockLightboxScroll();
+			try {
+				lightboxDialog.showModal();
+			} catch (error) {
+				unlockLightboxScroll();
+				throw error;
+			}
+			if (!lightboxDialog.open) {
+				unlockLightboxScroll();
+			}
 		}
 		syncThumbnailStripScroll(lightboxThumbnailsEl, lightboxIndex, lightboxItems.length);
 	}
@@ -164,6 +203,7 @@
 	});
 
 	function closeLightbox() {
+		unlockLightboxScroll();
 		if (lightboxDialog?.open) {
 			lightboxDialog.close();
 		} else {
@@ -172,8 +212,18 @@
 	}
 
 	function handleLightboxClose() {
+		unlockLightboxScroll();
 		lightboxItems = [];
 		lightboxIndex = 0;
+		const triggerEl = lightboxReturnFocusEl;
+		lightboxReturnFocusEl = null;
+		void tick().then(() => {
+			restoreDialogFocus(triggerEl, [
+				() =>
+					/** @type {HTMLElement | null} */ (assetsRootEl?.querySelector('input[type="search"]')),
+				() => /** @type {HTMLElement | null} */ (assetsRootEl?.querySelector('button, a[href]'))
+			]);
+		});
 	}
 
 	function previousImage() {
@@ -331,7 +381,7 @@
 	suffix=" | 3 Feet Please"
 />
 
-<div class="mx-auto max-w-6xl space-y-6 px-3 py-4 md:px-4 lg:px-6 lg:py-6">
+<div bind:this={assetsRootEl} class="mx-auto max-w-6xl space-y-6 px-3 py-4 md:px-4 lg:px-6 lg:py-6">
 	<!-- Hero Section -->
 	<section
 		class="border-surface-800 bg-surface-950 border-t-primary-500 @container relative min-w-0 border-2 border-t-4"
@@ -620,7 +670,7 @@
 	class="border-surface-700 border-t-primary-500 bg-surface-950 text-surface-50 backdrop:bg-surface-950/80 m-auto max-h-[calc(100dvh-1.5rem)] w-[min(98vw,88rem)] border-2 border-t-4 p-0 open:flex open:flex-col"
 	onclose={handleLightboxClose}
 	onclick={(event) => {
-		if (event.target === lightboxDialog) closeLightbox();
+		if (isDialogBackdropClick(event)) closeLightbox();
 	}}
 	onkeydown={(event) => {
 		if (event.key === 'ArrowLeft') previousImage();
@@ -637,7 +687,7 @@
 				</div>
 				<button
 					type="button"
-					class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 flex h-10 w-10 cursor-pointer items-center justify-center"
+					class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 flex h-10 w-10 cursor-pointer items-center justify-center pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
 					onclick={closeLightbox}
 					aria-label="Close lightbox"
 				>

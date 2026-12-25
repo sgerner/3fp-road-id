@@ -3,7 +3,7 @@
 	import { beforeNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { FileUpload } from '@skeletonlabs/skeleton-svelte';
-	import { onMount, tick, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import {
 		applyFormUpdate,
 		guardUnsavedNavigation,
@@ -40,6 +40,11 @@
 	import IconType from '@lucide/svelte/icons/type';
 	import CoverMediaField from '#lib/components/ai/CoverMediaField.svelte';
 	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import PositionAssignmentBar from '#lib/components/ui/PositionAssignmentBar.svelte';
@@ -410,6 +415,23 @@
 	let cropDialogEl = $state(null);
 	/** @type {HTMLElement | null} */
 	let cropReturnFocusEl = null;
+	/** @type {(() => void) | null} */
+	let releaseCropScrollLock = null;
+
+	function lockCropScroll() {
+		if (!releaseCropScrollLock) {
+			releaseCropScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockCropScroll() {
+		releaseCropScrollLock?.();
+		releaseCropScrollLock = null;
+	}
+
+	onDestroy(() => {
+		unlockCropScroll();
+	});
 	/** @type {any} */
 	let coverFieldRef = $state(null);
 
@@ -1096,24 +1118,45 @@
 	$effect(() => {
 		if (!cropDialogEl) return;
 		if (cropping && !cropDialogEl.open) {
-			cropDialogEl.showModal();
+			lockCropScroll();
+			try {
+				cropDialogEl.showModal();
+			} catch (error) {
+				unlockCropScroll();
+				throw error;
+			}
+			if (!cropDialogEl.open) {
+				unlockCropScroll();
+			}
 		} else if (!cropping && cropDialogEl.open) {
 			cropDialogEl.close();
+			unlockCropScroll();
 		}
 	});
 
 	function closeCropper() {
+		const wasCropping = cropping || Boolean(cropDialogEl?.open);
+		const closedTarget = cropTarget;
 		if (cropDialogEl?.open) {
 			cropDialogEl.close();
 		}
+		unlockCropScroll();
 		if (cropSrc) URL.revokeObjectURL(cropSrc);
 		cropSrc = '';
 		cropping = false;
 		cropTarget = '';
 		const focusTarget = cropReturnFocusEl;
 		cropReturnFocusEl = null;
-		if (focusTarget && typeof focusTarget.focus === 'function') {
-			queueMicrotask(() => focusTarget.focus());
+		if (wasCropping || focusTarget) {
+			void tick().then(() => {
+				restoreDialogFocus(focusTarget, [
+					() => (closedTarget === 'logo' ? logoFileInputEl : coverFileInputEl),
+					() => logoFileInputEl,
+					() => coverFileInputEl,
+					'[role="tab"][aria-selected="true"]',
+					'main button'
+				]);
+			});
 		}
 	}
 
@@ -4475,6 +4518,9 @@
 	bind:this={cropDialogEl}
 	aria-labelledby="presence-crop-heading"
 	onclose={closeCropper}
+	onclick={(event) => {
+		if (isDialogBackdropClick(event)) closeCropper();
+	}}
 	class="bg-surface-950 text-surface-50 border-surface-700 border-t-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[92dvh] w-full max-w-[min(44rem,calc(100%-2rem))] flex-col overflow-hidden border-2 border-t-4 p-0 open:flex"
 >
 	{#if cropping}

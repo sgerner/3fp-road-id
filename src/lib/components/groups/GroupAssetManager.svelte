@@ -23,8 +23,13 @@
 	import { completeFormUpdate } from '#lib/client/navigation';
 	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
 	import { fade, slide } from 'svelte/transition';
-	import { tick, untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
 	import { flip } from 'svelte/animate';
 
 	function getFileIcon(filename) {
@@ -89,6 +94,25 @@
 
 	/** @type {HTMLDialogElement | null} */
 	let lightboxDialog = $state(null);
+	/** @type {HTMLElement | null} */
+	let lightboxReturnFocusEl = null;
+	/** @type {(() => void) | null} */
+	let releaseLightboxScrollLock = null;
+
+	function lockLightboxScroll() {
+		if (!releaseLightboxScrollLock) {
+			releaseLightboxScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockLightboxScroll() {
+		releaseLightboxScrollLock?.();
+		releaseLightboxScrollLock = null;
+	}
+
+	onDestroy(() => {
+		unlockLightboxScroll();
+	});
 	/** @type {any[]} */
 	let lightboxItems = $state([]);
 	let lightboxIndex = $state(0);
@@ -260,16 +284,30 @@
 	async function openLightbox(bucketAssets, imageAssetId) {
 		const images = (bucketAssets || []).filter((asset) => asset.isImage && asset.href);
 		if (!images.length) return;
+		lightboxReturnFocusEl =
+			typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
 		const index = images.findIndex((asset) => asset.id === imageAssetId);
 		lightboxItems = images;
 		lightboxIndex = index >= 0 ? index : 0;
 		await tick();
 		if (lightboxDialog && !lightboxDialog.open) {
-			lightboxDialog.showModal();
+			lockLightboxScroll();
+			try {
+				lightboxDialog.showModal();
+			} catch (error) {
+				unlockLightboxScroll();
+				throw error;
+			}
+			if (!lightboxDialog.open) {
+				unlockLightboxScroll();
+			}
 		}
 	}
 
 	function closeLightbox() {
+		unlockLightboxScroll();
 		if (lightboxDialog?.open) {
 			lightboxDialog.close();
 		} else {
@@ -278,8 +316,21 @@
 	}
 
 	function handleLightboxClose() {
+		unlockLightboxScroll();
 		lightboxItems = [];
 		lightboxIndex = 0;
+		const triggerEl = lightboxReturnFocusEl;
+		lightboxReturnFocusEl = null;
+		void tick().then(() => {
+			restoreDialogFocus(triggerEl, [
+				() =>
+					/** @type {HTMLElement | null} */ (
+						managerRootEl?.querySelector('button.tab-button[aria-pressed="true"]')
+					),
+				() => /** @type {HTMLElement | null} */ (managerRootEl?.querySelector('button.tab-button')),
+				() => /** @type {HTMLElement | null} */ (managerRootEl?.querySelector('button, a[href]'))
+			]);
+		});
 	}
 
 	function handleLightboxKeydown(event) {
@@ -919,7 +970,7 @@
 	class="border-surface-700 border-t-primary-500 bg-surface-950 text-surface-50 backdrop:bg-surface-950/80 m-auto max-h-[calc(100dvh-2rem)] w-[min(100%-2rem,72rem)] border-2 border-t-4 p-0 open:flex open:flex-col"
 	onclose={handleLightboxClose}
 	onclick={(event) => {
-		if (event.target === lightboxDialog) closeLightbox();
+		if (isDialogBackdropClick(event)) closeLightbox();
 	}}
 	onkeydown={handleLightboxKeydown}
 >
@@ -955,7 +1006,7 @@
 					</form>
 					<button
 						type="button"
-						class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 flex h-10 w-10 cursor-pointer items-center justify-center border-2"
+						class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 flex h-10 w-10 cursor-pointer items-center justify-center border-2 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
 						aria-label="Close image preview"
 						onclick={closeLightbox}
 					>

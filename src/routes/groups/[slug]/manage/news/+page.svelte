@@ -4,7 +4,7 @@
 	import IconMail from '@lucide/svelte/icons/mail';
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconTrash2 from '@lucide/svelte/icons/trash';
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { enhance } from '$app/forms';
 	import { beforeNavigate } from '$app/navigation';
 	import {
@@ -15,6 +15,11 @@
 	import AdminNotice from '#lib/components/admin/AdminNotice.svelte';
 	import GroupNewsEditorForm from '#lib/components/groups/GroupNewsEditorForm.svelte';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
 
 	const { data, form } = $props();
 	/** @type {Record<string, any> | null} */
@@ -100,6 +105,25 @@
 	let bypassNextNavigationGuard = false;
 	/** @type {HTMLDialogElement | null} */
 	let deleteDialogEl = $state(null);
+	/** @type {HTMLElement | null} */
+	let deleteReturnFocusEl = null;
+	/** @type {(() => void) | null} */
+	let releaseDeleteScrollLock = null;
+
+	function lockDeleteScroll() {
+		if (!releaseDeleteScrollLock) {
+			releaseDeleteScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockDeleteScroll() {
+		releaseDeleteScrollLock?.();
+		releaseDeleteScrollLock = null;
+	}
+
+	onDestroy(() => {
+		unlockDeleteScroll();
+	});
 
 	const visiblePosts = $derived(showAllPosts ? sortedPosts : sortedPosts.slice(0, 3));
 	const canShowMore = $derived(sortedPosts.length > 3 && !showAllPosts);
@@ -117,9 +141,19 @@
 	$effect(() => {
 		if (!deleteDialogEl) return;
 		if (deleteTarget && !deleteDialogEl.open) {
-			deleteDialogEl.showModal();
+			lockDeleteScroll();
+			try {
+				deleteDialogEl.showModal();
+			} catch (error) {
+				unlockDeleteScroll();
+				throw error;
+			}
+			if (!deleteDialogEl.open) {
+				unlockDeleteScroll();
+			}
 		} else if (!deleteTarget && deleteDialogEl.open) {
 			deleteDialogEl.close();
+			unlockDeleteScroll();
 		}
 	});
 
@@ -135,6 +169,10 @@
 
 	function openDeleteDialog(post) {
 		if (!post?.id) return;
+		deleteReturnFocusEl =
+			typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
 		deleteTarget = {
 			id: String(post.id),
 			title: post.title || 'Untitled update',
@@ -143,10 +181,27 @@
 	}
 
 	function closeDeleteDialog() {
+		unlockDeleteScroll();
 		if (deleteDialogEl?.open) {
 			deleteDialogEl.close();
+		} else {
+			handleDeleteDialogClose();
 		}
+	}
+
+	function handleDeleteDialogClose() {
+		unlockDeleteScroll();
 		deleteTarget = null;
+		const triggerEl = deleteReturnFocusEl;
+		deleteReturnFocusEl = null;
+		void tick().then(() => {
+			restoreDialogFocus(triggerEl, [
+				'a[href*="/manage/news"]',
+				'input:not([type="hidden"])',
+				'main button',
+				'button'
+			]);
+		});
 	}
 
 	function handleDeleteEnhance() {
@@ -440,11 +495,9 @@
 		bind:this={deleteDialogEl}
 		aria-labelledby="delete-update-dialog-title"
 		class="border-surface-700 border-t-primary-500 bg-surface-900 text-surface-50 backdrop:bg-surface-950/80 m-auto max-h-[calc(100dvh-2rem)] w-[min(100%-2rem,28rem)] overflow-y-auto border-2 border-t-4 p-0 open:flex open:flex-col"
-		onclose={() => {
-			deleteTarget = null;
-		}}
+		onclose={handleDeleteDialogClose}
 		onclick={(event) => {
-			if (event.target === deleteDialogEl) {
+			if (isDialogBackdropClick(event)) {
 				closeDeleteDialog();
 			}
 		}}

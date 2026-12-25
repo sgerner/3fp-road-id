@@ -1,6 +1,6 @@
 <script>
 	import { buildMonthGrid } from '#lib/calendar/monthGrid';
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { beforeNavigate } from '$app/navigation';
 	import { guardUnsavedNavigation } from '#lib/client/navigation';
 	import { SOCIAL_TONE_OPTIONS as AI_TONE_OPTIONS } from '#lib/ai/socialTones';
@@ -29,6 +29,11 @@
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
 	import ArtworkStyleFields from '#lib/components/ai/ArtworkStyleFields.svelte';
 	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
 	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import ResponsiveTableScroll from '#lib/components/ui/ResponsiveTableScroll.svelte';
@@ -105,6 +110,25 @@
 	let composerModalOpen = $state(false);
 	/** @type {any} */
 	let composerDialog = $state(null);
+	/** @type {HTMLElement | null} */
+	let composerReturnFocusEl = null;
+	/** @type {(() => void) | null} */
+	let releaseComposerScrollLock = null;
+
+	function lockComposerScroll() {
+		if (!releaseComposerScrollLock) {
+			releaseComposerScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockComposerScroll() {
+		releaseComposerScrollLock?.();
+		releaseComposerScrollLock = null;
+	}
+
+	onDestroy(() => {
+		unlockComposerScroll();
+	});
 	let confirmDialogOpen = $state(false);
 	/**
 	 * @type {{
@@ -136,7 +160,18 @@
 	});
 
 	$effect(() => {
-		if (composerModalOpen && composerDialog && !composerDialog.open) composerDialog.showModal();
+		if (composerModalOpen && composerDialog && !composerDialog.open) {
+			lockComposerScroll();
+			try {
+				composerDialog.showModal();
+			} catch (error) {
+				unlockComposerScroll();
+				throw error;
+			}
+			if (!composerDialog.open) {
+				unlockComposerScroll();
+			}
+		}
 	});
 	/** @type {any} */
 	let composerPreviewExpanded = $state(false);
@@ -683,6 +718,12 @@
 					: nextSchedulableDate();
 			composerScheduledFor = formatLocalDateTimeInput(slotDate);
 		}
+		if (!composerModalOpen) {
+			composerReturnFocusEl =
+				typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
+		}
 		savedComposerSnapshot = serializeComposerSnapshot();
 		composerModalOpen = true;
 	}
@@ -715,9 +756,13 @@
 			});
 			return false;
 		}
+		const wasOpen = composerModalOpen || Boolean(composerDialog?.open);
+		const returnFocusEl = composerReturnFocusEl;
+		composerReturnFocusEl = null;
 		savedComposerSnapshot = '';
 		composerModalOpen = false;
 		if (composerDialog?.open) composerDialog.close();
+		unlockComposerScroll();
 		composerReadOnly = false;
 		editingPostId = '';
 		composerSourceStatus = '';
@@ -727,6 +772,11 @@
 		aiPromptInput = '';
 		aiConversation = [];
 		queuedMediaFiles = [];
+		if (wasOpen) {
+			void tick().then(() => {
+				restoreDialogFocus(returnFocusEl, ['.social-header button', 'main button', 'button']);
+			});
+		}
 		return true;
 	}
 
@@ -760,6 +810,12 @@
 		queuedMediaFiles = [];
 		aiGeneratedImages = [];
 		aiSelectedImageUrl = '';
+		if (!composerModalOpen) {
+			composerReturnFocusEl =
+				typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
+		}
 		savedComposerSnapshot = '';
 		composerModalOpen = true;
 	}
@@ -3291,7 +3347,9 @@
 					aria-labelledby="social-composer-title"
 					oncancel={handleComposerDialogCancel}
 					onclose={() => closeComposerModal({ force: true })}
-					onclick={(event) => event.target === event.currentTarget && closeComposerModal()}
+					onclick={(event) => {
+						if (isDialogBackdropClick(event)) closeComposerModal();
+					}}
 				>
 					<div class="composer-panel">
 						<!-- Header -->

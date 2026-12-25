@@ -644,6 +644,12 @@ async function startModalViteHarness() {
 		'virtual:app-navigation': `
 			export function afterNavigate() {}
 			export function beforeNavigate() {}
+			export async function goto() {}
+			export async function invalidate() {}
+			export async function invalidateAll() {}
+			export async function refreshAll() {}
+			export function replaceState() {}
+			export function pushState() {}
 		`,
 		'virtual:app-state': `
 			export const page = {
@@ -723,6 +729,275 @@ async function startModalViteHarness() {
 				</main>
 			</div>
 		`,
+		'virtual:GroupAssetShowcaseHarness.svelte': `
+			<script>
+				import GroupAssetShowcase from '#lib/components/groups/GroupAssetShowcase.svelte';
+
+				let mounted = $state(true);
+				const photoSvg =
+					'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22320%22%20height%3D%22240%22%3E%3Crect%20width%3D%22320%22%20height%3D%22240%22%20fill%3D%22%231e293b%22/%3E%3C/svg%3E';
+				const buckets = [
+					{
+						id: 'bucket-photos',
+						slug: 'photos',
+						label: 'Photos',
+						asset_count: 2,
+						image_assets: [
+							{ id: 'p1', title: 'Dawn Rollout', href: photoSvg, isImage: true },
+							{ id: 'p2', title: 'Bridge Sprint', href: photoSvg, isImage: true }
+						]
+					}
+				];
+				if (typeof window !== 'undefined') {
+					window.__UNMOUNT_ASSET_SHOWCASE = () => {
+						mounted = false;
+					};
+				}
+			</script>
+
+			<div class="app-shell min-h-[2400px] bg-surface-950 p-6 text-surface-50">
+				<main class="mx-auto max-w-4xl">
+					{#if mounted}
+						<GroupAssetShowcase slug="tempe-riders" {buckets} />
+					{/if}
+				</main>
+			</div>
+		`,
+		'virtual:GroupAssetsPageHarness.svelte': `
+			<script>
+				import GroupAssetsPage from '/src/routes/groups/[slug]/assets/+page.svelte';
+
+				let mounted = $state(true);
+				const photoSvg =
+					'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22320%22%20height%3D%22240%22%3E%3Crect%20width%3D%22320%22%20height%3D%22240%22%20fill%3D%22%231e293b%22/%3E%3C/svg%3E';
+				const pageData = {
+					group: { id: 'g1', slug: 'tempe-riders', name: 'Tempe Riders', logo_url: '' },
+					active_bucket: 'photos',
+					q: '',
+					buckets: [
+						{
+							id: 'bucket-photos',
+							slug: 'photos',
+							label: 'Photos',
+							asset_count: 2,
+							assets: [
+								{ id: 'a1', title: 'Canal Path Sunrise', href: photoSvg, isImage: true },
+								{ id: 'a2', title: 'Coffee Stop', href: photoSvg, isImage: true }
+							]
+						}
+					]
+				};
+				if (typeof window !== 'undefined') {
+					window.__UNMOUNT_ASSETS_PAGE = () => {
+						mounted = false;
+					};
+				}
+			</script>
+
+			<div class="app-shell min-h-[2400px] bg-surface-950 text-surface-50">
+				{#if mounted}
+					<GroupAssetsPage data={pageData} />
+				{/if}
+			</div>
+		`,
+		'virtual:GroupAssetManagerHarness.svelte': `
+			<script>
+				import GroupAssetManager from '#lib/components/groups/GroupAssetManager.svelte';
+
+				let mounted = $state(true);
+				const photoSvg =
+					'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22320%22%20height%3D%22240%22%3E%3Crect%20width%3D%22320%22%20height%3D%22240%22%20fill%3D%22%231e293b%22/%3E%3C/svg%3E';
+				let photoAssets = $state([
+					{ id: 'm1', title: 'Group Ride Start', href: photoSvg, isImage: true, bucket: 'photos' },
+					{ id: 'm2', title: 'Finish Line', href: photoSvg, isImage: true, bucket: 'photos' }
+				]);
+				const buckets = $derived([
+					{
+						id: 'bucket-photos',
+						slug: 'photos',
+						label: 'Photos',
+						asset_count: photoAssets.length,
+						assets: photoAssets
+					}
+				]);
+				if (typeof window !== 'undefined') {
+					window.__UNMOUNT_ASSET_MANAGER = () => {
+						mounted = false;
+					};
+					window.__REMOVE_ASSET_ITEM = (id) => {
+						photoAssets = photoAssets.filter((item) => item.id !== id);
+					};
+				}
+			</script>
+
+			<div class="app-shell min-h-[2400px] bg-surface-950 p-6 text-surface-50">
+				<main class="mx-auto max-w-4xl">
+					{#if mounted}
+						<GroupAssetManager slug="tempe-riders" {buckets} initialTab="photos" />
+					{/if}
+				</main>
+			</div>
+		`,
+		'virtual:GroupEmailCanvasHarness.svelte': `
+			<script>
+				import GroupEmailCanvas from '#lib/components/groups/GroupEmailCanvas.svelte';
+
+				let mounted = $state(true);
+				let canvasRef = $state(null);
+				let triggerBtnEl = $state(null);
+				let showTrigger = $state(true);
+				const initialBlocks = [
+					{ id: 'blk-1', type: 'text', content: 'Hello riders!' }
+				];
+
+				if (typeof window !== 'undefined') {
+					window.__UNMOUNT_EMAIL_CANVAS = () => {
+						mounted = false;
+					};
+					window.__HIDE_EMAIL_TRIGGER = () => {
+						showTrigger = false;
+					};
+				}
+			</script>
+
+			<div class="app-shell min-h-[2400px] bg-surface-950 p-4 text-surface-50">
+				<main class="mx-auto max-w-2xl space-y-4">
+					{#if showTrigger}
+						<button
+							id="open-mobile-palette-btn"
+							bind:this={triggerBtnEl}
+							type="button"
+							class="btn preset-filled-primary-500"
+							onclick={() => canvasRef?.openMobilePalette(triggerBtnEl)}
+						>
+							Add content block
+						</button>
+					{/if}
+					{#if mounted}
+						<GroupEmailCanvas
+							bind:this={canvasRef}
+							blocks={initialBlocks}
+							groupName="Tempe Riders"
+							externalMobilePaletteTrigger={triggerBtnEl}
+						/>
+					{/if}
+				</main>
+			</div>
+		`,
+		'virtual:GroupSocialManagerHarness.svelte': `
+			<script>
+				import GroupSocialManager from '#lib/components/groups/GroupSocialManager.svelte';
+
+				let mounted = $state(true);
+				const group = { id: 'g1', slug: 'tempe-riders', name: 'Tempe Riders' };
+				if (typeof window !== 'undefined') {
+					window.__UNMOUNT_SOCIAL_MANAGER = () => {
+						mounted = false;
+					};
+				}
+			</script>
+
+			<div class="app-shell min-h-[2400px] bg-surface-950 p-4 text-surface-50">
+				<main class="mx-auto max-w-5xl">
+					{#if mounted}
+						<GroupSocialManager slug="tempe-riders" canManageSocial={true} {group} />
+					{/if}
+				</main>
+			</div>
+		`,
+		'virtual:GroupAccountingHarness.svelte': `
+			<script>
+				import GroupAccountingPage from '/src/routes/groups/[slug]/manage/accounting/+page.svelte';
+
+				let mounted = $state(true);
+				const pageData = {
+					group: { id: 'g1', slug: 'tempe-riders', name: 'Tempe Riders' },
+					settings: { currency: 'usd', public_visibility: {}, mercury_connected: true, mercury_sync_enabled: true },
+					accounts: [],
+					entries: [],
+					feed_items: [],
+					provider_accounts: [],
+					provider_connections: [
+						{
+							id: 'conn-1',
+							provider: 'mercury',
+							status: 'active',
+							sync_status: 'succeeded',
+							last_synced_at: '2026-10-01T12:00:00.000Z'
+						}
+					],
+					sync_runs: [
+						{
+							id: 'run-1',
+							provider: 'mercury',
+							trigger: 'manual',
+							status: 'succeeded',
+							started_at: '2026-10-01T12:00:00.000Z',
+							completed_at: '2026-10-01T12:01:00.000Z',
+							inserted_count: 3,
+							updated_count: 1,
+							correction_count: 0,
+							skipped_count: 0,
+							metadata: { auto_posted_internal_transfers: 0 }
+						}
+					],
+					receipts: [],
+					audit_events: [],
+					budgets: [],
+					reconciliations: [],
+					stripe_connection: { connected: false }
+				};
+				if (typeof window !== 'undefined') {
+					window.__UNMOUNT_ACCOUNTING = () => {
+						mounted = false;
+					};
+				}
+			</script>
+
+			<div class="app-shell min-h-[2400px] bg-surface-950 p-4 text-surface-50">
+				<main class="mx-auto max-w-5xl">
+					{#if mounted}
+						<GroupAccountingPage data={pageData} form={null} />
+					{/if}
+				</main>
+			</div>
+		`,
+		'virtual:GroupNewsHarness.svelte': `
+			<script>
+				import GroupNewsPage from '/src/routes/groups/[slug]/manage/news/+page.svelte';
+
+				let mounted = $state(true);
+				const pageData = {
+					group: { id: 'g1', slug: 'tempe-riders', name: 'Tempe Riders' },
+					selectedSlug: '',
+					selectedPost: null,
+					initialValues: {},
+					deliveryByPostId: {},
+					posts: [
+						{
+							id: 'post-1',
+							slug: 'fall-kickoff',
+							title: 'Fall Ride Kickoff',
+							is_published: true,
+							published_at: '2026-10-01T12:00:00.000Z'
+						}
+					]
+				};
+				if (typeof window !== 'undefined') {
+					window.__UNMOUNT_NEWS = () => {
+						mounted = false;
+					};
+				}
+			</script>
+
+			<div class="app-shell min-h-[2400px] bg-surface-950 p-4 text-surface-50">
+				<main class="mx-auto max-w-5xl">
+					{#if mounted}
+						<GroupNewsPage data={pageData} form={null} />
+					{/if}
+				</main>
+			</div>
+		`,
 		'virtual:modal-harness-entry': `
 			import { mount } from 'svelte';
 			import '/src/app.css';
@@ -734,6 +1009,13 @@ async function startModalViteHarness() {
 			import VolunteerHostedHarness from 'virtual:VolunteerHostedHarness.svelte';
 			import VolunteerEditHarness from 'virtual:VolunteerEditHarness.svelte';
 			import LearnMediaUploaderHarness from 'virtual:LearnMediaUploaderHarness.svelte';
+			import GroupAssetShowcaseHarness from 'virtual:GroupAssetShowcaseHarness.svelte';
+			import GroupAssetsPageHarness from 'virtual:GroupAssetsPageHarness.svelte';
+			import GroupAssetManagerHarness from 'virtual:GroupAssetManagerHarness.svelte';
+			import GroupEmailCanvasHarness from 'virtual:GroupEmailCanvasHarness.svelte';
+			import GroupSocialManagerHarness from 'virtual:GroupSocialManagerHarness.svelte';
+			import GroupAccountingHarness from 'virtual:GroupAccountingHarness.svelte';
+			import GroupNewsHarness from 'virtual:GroupNewsHarness.svelte';
 
 			document.documentElement.dataset.theme = '3fp';
 			document.documentElement.classList.add('dark');
@@ -753,6 +1035,20 @@ async function startModalViteHarness() {
 				mount(CalendarDayOverflowHarness, { target });
 			} else if (window.location.pathname === '/__test/learn-media-uploader') {
 				mount(LearnMediaUploaderHarness, { target });
+			} else if (window.location.pathname === '/__test/group-asset-showcase') {
+				mount(GroupAssetShowcaseHarness, { target });
+			} else if (window.location.pathname === '/__test/group-assets-page') {
+				mount(GroupAssetsPageHarness, { target });
+			} else if (window.location.pathname === '/__test/group-asset-manager') {
+				mount(GroupAssetManagerHarness, { target });
+			} else if (window.location.pathname === '/__test/group-email-canvas') {
+				mount(GroupEmailCanvasHarness, { target });
+			} else if (window.location.pathname === '/__test/group-social-manager') {
+				mount(GroupSocialManagerHarness, { target });
+			} else if (window.location.pathname === '/__test/group-accounting') {
+				mount(GroupAccountingHarness, { target });
+			} else if (window.location.pathname === '/__test/group-news') {
+				mount(GroupNewsHarness, { target });
 			} else {
 				mount(ShareHarness, { target });
 			}
@@ -896,7 +1192,14 @@ async function startModalViteHarness() {
 				url.pathname === '/__test/volunteer-hosted' ||
 				url.pathname === '/__test/volunteer-edit' ||
 				url.pathname === '/__test/calendar-overflow' ||
-				url.pathname === '/__test/learn-media-uploader'
+				url.pathname === '/__test/learn-media-uploader' ||
+				url.pathname === '/__test/group-asset-showcase' ||
+				url.pathname === '/__test/group-assets-page' ||
+				url.pathname === '/__test/group-asset-manager' ||
+				url.pathname === '/__test/group-email-canvas' ||
+				url.pathname === '/__test/group-social-manager' ||
+				url.pathname === '/__test/group-accounting' ||
+				url.pathname === '/__test/group-news'
 			) {
 				res.statusCode = 200;
 				res.setHeader('content-type', 'text/html; charset=utf-8');
@@ -2091,5 +2394,466 @@ test('LearnMediaUploader exposes search label and filter group, updates persiste
 		);
 	} finally {
 		await context.close();
+	}
+});
+
+test('Group photo lightboxes lock scroll, dismiss only on backdrop, restore focus with fallback, and render 44px close buttons on touch devices', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+
+	const lightboxCases = [
+		{
+			label: 'GroupAssetShowcase',
+			path: '/__test/group-asset-showcase',
+			triggerName: /Dawn Rollout/i,
+			closeName: 'Close lightbox',
+			unmountFn: '__UNMOUNT_ASSET_SHOWCASE',
+			fallbackSelector: 'input[type="search"]'
+		},
+		{
+			label: 'GroupAssetsPage',
+			path: '/__test/group-assets-page',
+			triggerName: /Preview Canal Path Sunrise/i,
+			closeName: 'Close lightbox',
+			unmountFn: '__UNMOUNT_ASSETS_PAGE',
+			fallbackSelector: 'input[type="search"], button, a[href]'
+		},
+		{
+			label: 'GroupAssetManager',
+			path: '/__test/group-asset-manager',
+			triggerName: /Group Ride Start/i,
+			closeName: 'Close image preview',
+			unmountFn: '__UNMOUNT_ASSET_MANAGER',
+			fallbackSelector: 'button.tab-button'
+		}
+	];
+
+	for (const item of lightboxCases) {
+		const context = await browser.newContext({
+			viewport: { width: 390, height: 844 },
+			hasTouch: true,
+			isMobile: true
+		});
+		const page = await context.newPage();
+		try {
+			await page.goto(`${harness.origin}${item.path}`, { waitUntil: 'networkidle' });
+			await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+			await page.evaluate(() => {
+				document.documentElement.style.overflow = 'clip';
+			});
+
+			const trigger = page.getByRole('button', { name: item.triggerName }).first();
+			await trigger.click();
+			await page.waitForSelector('dialog[open]');
+
+			const metrics = await page.evaluate((closeLabel) => {
+				const dialog = /** @type {HTMLDialogElement | null} */ (
+					document.querySelector('dialog[open]')
+				);
+				const closeBtn = dialog?.querySelector(`button[aria-label="${closeLabel}"]`);
+				const btnRect = closeBtn ? closeBtn.getBoundingClientRect() : null;
+				const dialogRect = dialog ? dialog.getBoundingClientRect() : null;
+				return {
+					overflow: document.documentElement.style.overflow,
+					closeWidth: btnRect?.width ?? 0,
+					closeHeight: btnRect?.height ?? 0,
+					rect: dialogRect
+						? {
+								left: dialogRect.left,
+								top: dialogRect.top,
+								right: dialogRect.right,
+								bottom: dialogRect.bottom
+							}
+						: null
+				};
+			}, item.closeName);
+
+			assert.equal(metrics.overflow, 'hidden', `${item.label}: expected scroll lock while open`);
+			assert.ok(
+				metrics.closeWidth >= 43.5 && metrics.closeHeight >= 43.5,
+				`${item.label}: expected >=44px close button under coarse pointer, got ${metrics.closeWidth}x${metrics.closeHeight}`
+			);
+
+			if (process.env.CAPTURE_PR_SCREENSHOTS === '1' && item.label === 'GroupAssetShowcase') {
+				await page.screenshot({ path: '/tmp/group-asset-showcase-lightbox-touch.png' });
+			}
+
+			// Clicking inside dialog must not close it
+			assert.ok(metrics.rect);
+			await page.mouse.click((metrics.rect.left + metrics.rect.right) / 2, metrics.rect.top + 16);
+			assert.equal(
+				await page.locator('dialog[open]').count(),
+				1,
+				`${item.label}: clicking inside lightbox must not close it`
+			);
+
+			// Clicking outside dialog on backdrop closes it and restores overflow + focus
+			await page.mouse.click(2, 2);
+			await page.waitForSelector('dialog[open]', { state: 'hidden' });
+			assert.equal(
+				await page.evaluate(() => document.documentElement.style.overflow),
+				'clip',
+				`${item.label}: backdrop click must restore prior overflow`
+			);
+
+			// Re-open, disconnect trigger, close -> focus falls back to a connected control
+			await trigger.click();
+			await page.waitForSelector('dialog[open]');
+			if (item.label === 'GroupAssetManager') {
+				await page.evaluate(() => /** @type {any} */ (window).__REMOVE_ASSET_ITEM('m1'));
+			} else {
+				await trigger.evaluate((el) => el.remove());
+			}
+			await page.getByRole('button', { name: item.closeName }).click();
+			await page.waitForSelector('dialog[open]', { state: 'hidden' });
+			await page.waitForFunction(() =>
+				Boolean(document.activeElement && document.activeElement !== document.body)
+			);
+			const fallbackMatched = await page.evaluate(
+				(sel) => Boolean(document.activeElement?.matches(sel)),
+				item.fallbackSelector
+			);
+			assert.equal(
+				fallbackMatched,
+				true,
+				`${item.label}: expected focus fallback matching ${item.fallbackSelector}`
+			);
+
+			// Reload, re-open, unmount while open -> releases scroll lock
+			await page.goto(`${harness.origin}${item.path}`, { waitUntil: 'networkidle' });
+			await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+			await page.evaluate(() => {
+				document.documentElement.style.overflow = 'clip';
+			});
+			await page.getByRole('button', { name: item.triggerName }).first().click();
+			await page.waitForSelector('dialog[open]');
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+			await page.evaluate((fnName) => /** @type {any} */ (window)[fnName](), item.unmountFn);
+			assert.equal(
+				await page.evaluate(() => document.documentElement.style.overflow),
+				'clip',
+				`${item.label}: unmounting while open must release scroll lock`
+			);
+		} finally {
+			await context.close();
+		}
+	}
+});
+
+test('GroupEmailCanvas mobilePaletteDialog locks documentElement scroll, ignores p-4 inner-padding clicks, dismisses on backdrop, and restores focus with fallback', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+
+	const context = await browser.newContext({ viewport: { width: 375, height: 667 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(`${harness.origin}/__test/group-email-canvas`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+
+		await page.click('#open-mobile-palette-btn');
+		await page.waitForSelector('dialog#email-content-library[open]');
+
+		const openMetrics = await page.evaluate(() => {
+			const dialog = /** @type {HTMLDialogElement | null} */ (
+				document.querySelector('dialog#email-content-library')
+			);
+			const rect = dialog ? dialog.getBoundingClientRect() : null;
+			return {
+				rootOverflow: document.documentElement.style.overflow,
+				bodyOverflow: document.body.style.overflow,
+				rect: rect
+					? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+					: null
+			};
+		});
+
+		assert.equal(openMetrics.rootOverflow, 'hidden');
+		assert.equal(openMetrics.bodyOverflow, '');
+		assert.ok(openMetrics.rect);
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.screenshot({ path: '/tmp/group-email-canvas-mobile-palette.png' });
+		}
+
+		// Click inside the 16px (p-4) inner padding directly on the <dialog> element -> must NOT dismiss
+		await page.mouse.click(openMetrics.rect.left + 6, openMetrics.rect.top + 6);
+		assert.equal(
+			await page.locator('dialog#email-content-library[open]').count(),
+			1,
+			'Clicking inside mobilePaletteDialog p-4 inner padding must not dismiss the dialog'
+		);
+
+		// Click outside dialog rect on backdrop -> MUST dismiss, restore overflow, and restore focus to trigger
+		await page.mouse.click(openMetrics.rect.left + 20, Math.max(4, openMetrics.rect.top - 24));
+		await page.waitForSelector('dialog#email-content-library[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		await page.waitForFunction(() => document.activeElement?.id === 'open-mobile-palette-btn');
+
+		// Re-open, remove trigger, close -> falls back focus instead of document.body
+		await page.click('#open-mobile-palette-btn');
+		await page.waitForSelector('dialog#email-content-library[open]');
+		await page.evaluate(() => /** @type {any} */ (window).__HIDE_EMAIL_TRIGGER());
+		await page.getByRole('button', { name: 'Close content library' }).click();
+		await page.waitForSelector('dialog#email-content-library[open]', { state: 'hidden' });
+		await page.waitForFunction(() =>
+			Boolean(document.activeElement && document.activeElement !== document.body)
+		);
+
+		// Reload, open, unmount -> releases scroll lock
+		await page.goto(`${harness.origin}/__test/group-email-canvas`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+		await page.click('#open-mobile-palette-btn');
+		await page.waitForSelector('dialog#email-content-library[open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+		await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_EMAIL_CANVAS());
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+	} finally {
+		await context.close();
+	}
+});
+
+test('GroupSocialManager composerDialog locks scroll, preserves stacked ConfirmDialog scroll lock, and restores focus after unmount', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.route('**/api/groups/**', (route) => {
+			const url = route.request().url();
+			if (url.includes('/social/posts') || url.includes('/social/library')) {
+				return route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ data: [] })
+				});
+			}
+			if (url.includes('/social/comments')) {
+				return route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ data: { comments: [], total: 0 } })
+				});
+			}
+			return route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					data: {
+						accounts: [
+							{
+								id: 'acc-1',
+								platform: 'facebook',
+								status: 'active',
+								account_name: 'Tempe Riders'
+							}
+						],
+						posts: [],
+						comments: [],
+						total: 0,
+						pendingConnections: []
+					}
+				})
+			});
+		});
+
+		await page.goto(`${harness.origin}/__test/group-social-manager`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+
+		const newPostBtn = page.getByRole('button', { name: /New post|Schedule/i }).first();
+		await newPostBtn.click();
+		await page.waitForSelector('dialog.composer-dialog[open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+
+		// Make composer dirty and trigger stacked ConfirmDialog
+		const captionInput = page.locator('dialog.composer-dialog textarea').first();
+		await captionInput.fill('Drafting a weekend group ride announcement');
+		await page.keyboard.press('Escape');
+		await page.waitForSelector('dialog.confirm-dialog[open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+
+		// Clicking "Keep editing" closes ConfirmDialog while keeping composerDialog scroll lock active
+		await page.getByRole('button', { name: 'Keep editing' }).click();
+		await page.waitForSelector('dialog.confirm-dialog[open]', { state: 'hidden' });
+		assert.equal(await page.locator('dialog.composer-dialog[open]').count(), 1);
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'hidden',
+			'Stacked ConfirmDialog cancel must preserve composerDialog scroll lock'
+		);
+
+		// Clicking "Discard changes" closes both dialogs, releases scroll lock, and restores focus post-unmount
+		await page.keyboard.press('Escape');
+		await page.waitForSelector('dialog.confirm-dialog[open]');
+		await page.getByRole('button', { name: 'Discard changes' }).click();
+		await page.waitForSelector('dialog.composer-dialog', { state: 'detached' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		await page.waitForFunction(() =>
+			Boolean(document.activeElement && document.activeElement !== document.body)
+		);
+
+		// Re-open, unmount while open -> releases scroll lock
+		await newPostBtn.click();
+		await page.waitForSelector('dialog.composer-dialog[open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+		await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_SOCIAL_MANAGER());
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+	} finally {
+		await context.close();
+	}
+});
+
+test('Accounting syncDetailsDialog centers with m-auto, locks scroll, resets on close, and news deleteDialogEl falls back focus', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+
+	// 1. Accounting syncDetailsDialog
+	const accountingCtx = await browser.newContext({
+		viewport: { width: 1280, height: 800 },
+		reducedMotion: 'reduce'
+	});
+	const accountingPage = await accountingCtx.newPage();
+	try {
+		await accountingPage.goto(`${harness.origin}/__test/group-accounting`, {
+			waitUntil: 'networkidle'
+		});
+		await accountingPage.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await accountingPage.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+
+		await accountingPage
+			.getByRole('button', { name: /Bank Feeds/i })
+			.first()
+			.click();
+		await accountingPage.locator('button[aria-expanded]').first().click();
+		const detailsBtn = accountingPage.getByRole('button', { name: /View details/i }).first();
+		await detailsBtn.waitFor({ state: 'visible' });
+		await detailsBtn.click();
+		await accountingPage.waitForSelector('dialog[open]');
+
+		const metrics = await accountingPage.evaluate(() => {
+			const dialog = /** @type {HTMLDialogElement | null} */ (
+				document.querySelector('dialog[open]')
+			);
+			const rect = dialog ? dialog.getBoundingClientRect() : null;
+			return {
+				overflow: document.documentElement.style.overflow,
+				rect: rect
+					? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+					: null,
+				viewportWidth: window.innerWidth,
+				viewportHeight: window.innerHeight
+			};
+		});
+
+		assert.equal(metrics.overflow, 'hidden');
+		assert.ok(metrics.rect);
+		const centerX = (metrics.rect.left + metrics.rect.right) / 2;
+		const centerY = (metrics.rect.top + metrics.rect.bottom) / 2;
+		assert.ok(
+			Math.abs(centerX - metrics.viewportWidth / 2) <= 2,
+			`Expected syncDetailsDialog horizontally centered (centerX=${centerX}, vw=${metrics.viewportWidth})`
+		);
+		assert.ok(
+			Math.abs(centerY - metrics.viewportHeight / 2) <= 2,
+			`Expected syncDetailsDialog vertically centered (centerY=${centerY}, vh=${metrics.viewportHeight})`
+		);
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await accountingPage.screenshot({ path: '/tmp/accounting-sync-details-dialog-centered.png' });
+		}
+
+		// Backdrop click closes dialog, clears selectedSyncRun, restores overflow and focus
+		await accountingPage.mouse.click(4, 4);
+		await accountingPage.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(
+			await accountingPage.evaluate(() => document.documentElement.style.overflow),
+			'clip'
+		);
+		assert.equal(
+			await accountingPage.locator('#provider-sync-dialog-title').count(),
+			0,
+			'Expected onclose to clear selectedSyncRun'
+		);
+		await accountingPage.waitForFunction(
+			() => document.activeElement?.getAttribute('aria-haspopup') === 'dialog'
+		);
+
+		// Unmounting while open releases scroll lock
+		await detailsBtn.click();
+		await accountingPage.waitForSelector('dialog[open]');
+		assert.equal(
+			await accountingPage.evaluate(() => document.documentElement.style.overflow),
+			'hidden'
+		);
+		await accountingPage.evaluate(() => /** @type {any} */ (window).__UNMOUNT_ACCOUNTING());
+		assert.equal(
+			await accountingPage.evaluate(() => document.documentElement.style.overflow),
+			'clip'
+		);
+	} finally {
+		await accountingCtx.close();
+	}
+
+	// 2. News deleteDialogEl
+	const newsCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const newsPage = await newsCtx.newPage();
+	try {
+		await newsPage.goto(`${harness.origin}/__test/group-news`, { waitUntil: 'networkidle' });
+		await newsPage.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await newsPage.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+
+		const deleteBtn = newsPage.getByRole('button', { name: /Delete/i }).first();
+		await deleteBtn.click();
+		await newsPage.waitForSelector('dialog[open]');
+		assert.equal(await newsPage.evaluate(() => document.documentElement.style.overflow), 'hidden');
+
+		// Backdrop click closes and restores overflow + trigger focus
+		await newsPage.mouse.click(4, 4);
+		await newsPage.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(await newsPage.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+		// Re-open, remove trigger button (simulating deletion), close -> focus falls back
+		await deleteBtn.click();
+		await newsPage.waitForSelector('dialog[open]');
+		await deleteBtn.evaluate((el) => el.remove());
+		await newsPage.locator('dialog[open]').getByRole('button', { name: 'Cancel' }).click();
+		await newsPage.waitForSelector('dialog[open]', { state: 'hidden' });
+		await newsPage.waitForFunction(() =>
+			Boolean(document.activeElement && document.activeElement !== document.body)
+		);
+
+		// Reload, open, unmount -> releases scroll lock
+		await newsPage.goto(`${harness.origin}/__test/group-news`, { waitUntil: 'networkidle' });
+		await newsPage.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await newsPage.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+		await newsPage
+			.getByRole('button', { name: /Delete/i })
+			.first()
+			.click();
+		await newsPage.waitForSelector('dialog[open]');
+		assert.equal(await newsPage.evaluate(() => document.documentElement.style.overflow), 'hidden');
+		await newsPage.evaluate(() => /** @type {any} */ (window).__UNMOUNT_NEWS());
+		assert.equal(await newsPage.evaluate(() => document.documentElement.style.overflow), 'clip');
+	} finally {
+		await newsCtx.close();
 	}
 });
