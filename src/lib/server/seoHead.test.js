@@ -342,7 +342,7 @@ test('SSR head parity on homepage (+page.svelte) with and without hero preload',
 	assert.ok(preload);
 	assert.equal(preload.attribs.as, 'image');
 	assert.equal(preload.attribs.fetchpriority, 'high');
-	assert.equal(preload.attribs.imagesizes, '100vw');
+	assert.equal(preload.attribs.imagesizes, '(min-width: 1024px) 50vw, 100vw');
 	assert.match(preload.attribs.imagesrcset, /768w.*1200w/);
 	assert.equal(findMetaContent(tags, 'property', 'og:type'), 'website');
 	assert.equal(findMetaContent(tags, 'property', 'og:site_name'), '3 Feet Please');
