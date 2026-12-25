@@ -1,0 +1,456 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { test } from 'node:test';
+
+const ROOT_DIR = resolve(import.meta.dirname, '../../..');
+
+/**
+ * @param {string} relativePath
+ */
+function readRepoFile(relativePath) {
+	return readFileSync(resolve(ROOT_DIR, relativePath), 'utf8');
+}
+
+/**
+ * Parse `--color-<name>: oklch(L% C Hdeg|none);` definitions from src/3fp.css.
+ * @param {string} css
+ * @returns {Record<string, [number, number, number]>} linear sRGB triples in [0, 1]
+ */
+function parseThemeLinearRgb(css) {
+	/** @type {Record<string, [number, number, number]>} */
+	const tokens = {};
+	const pattern =
+		/--color-([a-z]+-\d+):\s*oklch\(\s*([\d.]+)%\s+([\d.]+)\s+(none|[\d.]+deg)\s*\);/g;
+
+	for (const match of css.matchAll(pattern)) {
+		const [, name, lightnessPct, chromaStr, hueStr] = match;
+		const L = Number.parseFloat(lightnessPct) / 100;
+		const C = Number.parseFloat(chromaStr);
+		const H = hueStr === 'none' ? 0 : Number.parseFloat(hueStr);
+		const hueRad = (H * Math.PI) / 180;
+		const a = C * Math.cos(hueRad);
+		const b = C * Math.sin(hueRad);
+
+		const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+		const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+		const s_ = L - 0.0894841775 * a - 1.291485548 * b;
+
+		const l = l_ ** 3;
+		const m = m_ ** 3;
+		const s = s_ ** 3;
+
+		const r = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+		const g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+		const bl = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
+
+		tokens[name] = [
+			Math.max(0, Math.min(1, r)),
+			Math.max(0, Math.min(1, g)),
+			Math.max(0, Math.min(1, bl))
+		];
+	}
+
+	return tokens;
+}
+
+/**
+ * @param {number} c
+ */
+function linearToSrgb(c) {
+	return c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055;
+}
+
+/**
+ * @param {number} c
+ */
+function srgbToLinear(c) {
+	return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
+
+/**
+ * Composite foreground over opaque background in sRGB space and return linear sRGB.
+ * @param {[number, number, number]} fg
+ * @param {[number, number, number]} bg
+ * @param {number} alpha
+ * @returns {[number, number, number]}
+ */
+function compositeOver(fg, bg, alpha) {
+	return [
+		srgbToLinear(linearToSrgb(fg[0]) * alpha + linearToSrgb(bg[0]) * (1 - alpha)),
+		srgbToLinear(linearToSrgb(fg[1]) * alpha + linearToSrgb(bg[1]) * (1 - alpha)),
+		srgbToLinear(linearToSrgb(fg[2]) * alpha + linearToSrgb(bg[2]) * (1 - alpha))
+	];
+}
+
+/**
+ * @param {[number, number, number]} rgb
+ */
+function relativeLuminance([r, g, b]) {
+	return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/**
+ * @param {[number, number, number]} c1
+ * @param {[number, number, number]} c2
+ */
+function contrastRatio(c1, c2) {
+	const l1 = relativeLuminance(c1);
+	const l2 = relativeLuminance(c2);
+	return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+/**
+ * @param {string} source
+ * @param {string} needle
+ * @param {number} before
+ * @param {number} after
+ */
+function sliceAround(source, needle, before = 200, after = 260) {
+	const idx = source.indexOf(needle);
+	assert.ok(idx >= 0, `Expected to find ${JSON.stringify(needle)}`);
+	return source.slice(Math.max(0, idx - before), idx + after);
+}
+
+test('src/3fp.css theme tokens meet WCAG 2.1 AA contrast for all light/dark replacement pairs', () => {
+	const tokens = parseThemeLinearRgb(readRepoFile('src/3fp.css'));
+	const white = /** @type {[number, number, number]} */ ([1, 1, 1]);
+
+	/**
+	 * @param {string} name
+	 */
+	const color = (name) => {
+		const value = tokens[name];
+		assert.ok(value, `Missing color token --color-${name} in src/3fp.css`);
+		return value;
+	};
+
+	const lightSurfaceCard = color('surface-100');
+	const darkSurfaceCard = color('surface-900');
+	const lightPrimaryTonal = color('primary-50');
+	const darkPrimaryTonal = color('primary-950');
+	const lightSuccessTonal = color('success-50');
+	const darkSuccessTonal = color('success-950');
+
+	/** @type {Array<{ label: string, fg: [number, number, number], bg: [number, number, number], min: number }>} */
+	const pairs = [
+		// Public financial report summary cards & notes
+		{
+			label: 'Net position total (light)',
+			fg: color('surface-950'),
+			bg: lightSurfaceCard,
+			min: 4.5
+		},
+		{ label: 'Net position total (dark)', fg: color('primary-500'), bg: darkSurfaceCard, min: 4.5 },
+		{
+			label: 'Net position wallet icon (light)',
+			fg: color('primary-950'),
+			bg: lightPrimaryTonal,
+			min: 3.0
+		},
+		{
+			label: 'Net position wallet icon (dark)',
+			fg: color('primary-500'),
+			bg: darkPrimaryTonal,
+			min: 3.0
+		},
+		{ label: 'Money in label (light)', fg: color('success-900'), bg: lightSuccessTonal, min: 4.5 },
+		{ label: 'Money in label (dark)', fg: color('success-300'), bg: darkSuccessTonal, min: 4.5 },
+		{
+			label: 'Money in total & icon (light)',
+			fg: color('success-900'),
+			bg: lightSuccessTonal,
+			min: 4.5
+		},
+		{
+			label: 'Money in total & icon (dark)',
+			fg: color('success-400'),
+			bg: darkSuccessTonal,
+			min: 4.5
+		},
+		{
+			label: 'Money out label/total/icon (light)',
+			fg: color('error-800'),
+			bg: lightSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'Money out label/total/icon (dark)',
+			fg: color('error-400'),
+			bg: darkSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: "Publisher's Notes icon (light)",
+			fg: color('primary-950'),
+			bg: lightSurfaceCard,
+			min: 3.0
+		},
+		{
+			label: "Publisher's Notes icon (dark)",
+			fg: color('primary-500'),
+			bg: darkSurfaceCard,
+			min: 3.0
+		},
+
+		// Accounting links, bank feed amounts, and summary/empty-state icons
+		{
+			label: 'Accounting link (light)',
+			fg: color('secondary-700'),
+			bg: lightSurfaceCard,
+			min: 4.5
+		},
+		{ label: 'Accounting link (dark)', fg: color('primary-500'), bg: darkSurfaceCard, min: 4.5 },
+		{
+			label: 'Bank feed positive amount (light)',
+			fg: color('success-900'),
+			bg: lightSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'Bank feed positive amount (dark)',
+			fg: color('success-400'),
+			bg: darkSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'Bank feed negative amount (light)',
+			fg: color('error-800'),
+			bg: lightSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'Bank feed negative amount (dark)',
+			fg: color('error-400'),
+			bg: darkSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'Accounting Net position icon tile (light)',
+			fg: color('primary-950'),
+			bg: compositeOver(color('primary-500'), lightSurfaceCard, 0.1),
+			min: 3.0
+		},
+		{
+			label: 'Accounting Net position icon tile (dark)',
+			fg: color('primary-500'),
+			bg: compositeOver(color('primary-500'), darkSurfaceCard, 0.2),
+			min: 3.0
+		},
+		{
+			label: 'Accounting Money in icon tile (light)',
+			fg: color('success-900'),
+			bg: compositeOver(color('success-500'), lightSurfaceCard, 0.1),
+			min: 3.0
+		},
+		{
+			label: 'Accounting Money in icon tile (dark)',
+			fg: color('success-400'),
+			bg: compositeOver(color('success-500'), darkSurfaceCard, 0.2),
+			min: 3.0
+		},
+		{
+			label: 'Accounting Money out icon tile (light)',
+			fg: color('warning-900'),
+			bg: compositeOver(color('warning-500'), lightSurfaceCard, 0.1),
+			min: 3.0
+		},
+		{
+			label: 'Accounting Money out icon tile (dark)',
+			fg: color('warning-400'),
+			bg: compositeOver(color('warning-500'), darkSurfaceCard, 0.2),
+			min: 3.0
+		},
+
+		// HostOrganizationSelector inactive status legend
+		{
+			label: 'HostOrganizationSelector legend (light surface-100)',
+			fg: color('surface-700'),
+			bg: lightSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'HostOrganizationSelector legend (light surface-50)',
+			fg: color('surface-700'),
+			bg: color('surface-50'),
+			min: 4.5
+		},
+		{
+			label: 'HostOrganizationSelector legend (dark surface-900)',
+			fg: color('surface-300'),
+			bg: darkSurfaceCard,
+			min: 4.5
+		},
+
+		// Membership Change Tier heading inside dark .active-membership-card
+		{ label: 'Change Tier heading on dark card', fg: white, bg: darkSurfaceCard, min: 4.5 },
+
+		// GroupEmailCanvas focus & selected rings on #ffffff preview card
+		{
+			label: 'GroupEmailCanvas focus-visible ring on #ffffff',
+			fg: color('surface-950'),
+			bg: white,
+			min: 3.0
+		},
+		{
+			label: 'GroupEmailCanvas selected ring on #ffffff',
+			fg: color('secondary-600'),
+			bg: white,
+			min: 3.0
+		}
+	];
+
+	// ManageCardHeader TONE_STYLES across both plain cards and bg-*-500/15 tiles in light & dark
+	const headerTones = [
+		{ name: 'primary', light: 'primary-950', dark: 'primary-500', tint: 'primary-500' },
+		{ name: 'secondary', light: 'secondary-700', dark: 'secondary-300', tint: 'secondary-500' },
+		{ name: 'tertiary', light: 'tertiary-700', dark: 'tertiary-400', tint: 'tertiary-500' },
+		{ name: 'warning', light: 'warning-900', dark: 'warning-400', tint: 'warning-500' },
+		{ name: 'success', light: 'success-900', dark: 'success-400', tint: 'success-500' },
+		{ name: 'muted', light: 'surface-700', dark: 'surface-300', tint: 'surface-500' }
+	];
+
+	for (const tone of headerTones) {
+		pairs.push(
+			{
+				label: `ManageCardHeader ${tone.name} plain (light)`,
+				fg: color(tone.light),
+				bg: lightSurfaceCard,
+				min: 3.0
+			},
+			{
+				label: `ManageCardHeader ${tone.name} tile (light)`,
+				fg: color(tone.light),
+				bg: compositeOver(color(tone.tint), lightSurfaceCard, 0.15),
+				min: 3.0
+			},
+			{
+				label: `ManageCardHeader ${tone.name} plain (dark)`,
+				fg: color(tone.dark),
+				bg: darkSurfaceCard,
+				min: 3.0
+			},
+			{
+				label: `ManageCardHeader ${tone.name} tile (dark)`,
+				fg: color(tone.dark),
+				bg: compositeOver(color(tone.tint), darkSurfaceCard, 0.15),
+				min: 3.0
+			}
+		);
+	}
+
+	for (const pair of pairs) {
+		const ratio = contrastRatio(pair.fg, pair.bg);
+		assert.ok(
+			ratio >= pair.min,
+			`${pair.label} contrast ${ratio.toFixed(2)}:1 is below required ${pair.min}:1`
+		);
+	}
+});
+
+test('public financial report page uses light-safe contrast pairs on summary cards and notes header', () => {
+	const reportPage = readRepoFile('src/routes/groups/[slug]/reports/[reportSlug]/+page.svelte');
+
+	const netPosition = sliceAround(reportPage, 'Net position', 40, 520);
+	assert.match(netPosition, /text-surface-950\b[^"]*dark:text-primary-500/);
+	assert.match(netPosition, /<IconWallet[^>]*text-primary-950\b[^"]*dark:text-primary-500/);
+	assert.doesNotMatch(netPosition, /(?<!dark:)text-primary-500\b/);
+
+	const moneyIn = sliceAround(reportPage, 'Money in', 120, 420);
+	assert.match(moneyIn, /text-success-900\b[^"]*dark:text-success-300/);
+	assert.match(moneyIn, /text-success-900\b[^"]*dark:text-success-400/);
+	assert.match(moneyIn, /<IconTrendingUp[^>]*text-success-900\b[^"]*dark:text-success-400/);
+	assert.doesNotMatch(moneyIn, /text-success-600-400|(?<!dark:)text-success-500\b/);
+
+	const moneyOut = sliceAround(reportPage, 'Money out', 120, 420);
+	assert.match(moneyOut, /text-error-800\b[^"]*dark:text-error-400/);
+	assert.match(moneyOut, /<IconTrendingDown[^>]*text-error-800\b[^"]*dark:text-error-400/);
+	assert.doesNotMatch(moneyOut, /(?<!dark:)text-error-500\b/);
+
+	const notesHeader = sliceAround(reportPage, "Publisher's Notes", 220, 120);
+	assert.match(notesHeader, /text-primary-950\b[^"]*dark:text-primary-500/);
+	assert.doesNotMatch(notesHeader, /(?<!dark:)text-primary-500\b/);
+});
+
+test('accounting page and ManageCardHeader use light-safe contrast tokens for links, amounts, and icons', () => {
+	const accounting = readRepoFile('src/routes/groups/[slug]/manage/accounting/+page.svelte');
+	const cardHeader = readRepoFile('src/lib/components/groups/ManageCardHeader.svelte');
+
+	const stripePricing = sliceAround(accounting, 'View Stripe pricing', 220, 80);
+	assert.match(stripePricing, /text-secondary-700\b[^"]*dark:text-primary-500/);
+	assert.doesNotMatch(stripePricing, /(?<!dark:)text-primary-500\b/);
+
+	const publicLink = sliceAround(accounting, '<span>Public link</span>', 260, 80);
+	assert.match(publicLink, /text-secondary-700\b[^"]*dark:text-primary-500/);
+	assert.doesNotMatch(publicLink, /(?<!dark:)text-primary-500\b/);
+
+	const bankAmount = sliceAround(accounting, "item.amount_cents >= 0 ? '+' : ''", 240, 80);
+	assert.match(bankAmount, /'text-success-900 dark:text-success-400'/);
+	assert.match(bankAmount, /'text-error-800 dark:text-error-400'/);
+	assert.doesNotMatch(bankAmount, /'text-success-500'|'text-error-500'/);
+
+	const summaryIcons = sliceAround(accounting, '<IconBanknote class="h-6 w-6" />', 220, 1750);
+	assert.match(summaryIcons, /text-primary-950\b[^"]*dark:text-primary-500/);
+	assert.match(summaryIcons, /text-success-900\b[^"]*dark:text-success-400/);
+	assert.match(summaryIcons, /text-warning-900\b[^"]*dark:text-warning-400/);
+	assert.doesNotMatch(
+		summaryIcons,
+		/(?<!dark:)text-primary-500\b|(?<!dark:)text-success-500\b|(?<!dark:)text-warning-500\b/
+	);
+
+	const caughtUpSmall = sliceAround(accounting, 'No transaction items need review.', 320, 40);
+	assert.match(caughtUpSmall, /text-success-900\b[^"]*dark:text-success-400/);
+	assert.doesNotMatch(caughtUpSmall, /(?<!dark:)text-success-500\b/);
+
+	const caughtUpLarge = sliceAround(accounting, 'No bank feeds need review.', 320, 40);
+	assert.match(caughtUpLarge, /text-success-900\b[^"]*dark:text-success-400/);
+	assert.doesNotMatch(caughtUpLarge, /(?<!dark:)text-success-500\b/);
+
+	assert.match(
+		cardHeader,
+		/primary:\s*\{\s*tile:\s*'bg-primary-500\/15 text-primary-950 dark:text-primary-500',\s*plain:\s*'text-primary-950 dark:text-primary-500'/s
+	);
+	assert.match(
+		cardHeader,
+		/secondary:\s*\{\s*tile:\s*'bg-secondary-500\/15 text-secondary-700 dark:text-secondary-300',\s*plain:\s*'text-secondary-700 dark:text-secondary-300'/s
+	);
+	assert.match(
+		cardHeader,
+		/tertiary:\s*\{\s*tile:\s*'bg-tertiary-500\/15 text-tertiary-700 dark:text-tertiary-400',\s*plain:\s*'text-tertiary-700 dark:text-tertiary-400'/s
+	);
+	assert.match(
+		cardHeader,
+		/warning:\s*\{\s*tile:\s*'bg-warning-500\/15 text-warning-900 dark:text-warning-400',\s*plain:\s*'text-warning-900 dark:text-warning-400'/s
+	);
+	assert.match(
+		cardHeader,
+		/success:\s*\{\s*tile:\s*'bg-success-500\/15 text-success-900 dark:text-success-400',\s*plain:\s*'text-success-900 dark:text-success-400'/s
+	);
+	assert.match(
+		cardHeader,
+		/muted:\s*\{\s*tile:\s*'bg-surface-500\/15 text-surface-700 dark:text-surface-300',\s*plain:\s*'text-surface-700 dark:text-surface-300'/s
+	);
+});
+
+test('HostOrganizationSelector, membership Change Tier heading, and GroupEmailCanvas use accessible contrast tokens', () => {
+	const hostSelector = readRepoFile('src/lib/components/groups/HostOrganizationSelector.svelte');
+	const membership = readRepoFile('src/routes/groups/[slug]/membership/+page.svelte');
+	const emailCanvas = readRepoFile('src/lib/components/groups/GroupEmailCanvas.svelte');
+
+	const legend = sliceAround(hostSelector, 'statusLegendItems as item', 80, 420);
+	assert.match(legend, /text-surface-700-300/);
+	assert.doesNotMatch(legend, /\btext-surface-300\b/);
+
+	const changeTier = sliceAround(membership, 'change-tiers-section', 40, 200);
+	assert.match(changeTier, /<h3 class="h3 change-tiers-title">Change Tier<\/h3>/);
+	assert.match(membership, /\.change-tiers-title\s*\{[^}]*color:\s*white;/s);
+
+	const blockButton = sliceAround(emailCanvas, 'data-email-block-id={block.id}', 680, 80);
+	assert.match(blockButton, /focus-visible:ring-surface-950/);
+	assert.match(blockButton, /focus-visible:outline-surface-950/);
+	assert.match(blockButton, /ring-secondary-600/);
+	assert.doesNotMatch(
+		blockButton,
+		/focus-visible:ring-primary-500|focus-visible:outline-primary-500|(?<!hover:)ring-primary-500(?!\/)/
+	);
+});

@@ -24,28 +24,28 @@
 
 	const TONE_STYLES = {
 		primary: {
-			tile: 'bg-primary-500/15 text-primary-500',
-			plain: 'text-primary-500'
+			tile: 'bg-primary-500/15 text-primary-950 dark:text-primary-500',
+			plain: 'text-primary-950 dark:text-primary-500'
 		},
 		secondary: {
-			tile: 'bg-secondary-500/15 text-secondary-400',
-			plain: 'text-secondary-500'
+			tile: 'bg-secondary-500/15 text-secondary-700 dark:text-secondary-300',
+			plain: 'text-secondary-700 dark:text-secondary-300'
 		},
 		tertiary: {
-			tile: 'bg-tertiary-500/15 text-tertiary-400',
-			plain: 'text-tertiary-500'
+			tile: 'bg-tertiary-500/15 text-tertiary-700 dark:text-tertiary-400',
+			plain: 'text-tertiary-700 dark:text-tertiary-400'
 		},
 		warning: {
-			tile: 'bg-warning-500/15 text-warning-400',
-			plain: 'text-warning-500'
+			tile: 'bg-warning-500/15 text-warning-900 dark:text-warning-400',
+			plain: 'text-warning-900 dark:text-warning-400'
 		},
 		success: {
-			tile: 'bg-success-500/15 text-success-400',
-			plain: 'text-success-500'
+			tile: 'bg-success-500/15 text-success-900 dark:text-success-400',
+			plain: 'text-success-900 dark:text-success-400'
 		},
 		muted: {
-			tile: 'bg-surface-500/15 text-surface-400',
-			plain: 'text-surface-400'
+			tile: 'bg-surface-500/15 text-surface-700 dark:text-surface-300',
+			plain: 'text-surface-700 dark:text-surface-300'
 		}
 	};
 

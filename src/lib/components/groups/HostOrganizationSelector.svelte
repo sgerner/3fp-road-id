@@ -467,7 +467,7 @@
 						<span>{item.label}</span>
 					</span>
 				{:else}
-					<span class="text-surface-300 inline-flex items-center gap-1.5">
+					<span class="text-surface-700-300 inline-flex items-center gap-1.5">
 						<span aria-hidden="true" class="inline-block h-2.5 w-2.5 shrink-0 {item.markerClass}"
 						></span>
 						<span>{item.label}</span>

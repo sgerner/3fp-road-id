@@ -2378,7 +2378,7 @@
 			<!-- Tier Selection for Change -->
 			{#if flowModel.shouldShowChangeTier}
 				<div class="change-tiers-section">
-					<h3 class="h3">Change Tier</h3>
+					<h3 class="h3 change-tiers-title">Change Tier</h3>
 					<p class="change-tiers-subtitle">
 						{canScheduleTierChangeAtRenewal
 							? 'Select a different tier for your next billing cycle'
