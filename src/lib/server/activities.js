@@ -259,6 +259,9 @@ export async function refreshActivityNextOccurrence(supabase, activityEventId) {
 	if (updateError) throw updateError;
 }
 
+// Keeps the `in` filter's URL short.
+const OCCURRENCE_ID_BATCH_SIZE = 100;
+
 async function fetchPagedMaintenanceRows(buildPageQuery) {
 	const rows = [];
 	let offset = 0;
@@ -276,6 +279,36 @@ async function fetchPagedMaintenanceRows(buildPageQuery) {
 	}
 
 	return rows;
+}
+
+// Loads every future occurrence for the given series. A truncated result would look like
+// missing occurrences and fail the run on duplicate inserts, so page until a page comes
+// back empty: that holds whatever row cap PostgREST applies, with no safety ceiling.
+async function fetchFutureOccurrencesByActivityId(supabase, activityIds, fromIso) {
+	const byActivityId = new Map();
+	for (let index = 0; index < activityIds.length; index += OCCURRENCE_ID_BATCH_SIZE) {
+		const chunkIds = activityIds.slice(index, index + OCCURRENCE_ID_BATCH_SIZE);
+		for (let offset = 0; ;) {
+			const { data, error } = await supabase
+				.from('activity_occurrences')
+				.select('activity_event_id,starts_at,ends_at,status')
+				.in('activity_event_id', chunkIds)
+				.gte('starts_at', fromIso)
+				.order('activity_event_id', { ascending: true })
+				.order('starts_at', { ascending: true })
+				.range(offset, offset + RIDES_CHUNK_SIZE - 1);
+			if (error) throw error;
+			const batch = asArray(data);
+			if (!batch.length) break;
+			for (const row of batch) {
+				const activityId = String(row.activity_event_id);
+				if (!byActivityId.has(activityId)) byActivityId.set(activityId, []);
+				byActivityId.get(activityId).push(row);
+			}
+			offset += batch.length;
+		}
+	}
+	return byActivityId;
 }
 
 function pickEarliestScheduledOccurrence(occurrences, nowEpoch) {
@@ -373,6 +406,12 @@ export async function maintainRecurringRideOccurrences(supabase, { now = new Dat
 		}
 	}
 
+	const futureByActivityId = await fetchFutureOccurrencesByActivityId(
+		supabase,
+		openActivityIds,
+		nowIso
+	);
+
 	for (const rule of openEndedRules) {
 		const activity = Array.isArray(rule?.activity) ? rule.activity[0] : rule?.activity;
 		if (!activity?.id) continue;
@@ -385,15 +424,7 @@ export async function maintainRecurringRideOccurrences(supabase, { now = new Dat
 		});
 		if (!desiredFuture.length) continue;
 
-		const { data: existingRows, error: existingError } = await supabase
-			.from('activity_occurrences')
-			.select('id,starts_at,ends_at,status,is_generated')
-			.eq('activity_event_id', activity.id)
-			.gte('starts_at', nowIso)
-			.order('starts_at', { ascending: true });
-		if (existingError) throw existingError;
-
-		const existingFuture = asArray(existingRows);
+		const existingFuture = futureByActivityId.get(String(activity.id)) ?? [];
 		const existingStartKeys = new Set(
 			existingFuture.map((row) => normalizeOccurrenceStartKey(row.starts_at)).filter(Boolean)
 		);
@@ -427,6 +458,7 @@ export async function maintainRecurringRideOccurrences(supabase, { now = new Dat
 				status: 'scheduled'
 			}))
 		];
+		futureByActivityId.set(String(activity.id), combinedFuture);
 		const earliestScheduled = pickEarliestScheduledOccurrence(combinedFuture, nowEpoch);
 		if (earliestScheduled) {
 			const currentStartKey = normalizeOccurrenceStartKey(activity.next_occurrence_start);

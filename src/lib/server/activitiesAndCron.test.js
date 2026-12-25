@@ -1990,3 +1990,43 @@ test('PUT /api/rides/[rideId] updates templates by UUID without cascading delive
 	assert.equal(globalThis.__activitiesTestHarness.sentEmails[1].to, 'blair@3fp.org');
 	assert.match(globalThis.__activitiesTestHarness.sentEmails[1].subject, /Updated Reminder:/);
 });
+
+test('ride maintenance pages occurrences past a PostgREST row cap without inserting duplicates', async () => {
+	const rideIds = ['ride-a', 'ride-b'];
+	const tables = {
+		activity_events: rideIds.map((id) => ({
+			id,
+			activity_type: 'ride',
+			status: 'published',
+			timezone: 'America/Phoenix',
+			starts_at: '2027-01-02T15:00:00.000Z',
+			ends_at: '2027-01-02T17:00:00.000Z'
+		})),
+		activity_recurrence_rules: rideIds.map((id) => ({
+			activity_event_id: id,
+			frequency: 'weekly',
+			interval_count: 1,
+			by_weekdays: [6],
+			starts_on: '2027-01-02',
+			until_on: null
+		}))
+	};
+	const now = new Date('2027-01-01T00:00:00.000Z');
+	const supabase = createInMemorySupabase({ role: 'service_role', tables });
+	const first = await maintainRecurringRideOccurrences(supabase, { now });
+	assert.ok(first.insertedOccurrences > 100);
+
+	// Cap every response well below the page size, as a smaller db-max-rows would.
+	const uncappedFrom = supabase.from.bind(supabase);
+	supabase.from = (table) => {
+		const builder = uncappedFrom(table);
+		const range = builder.range;
+		builder.range = (from, to) => range(from, Math.min(to, from + 9));
+		return builder;
+	};
+	supabase.queryLog.length = 0;
+	const second = await maintainRecurringRideOccurrences(supabase, { now });
+	assert.equal(second.insertedOccurrences, 0);
+	assert.equal(supabase.store.activity_occurrences.length, first.insertedOccurrences);
+	assert.ok(supabase.queryLog.filter((q) => q.table === 'activity_occurrences').length > 10);
+});
