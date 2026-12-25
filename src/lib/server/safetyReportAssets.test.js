@@ -48,3 +48,17 @@ test('all pages of a design share the same downloadable files and template', () 
 	}
 	assert.equal(sets.size, report.meta.campaignAssetCount);
 });
+
+test('the /learn campaign posters have small thumbnails', () => {
+	const gallery = report.campaignGallery;
+	// Mirrors the three posters chosen in src/routes/learn/+page.server.js.
+	const posters = [
+		gallery.find((item) => item.id === '01-give-people-space-poster-v9-page-01'),
+		gallery.find((item) => item.campaign === '03-a-person-on-a-bike' && item.kind === 'poster'),
+		gallery.find((item) => item.campaign === '05-light-the-ride' && item.kind === 'poster')
+	];
+	for (const poster of posters) {
+		const thumb = poster.src.replace('/campaigns/', '/campaigns/thumbs/');
+		assert.ok(fs.statSync(new URL(thumb.slice(1), staticRoot)).size < 60_000, thumb);
+	}
+});

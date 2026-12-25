@@ -441,8 +441,10 @@
 				>
 					{#each report.posters as poster, i (poster.id)}
 						<img
-							src={poster.src}
+							src={poster.src.replace('/campaigns/', '/campaigns/thumbs/')}
 							alt={poster.alt}
+							width="440"
+							height="570"
 							loading="lazy"
 							decoding="async"
 							class={`border-surface-50 absolute aspect-[8.5/11] w-[46%] border-4 object-cover shadow-2xl transition hover:z-10 hover:rotate-0 ${
