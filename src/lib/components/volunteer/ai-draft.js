@@ -446,6 +446,8 @@ const APPLIED_FINGERPRINT_CONFLICT_MESSAGE =
 
 /**
  * @typedef {{
+ *   type?: string;
+ *   delta?: number | null;
  *   shallow?: boolean;
  *   willUnload?: boolean;
  *   from?: { url?: URL | { origin?: string; pathname?: string; search?: string } | null } | null;
@@ -470,6 +472,7 @@ function resolveVolunteerNavigationTarget(url) {
  * @param {{
  *   isDirty: boolean | (() => boolean);
  *   navigate: (target: string) => unknown | Promise<unknown>;
+ *   traverseHistory?: (delta: number) => unknown | Promise<unknown>;
  *   onOpenChange?: (open: boolean) => void;
  *   ignoreSearch?: boolean;
  * }} options
@@ -477,12 +480,16 @@ function resolveVolunteerNavigationTarget(url) {
 export function createVolunteerDirtyNavigationGuard({
 	isDirty,
 	navigate,
+	traverseHistory = typeof window === 'undefined' ? undefined : (delta) => window.history.go(delta),
 	onOpenChange,
 	ignoreSearch = false
 }) {
-	/** @type {string | null} */
-	let pendingTarget = null;
-	let bypassNextNavigation = false;
+	/** @type {{ kind: 'goto'; target: string; delta: null } | { kind: 'history'; target: string | null; delta: number } | null} */
+	let pendingNavigation = null;
+	/** @type {'goto' | 'history' | null} */
+	let bypassMode = null;
+	/** @type {number | null} */
+	let bypassDelta = null;
 
 	/**
 	 * @param {boolean} nextOpen
@@ -496,9 +503,21 @@ export function createVolunteerDirtyNavigationGuard({
 	 * @returns {boolean} True when navigation was intercepted and cancelled.
 	 */
 	function handleBeforeNavigate(navigation) {
-		if (bypassNextNavigation) {
-			bypassNextNavigation = false;
+		if (bypassMode === 'goto') {
+			bypassMode = null;
+			bypassDelta = null;
 			return false;
+		}
+		if (bypassMode === 'history') {
+			const expectedDelta = bypassDelta;
+			bypassMode = null;
+			bypassDelta = null;
+			if (
+				navigation?.type === 'popstate' &&
+				(navigation.delta == null || navigation.delta === expectedDelta)
+			) {
+				return false;
+			}
 		}
 		const dirty = typeof isDirty === 'function' ? isDirty() : Boolean(isDirty);
 		if (!dirty) return false;
@@ -510,31 +529,66 @@ export function createVolunteerDirtyNavigationGuard({
 			return false;
 		}
 		const target = resolveVolunteerNavigationTarget(navigation?.to?.url);
-		if (!target) return false;
+		const isHistoryTraversal =
+			navigation?.type === 'popstate' &&
+			typeof navigation.delta === 'number' &&
+			Number.isInteger(navigation.delta) &&
+			navigation.delta !== 0;
+		if (!isHistoryTraversal && !target) return false;
 		navigation?.cancel?.();
-		pendingTarget = target;
+		pendingNavigation = isHistoryTraversal
+			? {
+					kind: 'history',
+					delta: /** @type {number} */ (navigation.delta),
+					target
+				}
+			: {
+					kind: 'goto',
+					delta: null,
+					target: /** @type {string} */ (target)
+				};
 		setOpen(true);
 		return true;
 	}
 
 	function cancelLeave() {
-		pendingTarget = null;
+		pendingNavigation = null;
 		setOpen(false);
 	}
 
 	async function confirmLeave() {
-		const target = pendingTarget;
-		pendingTarget = null;
-		if (!target) {
+		const pending = pendingNavigation;
+		pendingNavigation = null;
+		if (!pending) {
 			setOpen(false);
 			return false;
 		}
-		bypassNextNavigation = true;
+		if (pending.kind === 'history' && typeof traverseHistory === 'function') {
+			bypassMode = 'history';
+			bypassDelta = pending.delta;
+			try {
+				await traverseHistory(pending.delta);
+				return true;
+			} catch (error) {
+				bypassMode = null;
+				bypassDelta = null;
+				throw error;
+			} finally {
+				setOpen(false);
+			}
+		}
+		if (!pending.target) {
+			setOpen(false);
+			return false;
+		}
+		bypassMode = 'goto';
+		bypassDelta = null;
 		try {
-			await navigate(target);
+			await navigate(pending.target);
 			return true;
 		} finally {
-			bypassNextNavigation = false;
+			bypassMode = null;
+			bypassDelta = null;
 			setOpen(false);
 		}
 	}
@@ -543,7 +597,7 @@ export function createVolunteerDirtyNavigationGuard({
 		handleBeforeNavigate,
 		cancelLeave,
 		confirmLeave,
-		getPendingTarget: () => pendingTarget
+		getPendingTarget: () => pendingNavigation?.target ?? null
 	};
 }
 

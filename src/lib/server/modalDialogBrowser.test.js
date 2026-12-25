@@ -642,8 +642,127 @@ async function startModalViteHarness() {
 			}
 		`,
 		'virtual:app-navigation': `
+			import { onDestroy } from 'svelte';
+
+			const beforeNavigateHandlers = new Set();
+			let currentIndex = 0;
+			let currentUrl = typeof window !== 'undefined' ? window.location.href : 'http://127.0.0.1/';
+			let seedingHistory = false;
+			let ignoringPopstateCount = 0;
+
+			function dispatchBeforeNavigate({ type, delta = null, toHref }) {
+				let cancelled = false;
+				const navigation = {
+					type,
+					delta,
+					shallow: false,
+					willUnload: false,
+					from: { url: new URL(currentUrl) },
+					to: toHref ? { url: new URL(toHref, window.location.origin) } : null,
+					cancel() {
+						cancelled = true;
+					}
+				};
+				for (const fn of beforeNavigateHandlers) {
+					fn(navigation);
+				}
+				return cancelled;
+			}
+
+			if (typeof window !== 'undefined') {
+				window.__NAV_GOTO_CALLS = [];
+				window.__NAV_POPSTATE_EVENTS = [];
+				window.__SEED_NAV_HISTORY = async (entries, activeIndex) => {
+					seedingHistory = true;
+					try {
+						window.history.replaceState({ __navIdx: 0 }, '', entries[0]);
+						for (let i = 1; i < entries.length; i += 1) {
+							window.history.pushState({ __navIdx: i }, '', entries[i]);
+						}
+						const deltaToActive = activeIndex - (entries.length - 1);
+						if (deltaToActive !== 0) {
+							await new Promise((resolve) => {
+								window.addEventListener('popstate', () => resolve(undefined), { once: true });
+								window.history.go(deltaToActive);
+							});
+						}
+						currentIndex = activeIndex;
+						currentUrl = window.location.href;
+						window.__NAV_GOTO_CALLS = [];
+						window.__NAV_POPSTATE_EVENTS = [];
+					} finally {
+						seedingHistory = false;
+					}
+				};
+				window.__TRIGGER_LINK_NAVIGATE = (target) => {
+					const toUrl = new URL(target, window.location.origin);
+					const cancelled = dispatchBeforeNavigate({ type: 'link', delta: null, toHref: toUrl.href });
+					if (!cancelled) {
+						currentIndex += 1;
+						window.history.pushState({ __navIdx: currentIndex }, '', toUrl.pathname + toUrl.search + toUrl.hash);
+						currentUrl = window.location.href;
+					}
+					return cancelled;
+				};
+				window.addEventListener('popstate', () => {
+					if (seedingHistory) return;
+					if (ignoringPopstateCount > 0) {
+						ignoringPopstateCount -= 1;
+						return;
+					}
+					const nextIndex = typeof window.history.state?.__navIdx === 'number'
+						? window.history.state.__navIdx
+						: 0;
+					const delta = nextIndex - currentIndex;
+					const cancelled = dispatchBeforeNavigate({
+						type: 'popstate',
+						delta,
+						toHref: window.location.href
+					});
+					window.__NAV_POPSTATE_EVENTS.push({
+						delta,
+						cancelled,
+						pathname: window.location.pathname,
+						historyIndex: nextIndex,
+						historyLength: window.history.length
+					});
+					if (cancelled) {
+						if (delta !== 0) {
+							ignoringPopstateCount += 1;
+							window.history.go(-delta);
+						}
+						return;
+					}
+					currentIndex = nextIndex;
+					currentUrl = window.location.href;
+				});
+			}
+
 			export function afterNavigate() {}
-			export function beforeNavigate() {}
+			export function beforeNavigate(fn) {
+				if (typeof fn !== 'function') return;
+				beforeNavigateHandlers.add(fn);
+				try {
+					onDestroy(() => {
+						beforeNavigateHandlers.delete(fn);
+					});
+				} catch {
+					// Outside component init
+				}
+			}
+			export async function goto(target) {
+				const targetStr = String(target);
+				if (typeof window !== 'undefined') {
+					window.__NAV_GOTO_CALLS.push(targetStr);
+					const toUrl = new URL(targetStr, window.location.origin);
+					const cancelled = dispatchBeforeNavigate({ type: 'goto', delta: null, toHref: toUrl.href });
+					if (!cancelled) {
+						currentIndex += 1;
+						window.history.pushState({ __navIdx: currentIndex }, '', toUrl.pathname + toUrl.search + toUrl.hash);
+						currentUrl = window.location.href;
+					}
+				}
+			}
 		`,
 		'virtual:app-state': `
 			export const page = {
@@ -1611,6 +1730,155 @@ test('/volunteer/[slug]/edit published deletion dialog locks scroll, blocks busy
 		// Unmount while open releases scroll lock
 		await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_EDIT());
 		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+	} finally {
+		await context.close();
+	}
+});
+
+test('/volunteer/[slug]/edit dirty navigation guard exercises Stay and Leave for link and Back history traversal without pushing another entry', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(`${harness.origin}/__test/volunteer-edit`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		// Seed real browser history: [0: /volunteer, 1: /__test/volunteer-edit (active), 2: /volunteer/hosted]
+		await page.evaluate(async () => {
+			document.documentElement.style.overflow = 'clip';
+			await /** @type {any} */ (window).__SEED_NAV_HISTORY(
+				['/volunteer', '/__test/volunteer-edit', '/volunteer/hosted'],
+				1
+			);
+		});
+
+		const initialHistory = await page.evaluate(() => ({
+			pathname: window.location.pathname,
+			historyIndex: window.history.state?.__navIdx,
+			historyLength: window.history.length
+		}));
+		assert.equal(initialHistory.pathname, '/__test/volunteer-edit');
+		assert.equal(initialHistory.historyIndex, 1);
+
+		// Make the rendered volunteer form dirty by removing a role
+		await page.click('#remove-live-role-btn');
+
+		// 1. Back navigation -> Stay on page keeps current URL and history position
+		await page.evaluate(() => window.history.back());
+		await page.waitForSelector('dialog.confirm-dialog[open]');
+		await page.waitForFunction(
+			() =>
+				window.location.pathname === '/__test/volunteer-edit' &&
+				window.history.state?.__navIdx === 1
+		);
+
+		const backDialogInfo = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			return {
+				title: dialog?.querySelector('h2')?.textContent?.trim() || '',
+				overflow: document.documentElement.style.overflow,
+				historyLength: window.history.length,
+				historyIndex: window.history.state?.__navIdx
+			};
+		});
+		assert.equal(backDialogInfo.title, 'Leave without saving?');
+		assert.equal(backDialogInfo.overflow, 'hidden');
+		assert.equal(backDialogInfo.historyLength, initialHistory.historyLength);
+		assert.equal(backDialogInfo.historyIndex, 1);
+
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Stay on page' }).click();
+		await page.waitForSelector('dialog.confirm-dialog[open]', { state: 'hidden' });
+
+		const afterBackStay = await page.evaluate(() => ({
+			pathname: window.location.pathname,
+			historyIndex: window.history.state?.__navIdx,
+			historyLength: window.history.length,
+			overflow: document.documentElement.style.overflow,
+			gotoCalls: [.../** @type {any} */ (window).__NAV_GOTO_CALLS]
+		}));
+		assert.deepEqual(afterBackStay, {
+			pathname: '/__test/volunteer-edit',
+			historyIndex: 1,
+			historyLength: initialHistory.historyLength,
+			overflow: 'clip',
+			gotoCalls: []
+		});
+
+		// 2. Back navigation -> Leave page traverses to index 0 without pushing another entry or calling goto
+		await page.evaluate(() => window.history.back());
+		await page.waitForSelector('dialog.confirm-dialog[open]');
+		await page.waitForFunction(
+			() =>
+				window.location.pathname === '/__test/volunteer-edit' &&
+				window.history.state?.__navIdx === 1
+		);
+
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Leave page' }).click();
+		await page.waitForSelector('dialog.confirm-dialog[open]', { state: 'hidden' });
+		await page.waitForFunction(
+			() => window.location.pathname === '/volunteer' && window.history.state?.__navIdx === 0
+		);
+
+		const afterBackLeave = await page.evaluate(() => ({
+			pathname: window.location.pathname,
+			historyIndex: window.history.state?.__navIdx,
+			historyLength: window.history.length,
+			overflow: document.documentElement.style.overflow,
+			gotoCalls: [.../** @type {any} */ (window).__NAV_GOTO_CALLS]
+		}));
+		assert.deepEqual(afterBackLeave, {
+			pathname: '/volunteer',
+			historyIndex: 0,
+			historyLength: initialHistory.historyLength,
+			overflow: 'clip',
+			gotoCalls: []
+		});
+
+		// 3. Re-seed on /__test/volunteer-edit and exercise Stay & Leave for client link navigation
+		await page.evaluate(async () => {
+			await /** @type {any} */ (window).__SEED_NAV_HISTORY(
+				['/volunteer', '/__test/volunteer-edit'],
+				1
+			);
+		});
+
+		const linkCancelled = await page.evaluate(() =>
+			/** @type {any} */ (window).__TRIGGER_LINK_NAVIGATE('/volunteer/hosted?from=edit#list')
+		);
+		assert.equal(linkCancelled, true);
+		await page.waitForSelector('dialog.confirm-dialog[open]');
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Stay on page' }).click();
+		await page.waitForSelector('dialog.confirm-dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => window.location.pathname), '/__test/volunteer-edit');
+		assert.deepEqual(
+			await page.evaluate(() => [.../** @type {any} */ (window).__NAV_GOTO_CALLS]),
+			[]
+		);
+
+		// Confirming Leave on link navigation resumes via goto
+		const secondLinkCancelled = await page.evaluate(() =>
+			/** @type {any} */ (window).__TRIGGER_LINK_NAVIGATE('/volunteer/hosted?from=edit#list')
+		);
+		assert.equal(secondLinkCancelled, true);
+		await page.waitForSelector('dialog.confirm-dialog[open]');
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Leave page' }).click();
+		await page.waitForSelector('dialog.confirm-dialog[open]', { state: 'hidden' });
+
+		const afterLinkLeave = await page.evaluate(() => ({
+			pathname: window.location.pathname,
+			search: window.location.search,
+			hash: window.location.hash,
+			gotoCalls: [.../** @type {any} */ (window).__NAV_GOTO_CALLS]
+		}));
+		assert.deepEqual(afterLinkLeave, {
+			pathname: '/volunteer/hosted',
+			search: '?from=edit',
+			hash: '#list',
+			gotoCalls: ['/volunteer/hosted?from=edit#list']
+		});
 	} finally {
 		await context.close();
 	}
