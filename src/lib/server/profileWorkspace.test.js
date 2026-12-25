@@ -2202,8 +2202,16 @@ test('validateUnifiedProfileForm returns exact targetFieldId for every invalid f
 		assert.doesNotMatch(s, /\brounded-/);
 		assert.doesNotMatch(s, /\bbackdrop-blur\b/);
 	}
-	assert.match(sheetSource, /onclose=\{unlockDocumentScroll\}/);
+	assert.match(sheetSource, /\bacquireDocumentScrollLock\b/);
+	assert.match(sheetSource, /releaseScrollLock\s*=\s*acquireDocumentScrollLock\(\)/);
+	assert.match(sheetSource, /function unlockDocumentScroll\(\)\s*\{\s*releaseScrollLock\?\.\(\);/);
+	assert.match(sheetSource, /onclose=\{handleDialogClose\}/);
+	assert.match(
+		sheetSource,
+		/async function handleDialogClose\(\)\s*\{\s*unlockDocumentScroll\(\);/
+	);
 	assert.match(sheetSource, /oncancel=\{unlockDocumentScroll\}/);
+	assert.match(sheetSource, /onDestroy\(\(\)\s*=>\s*\{\s*unlockDocumentScroll\(\);\s*\}\);/);
 });
 
 test('all 30 paused and unsubscribed SMS category states save medical and profile edits with HTTP 200, skip SMS writes, and preserve categories for inbound START', async () => {
