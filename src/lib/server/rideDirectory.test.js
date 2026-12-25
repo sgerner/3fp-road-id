@@ -3906,3 +3906,54 @@ test('multi-word cross-field queries return identical matches across MV and live
 		assert.deepEqual(pageFallbackIds, pageMvIds, `Page fallback != MV for "${query}"`);
 	}
 });
+
+test('queryRideDirectoryPage probes difficulty options through the materialized view, not live tables', async () => {
+	const tables = [];
+	const rideRow = {
+		id: 'ride-1',
+		title: 'Sunday Road Ride',
+		slug: 'sunday-road-ride',
+		timezone: 'America/Phoenix',
+		next_occurrence_start: '2026-12-06T15:00:00.000Z',
+		difficulty_levels_json: [{ id: 2, name: 'Casual', slug: 'casual' }]
+	};
+	const supabase = {
+		from(table) {
+			tables.push(table);
+			let contains = null;
+			const builder = new Proxy(
+				{},
+				{
+					get(_, method) {
+						if (method === 'then') {
+							let data = [];
+							if (table === 'ride_difficulty_levels') {
+								data = [
+									{ id: 1, name: 'Beginner', slug: 'beginner' },
+									{ id: 2, name: 'Casual', slug: 'casual' }
+								];
+							} else if (table === 'ride_directory_upcoming_mv') {
+								data = contains && !contains.includes('casual') ? [] : [rideRow];
+							}
+							return (resolve) => resolve({ data, count: data.length, error: null });
+						}
+						return (...args) => {
+							if (method === 'contains') contains = args[1];
+							return builder;
+						};
+					}
+				}
+			);
+			return builder;
+		}
+	};
+
+	const result = await queryRideDirectoryPage(supabase, {
+		url: new URL('https://3fp.org/ride'),
+		nowIso: '2026-12-01T00:00:00.000Z',
+		useMaterializedView: true
+	});
+
+	assert.deepEqual(result.difficultyOptions, ['Casual']);
+	assert.equal(tables.includes('activity_events'), false);
+});
