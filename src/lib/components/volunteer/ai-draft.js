@@ -3,6 +3,7 @@ import {
 	verifyBaseFingerprint,
 	volunteerDraftFingerprint
 } from '#lib/ai/assistantHelpers.js';
+import { isNonShallowNavigation, isSamePathnameNavigation } from '#lib/client/navigationCore.js';
 import { normalizeConfirmationEmailBody, numberOrNull, toLocalDatetime } from './form-utils.js';
 
 /**
@@ -438,34 +439,166 @@ export function mergeVolunteerAiDraft({
 	};
 }
 
-const VOLUNTEER_UNSAVED_CHANGES_PROMPT =
-	'You have unsaved changes. Are you sure you want to leave?';
 const BASE_FINGERPRINT_CONFLICT_MESSAGE =
 	'Your event form changed after this draft was created. Ask Volunteer Muse again so it uses your latest edits.';
 const APPLIED_FINGERPRINT_CONFLICT_MESSAGE =
 	'You edited the event form after applying this draft, so undo was skipped to protect your newer changes.';
 
 /**
- * Cancels client navigation when the volunteer form has unsaved edits and the user declines confirmation.
- *
- * @param {{ cancel?: () => void } | null | undefined} navigation
- * @param {boolean | (() => boolean)} isDirty
- * @param {((message: string) => boolean) | undefined} [confirmFn]
- * @returns {boolean}
+ * @typedef {{
+ *   type?: string;
+ *   delta?: number | null;
+ *   shallow?: boolean;
+ *   willUnload?: boolean;
+ *   from?: { url?: URL | { origin?: string; pathname?: string; search?: string } | null } | null;
+ *   to?: { url?: URL | { origin?: string; pathname?: string; search?: string; hash?: string } | null } | null;
+ *   cancel?: () => void;
+ * }} VolunteerBeforeNavigation
  */
-export function confirmVolunteerDirtyNavigation(navigation, isDirty, confirmFn) {
-	const dirty = typeof isDirty === 'function' ? isDirty() : Boolean(isDirty);
-	if (!dirty) return false;
-	const confirmPrompt =
-		confirmFn ??
-		(typeof window !== 'undefined' && typeof window.confirm === 'function'
-			? (/** @type {string} */ message) => window.confirm(message)
-			: null);
-	if (confirmPrompt && !confirmPrompt(VOLUNTEER_UNSAVED_CHANGES_PROMPT)) {
+
+/**
+ * @param {URL | { pathname?: string; search?: string; hash?: string } | null | undefined} url
+ * @returns {string | null}
+ */
+function resolveVolunteerNavigationTarget(url) {
+	if (!url || typeof url.pathname !== 'string' || !url.pathname) return null;
+	return `${url.pathname}${url.search ?? ''}${url.hash ?? ''}`;
+}
+
+/**
+ * Creates a stateful navigation guard for volunteer forms so dirty cross-route client
+ * navigations can be confirmed via ConfirmDialog instead of blocking `window.confirm()`.
+ *
+ * @param {{
+ *   isDirty: boolean | (() => boolean);
+ *   navigate: (target: string) => unknown | Promise<unknown>;
+ *   traverseHistory?: (delta: number) => unknown | Promise<unknown>;
+ *   onOpenChange?: (open: boolean) => void;
+ *   ignoreSearch?: boolean;
+ * }} options
+ */
+export function createVolunteerDirtyNavigationGuard({
+	isDirty,
+	navigate,
+	traverseHistory = typeof window === 'undefined' ? undefined : (delta) => window.history.go(delta),
+	onOpenChange,
+	ignoreSearch = false
+}) {
+	/** @type {{ kind: 'goto'; target: string; delta: null } | { kind: 'history'; target: string | null; delta: number } | null} */
+	let pendingNavigation = null;
+	/** @type {'goto' | 'history' | null} */
+	let bypassMode = null;
+	/** @type {number | null} */
+	let bypassDelta = null;
+
+	/**
+	 * @param {boolean} nextOpen
+	 */
+	function setOpen(nextOpen) {
+		onOpenChange?.(nextOpen);
+	}
+
+	/**
+	 * @param {VolunteerBeforeNavigation | null | undefined} navigation
+	 * @returns {boolean} True when navigation was intercepted and cancelled.
+	 */
+	function handleBeforeNavigate(navigation) {
+		if (bypassMode === 'goto') {
+			bypassMode = null;
+			bypassDelta = null;
+			return false;
+		}
+		if (bypassMode === 'history') {
+			const expectedDelta = bypassDelta;
+			bypassMode = null;
+			bypassDelta = null;
+			if (
+				navigation?.type === 'popstate' &&
+				(navigation.delta == null || navigation.delta === expectedDelta)
+			) {
+				return false;
+			}
+		}
+		const dirty = typeof isDirty === 'function' ? isDirty() : Boolean(isDirty);
+		if (!dirty) return false;
+		if (
+			!isNonShallowNavigation(navigation) ||
+			navigation?.willUnload ||
+			isSamePathnameNavigation(navigation, { ignoreSearch })
+		) {
+			return false;
+		}
+		const target = resolveVolunteerNavigationTarget(navigation?.to?.url);
+		const isHistoryTraversal =
+			navigation?.type === 'popstate' &&
+			typeof navigation.delta === 'number' &&
+			Number.isInteger(navigation.delta) &&
+			navigation.delta !== 0;
+		if (!isHistoryTraversal && !target) return false;
 		navigation?.cancel?.();
+		pendingNavigation = isHistoryTraversal
+			? {
+					kind: 'history',
+					delta: /** @type {number} */ (navigation.delta),
+					target
+				}
+			: {
+					kind: 'goto',
+					delta: null,
+					target: /** @type {string} */ (target)
+				};
+		setOpen(true);
 		return true;
 	}
-	return false;
+
+	function cancelLeave() {
+		pendingNavigation = null;
+		setOpen(false);
+	}
+
+	async function confirmLeave() {
+		const pending = pendingNavigation;
+		pendingNavigation = null;
+		if (!pending) {
+			setOpen(false);
+			return false;
+		}
+		if (pending.kind === 'history' && typeof traverseHistory === 'function') {
+			bypassMode = 'history';
+			bypassDelta = pending.delta;
+			try {
+				await traverseHistory(pending.delta);
+				return true;
+			} catch (error) {
+				bypassMode = null;
+				bypassDelta = null;
+				throw error;
+			} finally {
+				setOpen(false);
+			}
+		}
+		if (!pending.target) {
+			setOpen(false);
+			return false;
+		}
+		bypassMode = 'goto';
+		bypassDelta = null;
+		try {
+			await navigate(pending.target);
+			return true;
+		} finally {
+			bypassMode = null;
+			bypassDelta = null;
+			setOpen(false);
+		}
+	}
+
+	return {
+		handleBeforeNavigate,
+		cancelLeave,
+		confirmLeave,
+		getPendingTarget: () => pendingNavigation?.target ?? null
+	};
 }
 
 /**

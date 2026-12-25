@@ -2,6 +2,7 @@
 	import IconUserPlus from '@lucide/svelte/icons/user-plus';
 	import IconX from '@lucide/svelte/icons/x';
 	import { toaster } from '../../../../routes/toaster-svelte';
+	import ConfirmDialog from '../../ui/ConfirmDialog.svelte';
 	import ManageActionButton from './ManageActionButton.svelte';
 	import ManageShiftHeader from './ManageShiftHeader.svelte';
 
@@ -67,6 +68,10 @@
 	let newHostEmail = $state('');
 	let loading = $state(false);
 	let removingUserId = $state<string | null>(null);
+	let pendingRemoveHost = $state<HostListItem | null>(null);
+	let confirmRemoveOpen = $state(false);
+	let confirmReturnFocusEl = $state<HTMLElement | null>(null);
+	let sectionHeadingEl = $state<HTMLHeadingElement | null>(null);
 
 	const uid = $props.id();
 	const sectionHeadingId = `${uid}-heading`;
@@ -122,9 +127,26 @@
 		return !isGroupOwner(userId);
 	}
 
-	function removeHostRecord(hostItem: HostListItem) {
-		if (!hostItem?.userId) return;
-		removeHostByUserId(hostItem.userId);
+	function removeHostRecord(hostItem: HostListItem, event?: MouseEvent) {
+		if (!hostItem?.userId || removingUserId !== null) return;
+		pendingRemoveHost = hostItem;
+		confirmReturnFocusEl =
+			event?.currentTarget instanceof HTMLElement
+				? event.currentTarget
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
+		confirmRemoveOpen = true;
+	}
+
+	async function confirmRemoveHost() {
+		const target = pendingRemoveHost;
+		if (!target?.userId) return;
+		const removed = await removeHostByUserId(target.userId);
+		if (removed && sectionHeadingEl) {
+			confirmReturnFocusEl = sectionHeadingEl;
+		}
+		pendingRemoveHost = null;
 	}
 
 	const primaryHostDetails = $derived.by<HostListItem | null>(() => {
@@ -194,8 +216,8 @@
 		}
 	}
 
-	async function removeHostByUserId(userId: string) {
-		if (!userId || !event?.id) return;
+	async function removeHostByUserId(userId: string): Promise<boolean> {
+		if (!userId || !event?.id) return false;
 		removingUserId = userId;
 		try {
 			const res = await fetch('/api/v1/volunteer-event-hosts', {
@@ -207,14 +229,16 @@
 				})
 			});
 			if (!res.ok) {
-				const { error } = await res.json();
-				throw new Error(error || 'Failed to remove host.');
+				const body = await res.json().catch(() => null);
+				throw new Error(body?.error || 'Failed to remove host.');
 			}
 			hosts = normalizedHosts.filter((h) => String(getUserId(h)) !== String(userId));
 			toaster.success({ title: 'Host removed successfully.' });
+			return true;
 		} catch (err: unknown) {
 			const description = err instanceof Error ? err.message : 'Failed to remove host.';
 			toaster.error({ title: 'Error removing host', description });
+			return false;
 		} finally {
 			removingUserId = null;
 		}
@@ -226,7 +250,12 @@
 	class="border-tertiary-500 bg-surface-900 text-surface-50 flex w-full min-w-0 flex-col gap-6 border-t-4 p-4 sm:p-6"
 >
 	<header class="flex flex-col gap-1">
-		<h2 id={sectionHeadingId} class="text-surface-50! m-0 text-left! text-xl font-black uppercase">
+		<h2
+			id={sectionHeadingId}
+			bind:this={sectionHeadingEl}
+			tabindex="-1"
+			class="text-surface-50! m-0 text-left! text-xl font-black uppercase"
+		>
 			Event Hosts
 		</h2>
 		<p class="text-surface-300 m-0 text-sm">Manage who can edit and manage this event.</p>
@@ -274,7 +303,7 @@
 									disabled={removingUserId === host.userId}
 									fullWidth={true}
 									class="sm:w-auto"
-									onclick={() => removeHostRecord(host)}
+									onclick={(event) => removeHostRecord(host, event)}
 								/>
 							</div>
 						{/if}
@@ -349,3 +378,22 @@
 		</div>
 	{/if}
 </section>
+
+<ConfirmDialog
+	bind:open={confirmRemoveOpen}
+	title="Remove event co-host?"
+	description="This person will lose access to manage this volunteer event."
+	details={pendingRemoveHost ? [{ label: 'Co-host', value: pendingRemoveHost.label }] : []}
+	warning="You can add them back by email later if needed."
+	confirmLabel="Remove host"
+	busyLabel="Removing host…"
+	cancelLabel="Cancel"
+	tone="danger"
+	busy={removingUserId !== null}
+	returnFocusEl={confirmReturnFocusEl}
+	onCancel={() => {
+		confirmRemoveOpen = false;
+		pendingRemoveHost = null;
+	}}
+	onConfirm={confirmRemoveHost}
+/>

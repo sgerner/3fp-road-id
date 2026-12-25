@@ -32,6 +32,11 @@
 	import { completeFormUpdate, refreshPageData } from '#lib/client/navigation';
 	import ActionSelectForm from '#lib/components/ui/ActionSelectForm.svelte';
 	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
 	import ResponsiveTableScroll from '#lib/components/ui/ResponsiveTableScroll.svelte';
 	import SearchableSelect from '#lib/components/ui/SearchableSelect.svelte';
 	import { buildAccountingBucketOptions } from '#lib/ui/formControlHelpers';
@@ -215,6 +220,21 @@
 	let syncDetailsDialog = $state(null);
 	/** @type {Record<string, any> | null} */
 	let selectedSyncRun = $state(null);
+	/** @type {HTMLElement | null} */
+	let syncDetailsReturnFocusEl = null;
+	/** @type {(() => void) | null} */
+	let releaseSyncDetailsScrollLock = null;
+
+	function lockSyncDetailsScroll() {
+		if (!releaseSyncDetailsScrollLock) {
+			releaseSyncDetailsScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockSyncDetailsScroll() {
+		releaseSyncDetailsScrollLock?.();
+		releaseSyncDetailsScrollLock = null;
+	}
 	const transactionEntries = $derived(Array.isArray(data.entries) ? data.entries : []);
 	const ledgerPageSize = $derived(Number(data.history_page_size ?? 25));
 	const ledgerTotal = $derived(Number(data.entries_total ?? transactionEntries.length));
@@ -509,9 +529,47 @@
 	}
 
 	async function openSyncDetails(run) {
+		syncDetailsReturnFocusEl =
+			typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
 		selectedSyncRun = run;
 		await tick();
-		if (syncDetailsDialog && !syncDetailsDialog.open) syncDetailsDialog.showModal();
+		if (syncDetailsDialog && !syncDetailsDialog.open) {
+			lockSyncDetailsScroll();
+			try {
+				syncDetailsDialog.showModal();
+			} catch (error) {
+				unlockSyncDetailsScroll();
+				throw error;
+			}
+			if (!syncDetailsDialog.open) {
+				unlockSyncDetailsScroll();
+			}
+		}
+	}
+
+	function closeSyncDetails() {
+		unlockSyncDetailsScroll();
+		if (syncDetailsDialog?.open) {
+			syncDetailsDialog.close();
+		} else {
+			handleSyncDetailsClose();
+		}
+	}
+
+	function handleSyncDetailsClose() {
+		unlockSyncDetailsScroll();
+		selectedSyncRun = null;
+		const triggerEl = syncDetailsReturnFocusEl;
+		syncDetailsReturnFocusEl = null;
+		void tick().then(() => {
+			restoreDialogFocus(triggerEl, [
+				'button[aria-haspopup="dialog"]',
+				'[role="tab"][aria-selected="true"]',
+				'main button'
+			]);
+		});
 	}
 
 	function providerCorrectionRows(correction) {
@@ -1393,6 +1451,7 @@
 	}
 
 	onDestroy(() => {
+		unlockSyncDetailsScroll();
 		teardownReportPrint?.();
 		teardownReportPrint = null;
 	});
@@ -4010,7 +4069,11 @@
 								<dialog
 									bind:this={syncDetailsDialog}
 									aria-labelledby="provider-sync-dialog-title"
-									class="bg-surface-50-950 text-surface-950-50 border-surface-500/15 w-[min(94vw,34rem)] max-w-none rounded-2xl border p-0 shadow-2xl backdrop:bg-black/60"
+									class="bg-surface-50-950 text-surface-950-50 border-surface-500/15 m-auto w-[min(94vw,34rem)] max-w-none rounded-2xl border p-0 shadow-2xl backdrop:bg-black/60"
+									onclose={handleSyncDetailsClose}
+									onclick={(event) => {
+										if (isDialogBackdropClick(event)) closeSyncDetails();
+									}}
 								>
 									{#if selectedSyncRun}
 										<div class="space-y-4 p-5">
