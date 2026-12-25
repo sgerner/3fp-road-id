@@ -1402,7 +1402,7 @@
 							decoding="async"
 						/>
 						<div class="min-w-0 max-sm:hidden">
-							<p class="text-primary-950-50 m-0 truncate text-lg font-bold tracking-wide">
+							<p class="text-surface-950-50 m-0 truncate text-lg font-bold tracking-wide">
 								3 Feet Please
 							</p>
 						</div>
@@ -1563,8 +1563,10 @@
 											onclick={toggleThemePicker}
 										>
 											<span id="profile-menu-theme-label">Color theme</span>
-											<span class="flex items-center gap-1 text-xs opacity-80">
-												<span class="text-primary-600-400 font-semibold">{activeThemeLabel}</span>
+											<span class="flex items-center gap-1 text-xs">
+												<span class="profile-menu-theme-value font-semibold"
+													>{activeThemeLabel}</span
+												>
 												<IconChevronRight
 													class={`h-4 w-4 shrink-0 transition-transform ${showThemePicker ? 'rotate-90' : ''}`}
 													aria-hidden="true"
@@ -2041,7 +2043,11 @@
 
 	.profile-menu-item:hover {
 		background: color-mix(in oklab, var(--color-primary-500) 14%, transparent);
-		color: light-dark(var(--color-primary-700), var(--color-primary-300));
+		color: light-dark(var(--color-surface-950), var(--color-primary-300));
+	}
+
+	.profile-menu-theme-value {
+		color: light-dark(var(--color-surface-900), var(--color-primary-400));
 	}
 
 	.profile-trigger:focus-visible,

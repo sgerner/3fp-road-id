@@ -1,7 +1,12 @@
 <script>
-	import { tick, onMount } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { fade, fly } from 'svelte/transition';
 	import { flip } from 'svelte/animate';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
 	/** @type {{ report: Record<string, any>, type?: string, topic?: string, active?: boolean, onAsk?: (question: string) => void }} */
 	let {
 		report,
@@ -16,9 +21,28 @@
 	let cardPages = $state(/** @type {Record<string, number>} */ ({}));
 	/** @type {HTMLDialogElement | undefined} */
 	let dialog = $state();
+	/** @type {HTMLDivElement | null} */
+	let galleryRoot = $state(null);
+	/** @type {HTMLSelectElement | null} */
+	let formatSelectEl = $state(null);
+	/** @type {HTMLSelectElement | null} */
+	let campaignSelectEl = $state(null);
 	/** @type {HTMLElement | null | undefined} */
 	let trigger;
+	/** @type {(() => void) | null} */
+	let releaseScrollLock = null;
 	let reducedMotion = $state(true);
+
+	function lockDocumentScroll() {
+		if (!releaseScrollLock) {
+			releaseScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockDocumentScroll() {
+		releaseScrollLock?.();
+		releaseScrollLock = null;
+	}
 
 	onMount(() => {
 		const preference = matchMedia('(prefers-reduced-motion: reduce)');
@@ -28,9 +52,14 @@
 		return () => preference.removeEventListener('change', update);
 	});
 
+	onDestroy(() => {
+		unlockDocumentScroll();
+	});
+
 	$effect(() => {
 		if (!active && dialog?.open) {
 			dialog.close();
+			unlockDocumentScroll();
 		}
 	});
 
@@ -222,18 +251,54 @@
 	}
 
 	function openImage(index, pageIdx, event) {
-		trigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+		trigger =
+			event?.currentTarget instanceof HTMLElement
+				? event.currentTarget
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
 		activeIndex = index;
 		activePageIndex = pageIdx;
-		dialog?.showModal();
+		lockDocumentScroll();
+		try {
+			dialog?.showModal();
+		} catch (error) {
+			unlockDocumentScroll();
+			throw error;
+		}
+		if (!dialog?.open) {
+			unlockDocumentScroll();
+		}
 	}
 
 	function closeImage() {
-		dialog?.close();
+		if (dialog?.open) {
+			dialog.close();
+		}
+		unlockDocumentScroll();
 	}
 
-	function restoreFocus() {
-		trigger?.focus();
+	function handleDialogCancel() {
+		unlockDocumentScroll();
+	}
+
+	async function handleDialogClose() {
+		unlockDocumentScroll();
+		const focusTarget = trigger;
+		trigger = null;
+		await tick();
+		restoreDialogFocus(focusTarget, [
+			() =>
+				/** @type {HTMLElement | null} */ (
+					galleryRoot?.querySelector('button.image-button') ?? null
+				),
+			formatSelectEl,
+			campaignSelectEl,
+			() =>
+				/** @type {HTMLElement | null} */ (
+					galleryRoot?.querySelector('button.reset-filters') ?? null
+				)
+		]);
 	}
 
 	function move(delta) {
@@ -264,7 +329,7 @@
 	}
 </script>
 
-<div class="gallery">
+<div class="gallery" bind:this={galleryRoot}>
 	<div class="gallery-header">
 		<p class="eyebrow">TEMPLATE LIBRARY · {designSets.length} DESIGN SETS</p>
 		<h2>Adapt a complete design set.</h2>
@@ -288,6 +353,7 @@
 		<label
 			>Format
 			<select
+				bind:this={formatSelectEl}
 				bind:value={type}
 				onchange={() => {
 					activeIndex = 0;
@@ -301,6 +367,7 @@
 		<label
 			>Campaign
 			<select
+				bind:this={campaignSelectEl}
 				bind:value={topic}
 				onchange={() => {
 					activeIndex = 0;
@@ -445,9 +512,12 @@
 
 <dialog
 	bind:this={dialog}
-	onclose={restoreFocus}
+	oncancel={handleDialogCancel}
+	onclose={handleDialogClose}
 	onkeydown={keydown}
-	onclick={(event) => event.target === event.currentTarget && closeImage()}
+	onclick={(event) => {
+		if (isDialogBackdropClick(event)) closeImage();
+	}}
 	aria-labelledby="gallery-dialog-title"
 >
 	{#if activeSet && activePage}
@@ -831,6 +901,7 @@
 		max-width: 1100px;
 		max-height: min(90vh, calc(100dvh - 2rem));
 		padding: 0;
+		overscroll-behavior: contain;
 		color: var(--dg-ink);
 		background: var(--dg-paper);
 		border: 2px solid var(--dg-ink);

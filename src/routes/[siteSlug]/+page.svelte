@@ -792,16 +792,21 @@
 		if (!link?.key) return 'Link';
 		return CONTACT_LABELS[link.key] || link.key.charAt(0).toUpperCase() + link.key.slice(1);
 	}
+	/** @type {HTMLElement | null} */
+	let lightboxTriggerEl = $state(null);
 	/**
 	 * @param {any} index
 	 * @param {any} [items]
+	 * @param {MouseEvent} [event]
 	 */
-	function openLightbox(index, items = galleryImages) {
+	function openLightbox(index, items = galleryImages, event = undefined) {
+		lightboxTriggerEl = event?.currentTarget instanceof HTMLElement ? event.currentTarget : null;
 		lightboxItems = items;
 		lightboxStartIndex = index;
 	}
 	function closeLightbox() {
 		lightboxItems = [];
+		lightboxTriggerEl = null;
 	}
 </script>
 
@@ -1862,7 +1867,7 @@ GALLERY PREVIEW — Link to full gallery page with Instagram
 									data-scroll-reveal="stagger"
 									onclick={(event) => {
 										event.preventDefault();
-										openLightbox(imageIndex, galleryImagesForBlock(block));
+										openLightbox(imageIndex, galleryImagesForBlock(block), event);
 									}}
 								>
 									<div class="gallery-overlay">
@@ -2173,6 +2178,7 @@ SPONSORS — Community partners showcase
 	<MicrositeGalleryLightbox
 		images={lightboxItems}
 		startIndex={lightboxStartIndex}
+		returnFocusEl={lightboxTriggerEl}
 		onClose={closeLightbox}
 	/>
 {/if}
