@@ -27,6 +27,8 @@ import {
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const ONE_DAY_MS = 24 * ONE_HOUR_MS;
+// How late a scheduled email may still go out, e.g. after a cron outage.
+const MAX_SEND_DELAY_MS = 2 * ONE_DAY_MS;
 
 /**
  * @param {any} request
@@ -177,7 +179,7 @@ async function loadEventContext(supabase, eventRecord) {
 		eventRecord?.host_group_id
 			? supabase
 					.from('groups')
-					.select('id,name,website,website_url')
+					.select('id,name,website_url')
 					.eq('id', eventRecord.host_group_id)
 					.maybeSingle()
 			: Promise.resolve({ data: null, error: null })
@@ -351,10 +353,7 @@ async function processEmailTemplate({
 				contactPhone:
 					safeTrim(eventRecord?.contact_phone) || safeTrim(eventRecord?.contactPhone) || '',
 				hostName,
-				website:
-					safeTrim(contextData.hostGroup?.website_url) ||
-					safeTrim(contextData.hostGroup?.website) ||
-					''
+				website: safeTrim(contextData.hostGroup?.website_url)
 			},
 			origin,
 			requireConfirmation: template.require_confirmation ?? template.requireConfirmation ?? false
@@ -532,6 +531,9 @@ function filterDueTemplates(records, now) {
 		const scheduledTime = computeScheduledTime(eventRecord.event_start, offsetMinutes);
 		if (scheduledTime === null) continue;
 		if (scheduledTime > now.getTime()) continue;
+		if (now.getTime() - scheduledTime > MAX_SEND_DELAY_MS) continue;
+		// A reminder is useless, and confusing, once the event has started.
+		if (offsetMinutes > 0 && now.getTime() >= Date.parse(eventRecord.event_start)) continue;
 
 		const lastSentAt = parseTimestamp(template.last_sent_at ?? template.lastSentAt);
 		if (lastSentAt !== null && lastSentAt >= scheduledTime - ONE_HOUR_MS) continue;
@@ -592,6 +594,11 @@ async function handleCron(event) {
 			});
 			results.push(result);
 		} catch (error) {
+			// The response body is rarely seen (Cloudflare replaces 502s), so log here.
+			console.error('Unable to process scheduled volunteer email', {
+				templateId: item.template?.id,
+				error
+			});
 			results.push({
 				templateId: item.template?.id,
 				sent: 0,
