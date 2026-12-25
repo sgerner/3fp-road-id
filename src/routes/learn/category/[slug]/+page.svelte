@@ -4,6 +4,7 @@
 	import { browser } from '$app/env';
 	import { afterNavigate, replaceState } from '$app/navigation';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import PositionAssignmentBar from '#lib/components/ui/PositionAssignmentBar.svelte';
 	import {
@@ -83,6 +84,15 @@
 	);
 	/** @type {any} */
 	let isReordering = $state(false);
+	/** @type {{ slug: string; name: string } | null} */
+	let pendingDeleteSubcategory = $state(null);
+	/** @type {HTMLElement | null} */
+	let deleteTriggerEl = $state(null);
+	let deleteDialogOpen = $state(false);
+	let deletingSubcategory = $state(false);
+	let deleteSubcategoryError = $state('');
+	/** @type {(() => void) | null} */
+	let resolveDeleteSubmit = null;
 	/** @type {SvelteSet<string>} */
 	const failedCardCoverUrls = new SvelteSet();
 
@@ -171,6 +181,13 @@
 	$effect(() => {
 		if (hasSearchFilter && isReordering) {
 			isReordering = false;
+		}
+	});
+
+	// Clear any pending subcategory deletion when leaving reorder mode so stale slugs cannot submit.
+	$effect(() => {
+		if (!isReordering && !deletingSubcategory && (deleteDialogOpen || pendingDeleteSubcategory)) {
+			clearPendingDeleteSubcategory();
 		}
 	});
 
@@ -495,8 +512,68 @@
 		return restoreSharedControlFocus(focusKey, { wait: tick });
 	}
 
+	function clearPendingDeleteSubcategory() {
+		deleteDialogOpen = false;
+		pendingDeleteSubcategory = null;
+		deleteTriggerEl = null;
+	}
+
+	/**
+	 * @param {{ slug: string; name: string }} sub
+	 * @param {MouseEvent} event
+	 */
+	function openDeleteSubcategoryDialog(sub, event) {
+		if (!isReordering || deletingSubcategory) return;
+		deleteSubcategoryError = '';
+		pendingDeleteSubcategory = {
+			slug: String(sub.slug || '').trim(),
+			name: String(sub.name || sub.slug || '').trim()
+		};
+		deleteTriggerEl =
+			event.currentTarget instanceof HTMLElement
+				? event.currentTarget
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
+		deleteDialogOpen = true;
+	}
+
+	/** @returns {Promise<void>} */
+	function confirmDeleteSubcategory() {
+		if (!pendingDeleteSubcategory || !isReordering || deletingSubcategory) {
+			clearPendingDeleteSubcategory();
+			return Promise.resolve();
+		}
+		const targetSlug = pendingDeleteSubcategory.slug;
+		const slugInput = document.getElementById('delete-subcategory-slug');
+		if (slugInput instanceof HTMLInputElement) slugInput.value = targetSlug;
+		const deleteForm = document.getElementById('delete-subcategory-form');
+		if (!(deleteForm instanceof HTMLFormElement)) {
+			clearPendingDeleteSubcategory();
+			return Promise.resolve();
+		}
+		return new Promise((resolve) => {
+			resolveDeleteSubmit = resolve;
+			try {
+				deleteForm.requestSubmit();
+			} catch (err) {
+				resolveDeleteSubmit = null;
+				clearPendingDeleteSubcategory();
+				resolve();
+				throw err;
+			}
+			// If enhance did not synchronously consume the submit event, resolve so the dialog never stays stuck busy.
+			if (!deletingSubcategory && resolveDeleteSubmit === resolve) {
+				resolveDeleteSubmit = null;
+				clearPendingDeleteSubcategory();
+				resolve();
+			}
+		});
+	}
+
 	function enterReorderMode() {
 		if (hasSearchFilter) return;
+		deleteSubcategoryError = '';
 		activeSubcategory = 'all';
 		syncCategoryQueryUrl(searchQuery, 'all');
 		isReordering = true;
@@ -505,6 +582,7 @@
 	}
 
 	function exitReorderMode() {
+		clearPendingDeleteSubcategory();
 		isReordering = false;
 		reorderAnnouncement = 'Exited reorder mode.';
 	}
@@ -827,7 +905,7 @@
 					</button>
 
 					<details
-						open={Boolean(form?.error)}
+						open={Boolean(form?.error && !deleteSubcategoryError)}
 						class="border-surface-500 bg-surface-900 text-surface-50 min-w-0 border-2"
 					>
 						<summary
@@ -859,7 +937,7 @@
 									<span>Add</span>
 								</button>
 							</form>
-							{#if form?.error}
+							{#if form?.error && !deleteSubcategoryError}
 								<p
 									class="bg-tertiary-500 text-surface-950 m-0 mt-2 px-3 py-2 text-xs font-bold"
 									role="alert"
@@ -870,6 +948,11 @@
 						</div>
 					</details>
 				</div>
+				{#if deleteSubcategoryError}
+					<p class="bg-tertiary-500 text-surface-950 m-0 px-3 py-2 text-xs font-bold" role="alert">
+						{deleteSubcategoryError}
+					</p>
+				{/if}
 			{/if}
 		</div>
 	</header>
@@ -1070,14 +1153,9 @@
 									{#if isEmpty}
 										<button
 											type="button"
-											class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 focus-visible:outline-primary-500 inline-flex h-9 min-h-9 min-w-9 items-center justify-center gap-2 px-4 text-xs font-black tracking-wider uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2"
+											class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 focus-visible:outline-primary-500 inline-flex min-h-9 min-w-9 items-center justify-center gap-2 px-4 text-xs font-black tracking-wider uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 											aria-label={`Delete empty subcategory ${sub.name}`}
-											onclick={() => {
-												const slugInput = document.getElementById('delete-subcategory-slug');
-												if (slugInput instanceof HTMLInputElement) slugInput.value = sub.slug;
-												const deleteForm = document.getElementById('delete-subcategory-form');
-												if (deleteForm instanceof HTMLFormElement) deleteForm.requestSubmit();
-											}}
+											onclick={(event) => openDeleteSubcategoryDialog(sub, event)}
 										>
 											<IconTrash2 class="h-4 w-4" aria-hidden="true" />
 											<span>Delete</span>
@@ -1338,12 +1416,55 @@
 	id="delete-subcategory-form"
 	method="POST"
 	action="?/deleteSubcategory"
-	use:enhance={() =>
-		async ({ update }) => {
-			exitReorderMode();
-			await update();
-		}}
+	use:enhance={() => {
+		deletingSubcategory = true;
+		deleteSubcategoryError = '';
+		const resolvePending = resolveDeleteSubmit;
+		resolveDeleteSubmit = null;
+		return async ({ result, update }) => {
+			try {
+				deletingSubcategory = false;
+				clearPendingDeleteSubcategory();
+				if (result.type === 'failure') {
+					deleteSubcategoryError =
+						String(result.data?.error || '').trim() || 'Unable to delete subcategory.';
+					await update({ reset: false });
+					return;
+				}
+				if (result.type === 'error') {
+					deleteSubcategoryError = 'Unable to delete subcategory right now.';
+					return;
+				}
+				exitReorderMode();
+				await update();
+			} finally {
+				resolvePending?.();
+			}
+		};
+	}}
 	class="hidden"
 >
 	<input type="hidden" name="slug" id="delete-subcategory-slug" />
 </form>
+
+<ConfirmDialog
+	bind:open={deleteDialogOpen}
+	title={pendingDeleteSubcategory
+		? `Delete “${pendingDeleteSubcategory.name}”?`
+		: 'Delete subcategory?'}
+	description={pendingDeleteSubcategory
+		? `Remove the empty subcategory “${pendingDeleteSubcategory.name}” from ${data.category.name}.`
+		: 'Remove this empty subcategory from the category.'}
+	details={pendingDeleteSubcategory
+		? [{ label: 'Subcategory', value: pendingDeleteSubcategory.name }]
+		: []}
+	warning="This permanently deletes the subcategory and cannot be undone."
+	confirmLabel="Delete subcategory"
+	busyLabel="Deleting…"
+	cancelLabel="Cancel"
+	tone="danger"
+	busy={deletingSubcategory}
+	returnFocusEl={deleteTriggerEl}
+	onConfirm={confirmDeleteSubcategory}
+	onCancel={clearPendingDeleteSubcategory}
+/>
