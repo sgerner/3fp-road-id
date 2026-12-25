@@ -1792,7 +1792,7 @@
 					</p>
 				</div>
 				<div
-					class="bg-primary-500/10 text-primary-500 dark:bg-primary-500/20 shrink-0 rounded-xl p-3"
+					class="bg-primary-500/10 text-primary-950 dark:bg-primary-500/20 dark:text-primary-500 shrink-0 rounded-xl p-3"
 				>
 					<IconBanknote class="h-6 w-6" />
 				</div>
@@ -1814,7 +1814,7 @@
 					</p>
 				</div>
 				<div
-					class="bg-success-500/10 text-success-500 dark:bg-success-500/20 shrink-0 rounded-xl p-3"
+					class="bg-success-500/10 text-success-900 dark:bg-success-500/20 dark:text-success-400 shrink-0 rounded-xl p-3"
 				>
 					<IconArrowDownLeft class="h-6 w-6" />
 				</div>
@@ -1836,7 +1836,7 @@
 					</p>
 				</div>
 				<div
-					class="bg-warning-500/10 text-warning-500 dark:bg-warning-500/20 shrink-0 rounded-xl p-3"
+					class="bg-warning-500/10 text-warning-900 dark:bg-warning-500/20 dark:text-warning-400 shrink-0 rounded-xl p-3"
 				>
 					<IconArrowUpRight class="h-6 w-6" />
 				</div>
@@ -2054,7 +2054,9 @@
 						</button>
 					{:else}
 						<div class="flex flex-col items-center justify-center py-4 text-center">
-							<div class="bg-success-500/10 text-success-500 mb-2 rounded-full p-3">
+							<div
+								class="bg-success-500/10 text-success-900 dark:text-success-400 mb-2 rounded-full p-3"
+							>
 								<IconCheckCircle2 class="h-6 w-6" />
 							</div>
 							<p class="text-success-700-300 text-sm font-semibold">All caught up!</p>
@@ -3980,7 +3982,7 @@
 											Stripe lists $0.30 per institution per account holder per month for
 											transaction data.
 											<a
-												class="text-primary-500 underline underline-offset-2"
+												class="text-secondary-700 dark:text-primary-500 underline underline-offset-2"
 												href="https://stripe.com/financial-connections"
 												target="_blank"
 												rel="noreferrer">View Stripe pricing</a
@@ -4313,8 +4315,8 @@
 											<div class="flex min-w-0 flex-wrap items-center gap-2">
 												<span
 													class="text-sm font-bold tabular-nums {item.amount_cents >= 0
-														? 'text-success-500'
-														: 'text-error-500'}"
+														? 'text-success-900 dark:text-success-400'
+														: 'text-error-800 dark:text-error-400'}"
 												>
 													{item.amount_cents >= 0 ? '+' : ''}{formatCents(item.amount_cents)}
 												</span>
@@ -4474,7 +4476,7 @@
 					class="card preset-tonal-surface flex flex-col items-center justify-center p-16 text-center"
 				>
 					<div class="preset-tonal-success mb-4 rounded-full p-4">
-						<IconCheckCircle2 class="text-success-500 h-10 w-10" />
+						<IconCheckCircle2 class="text-success-900 dark:text-success-400 h-10 w-10" />
 					</div>
 					<h3 class="text-lg font-bold">All caught up!</h3>
 					<p class="mt-1 max-w-xs text-sm opacity-60">
@@ -4767,7 +4769,7 @@
 								</p>
 								{#if snapshot.slug}
 									<a
-										class="text-primary-500 mt-1 inline-flex items-center gap-1 text-xs font-semibold hover:underline"
+										class="text-secondary-700 dark:text-primary-500 mt-1 inline-flex items-center gap-1 text-xs font-semibold hover:underline"
 										href={`/groups/${data.group?.slug}/reports/${snapshot.slug}`}
 										target="_blank"
 									>

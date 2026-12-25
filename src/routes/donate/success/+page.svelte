@@ -115,7 +115,7 @@
 				</p>
 				<div class="flex flex-wrap gap-3 pt-2">
 					<button
-						class="bg-surface-950 text-secondary-500 hover:bg-surface-50 inline-flex items-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase transition disabled:opacity-60"
+						class="bg-surface-950 text-primary-500 hover:bg-surface-50 hover:text-surface-950 inline-flex items-center gap-3 px-7 py-4 text-base font-black tracking-wide uppercase transition disabled:opacity-60"
 						type="button"
 						disabled={refreshing}
 						onclick={checkPaymentStatus}

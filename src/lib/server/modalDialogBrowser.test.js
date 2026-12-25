@@ -617,18 +617,29 @@ async function startModalViteHarness() {
 			export function enhance(formEl, submitFn) {
 				async function onSubmit(event) {
 					event.preventDefault();
+					const formData = new FormData(formEl);
 					const resultHandler = submitFn?.({
 						formElement: formEl,
 						action: formEl.action,
-						formData: new FormData(formEl),
+						formData,
 						cancel() {}
 					});
 					if (typeof window !== 'undefined' && typeof window.__SHIFTS_ENHANCE_GATE === 'function') {
 						await window.__SHIFTS_ENHANCE_GATE();
 					}
+					let result = { type: 'success', status: 200, data: {} };
+					if (typeof window !== 'undefined' && typeof window.__CUSTOM_ENHANCE_HANDLER === 'function') {
+						const customResult = await window.__CUSTOM_ENHANCE_HANDLER({
+							action: formEl.getAttribute('action') || formEl.action,
+							formData
+						});
+						if (customResult) {
+							result = customResult;
+						}
+					}
 					if (typeof resultHandler === 'function') {
 						await resultHandler({
-							result: { type: 'success', status: 200, data: {} },
+							result,
 							async update() {}
 						});
 					}
@@ -998,6 +1009,107 @@ async function startModalViteHarness() {
 				</main>
 			</div>
 		`,
+		'virtual:AdminWorkspaceHarness.svelte': `
+			<script>
+				import AdminWorkspacePage from '/src/routes/admin/workspace/+page.svelte';
+
+				let mounted = $state(true);
+				const pageData = {
+					configured: true,
+					search: '',
+					orgUnits: [{ orgUnitPath: '/', name: 'Root' }],
+					users: [
+						{
+							id: 'user-1',
+							primaryEmail: 'alice@3fp.org',
+							name: { givenName: 'Alice', familyName: 'Rider' },
+							orgUnitPath: '/',
+							suspended: false,
+							aliases: ['events@3fp.org', 'rides@3fp.org']
+						},
+						{
+							id: 'user-2',
+							primaryEmail: 'bob@3fp.org',
+							name: { givenName: 'Bob', familyName: 'Spoke' },
+							orgUnitPath: '/',
+							suspended: false,
+							aliases: []
+						}
+					]
+				};
+
+				if (typeof window !== 'undefined') {
+					window.__UNMOUNT_ADMIN_WORKSPACE = () => {
+						mounted = false;
+					};
+				}
+			</script>
+
+			<div class="min-h-[2400px] bg-surface-950 text-surface-50">
+				{#if mounted}
+					<AdminWorkspacePage data={pageData} form={null} />
+				{/if}
+			</div>
+		`,
+		'virtual:AdminOutreachHarness.svelte': `
+			<script>
+				import AdminOutreachPage from '/src/routes/admin/groups/outreach/+page.svelte';
+
+				let mounted = $state(true);
+				const inlineSvg =
+					'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22320%22%20height%3D%22320%22%3E%3Crect%20width%3D%22320%22%20height%3D%22320%22%20fill%3D%22%231e293b%22/%3E%3Ccircle%20cx%3D%22160%22%20cy%3D%22160%22%20r%3D%2296%22%20fill%3D%22%23f59e0b%22/%3E%3C/svg%3E';
+				const pageData = {
+					filters: { q: '', state: '', sort: 'priority' },
+					states: ['AZ'],
+					groups: [
+						{
+							id: 'group-1',
+							slug: 'tempe-sunset-riders',
+							name: 'Tempe Sunset Riders',
+							city: 'Tempe',
+							state_region: 'AZ',
+							logo_url: inlineSvg,
+							cover_photo_url: inlineSvg,
+							public_contact_email: 'rides@tempesunset.org',
+							social_links: { instagram: 'https://instagram.com/tempesunset' },
+							claim_url: 'https://3fp.org/claim/tempe-sunset-riders',
+							completeness: 85,
+							priority_score: 92,
+							contacts_count: 2,
+							is_low_priority: false
+						},
+						{
+							id: 'group-2',
+							slug: 'phoenix-canal-cruisers',
+							name: 'Phoenix Canal Cruisers',
+							city: 'Phoenix',
+							state_region: 'AZ',
+							logo_url: '',
+							cover_photo_url: '',
+							public_contact_email: 'hello@canalcruisers.org',
+							social_links: {},
+							claim_url: 'https://3fp.org/claim/phoenix-canal-cruisers',
+							completeness: 60,
+							priority_score: 74,
+							contacts_count: 1,
+							is_low_priority: false
+						}
+					]
+				};
+
+				if (typeof window !== 'undefined') {
+					window.__UNMOUNT_ADMIN_OUTREACH = () => {
+						mounted = false;
+					};
+				}
+			</script>
+
+			<div class="min-h-[2400px] bg-surface-950 text-surface-50">
+				{#if mounted}
+					<AdminOutreachPage data={pageData} form={null} />
+				{/if}
+			</div>
+		`,
 		'virtual:modal-harness-entry': `
 			import { mount } from 'svelte';
 			import '/src/app.css';
@@ -1016,6 +1128,8 @@ async function startModalViteHarness() {
 			import GroupSocialManagerHarness from 'virtual:GroupSocialManagerHarness.svelte';
 			import GroupAccountingHarness from 'virtual:GroupAccountingHarness.svelte';
 			import GroupNewsHarness from 'virtual:GroupNewsHarness.svelte';
+			import AdminWorkspaceHarness from 'virtual:AdminWorkspaceHarness.svelte';
+			import AdminOutreachHarness from 'virtual:AdminOutreachHarness.svelte';
 
 			document.documentElement.dataset.theme = '3fp';
 			document.documentElement.classList.add('dark');
@@ -1049,6 +1163,10 @@ async function startModalViteHarness() {
 				mount(GroupAccountingHarness, { target });
 			} else if (window.location.pathname === '/__test/group-news') {
 				mount(GroupNewsHarness, { target });
+			} else if (window.location.pathname === '/__test/admin-workspace') {
+				mount(AdminWorkspaceHarness, { target });
+			} else if (window.location.pathname === '/__test/admin-outreach') {
+				mount(AdminOutreachHarness, { target });
 			} else {
 				mount(ShareHarness, { target });
 			}
@@ -1199,7 +1317,9 @@ async function startModalViteHarness() {
 				url.pathname === '/__test/group-email-canvas' ||
 				url.pathname === '/__test/group-social-manager' ||
 				url.pathname === '/__test/group-accounting' ||
-				url.pathname === '/__test/group-news'
+				url.pathname === '/__test/group-news' ||
+				url.pathname === '/__test/admin-workspace' ||
+				url.pathname === '/__test/admin-outreach'
 			) {
 				res.statusCode = 200;
 				res.setHeader('content-type', 'text/html; charset=utf-8');
@@ -2855,5 +2975,354 @@ test('Accounting syncDetailsDialog centers with m-auto, locks scroll, resets on 
 		assert.equal(await newsPage.evaluate(() => document.documentElement.style.overflow), 'clip');
 	} finally {
 		await newsCtx.close();
+	}
+});
+
+test('admin workspace confirmation dialog locks scroll, dismisses on backdrop, blocks Escape while submitting, restores focus with fallbacks, and enforces 44px coarse-pointer targets', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+
+	const context = await browser.newContext({
+		viewport: { width: 1024, height: 800 },
+		hasTouch: true,
+		isMobile: true
+	});
+	const page = await context.newPage();
+	try {
+		await page.goto(`${harness.origin}/__test/admin-workspace`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+			/** @type {any} */ (window).__HOLD_SUBMIT = false;
+			/** @type {any} */ (window).__RELEASE_SUBMIT = null;
+			/** @type {any} */ (window).__CUSTOM_ENHANCE_HANDLER = async ({ action, formData }) => {
+				if (/** @type {any} */ (window).__HOLD_SUBMIT) {
+					await new Promise((resolve) => {
+						/** @type {any} */ (window).__RELEASE_SUBMIT = resolve;
+					});
+				}
+				if (String(action).includes('?/deleteAlias')) {
+					return {
+						type: 'success',
+						status: 200,
+						data: {
+							aliasChange: {
+								userId: String(formData.get('userKey') || ''),
+								alias: String(formData.get('alias') || ''),
+								added: false
+							}
+						}
+					};
+				}
+				if (String(action).includes('?/deleteUser')) {
+					return {
+						type: 'success',
+						status: 200,
+						data: {
+							deletedUserId: String(formData.get('userKey') || '')
+						}
+					};
+				}
+				return { type: 'success', status: 200, data: {} };
+			};
+		});
+
+		// Select Alice and open Security tab
+		await page.getByRole('button', { name: /Alice Rider/i }).click();
+		await page.getByRole('button', { name: /Security/i }).click();
+
+		// 1. Open Suspend confirmation dialog -> scroll locked and coarse-pointer buttons >= 44px
+		const suspendBtn = page.getByRole('button', { name: /^Suspend$/i });
+		await suspendBtn.click();
+		await page.waitForSelector('dialog[open]');
+
+		const openMetrics = await page.evaluate(() => {
+			const dialog = /** @type {HTMLDialogElement | null} */ (
+				document.querySelector('dialog[open]')
+			);
+			const closeBtn = dialog?.querySelector('button[aria-label="Close confirmation dialog"]');
+			const footerButtons = Array.from(dialog?.querySelectorAll('button') ?? []).filter(
+				(btn) => btn !== closeBtn
+			);
+			const closeRect = closeBtn?.getBoundingClientRect() ?? null;
+			const rect = dialog?.getBoundingClientRect() ?? null;
+			return {
+				coarsePointer: window.matchMedia('(pointer: coarse)').matches,
+				overflow: document.documentElement.style.overflow,
+				closeWidth: closeRect?.width ?? 0,
+				closeHeight: closeRect?.height ?? 0,
+				footerHeights: footerButtons.map((btn) => btn.getBoundingClientRect().height),
+				rect: rect
+					? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+					: null
+			};
+		});
+
+		assert.equal(
+			openMetrics.overflow,
+			'hidden',
+			'expected scroll lock while workspace dialog open'
+		);
+		assert.equal(openMetrics.coarsePointer, true, 'expected coarse pointer media query');
+		assert.ok(
+			openMetrics.closeWidth >= 44 && openMetrics.closeHeight >= 44,
+			`expected coarse-pointer close button >= 44x44px, got ${openMetrics.closeWidth}x${openMetrics.closeHeight}`
+		);
+		assert.ok(
+			openMetrics.footerHeights.length === 2 && openMetrics.footerHeights.every((h) => h >= 44),
+			`expected coarse-pointer footer buttons >= 44px tall, got ${JSON.stringify(openMetrics.footerHeights)}`
+		);
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.screenshot({ path: '/tmp/admin-workspace-confirm-dialog.png' });
+		}
+
+		// Clicking inside the dialog does not dismiss it
+		assert.ok(openMetrics.rect);
+		await page.mouse.click(
+			(openMetrics.rect.left + openMetrics.rect.right) / 2,
+			openMetrics.rect.top + 20
+		);
+		assert.equal(await page.locator('dialog[open]').count(), 1);
+
+		// 2. Backdrop click dismisses dialog, restores overflow, and restores focus to Suspend trigger
+		await page.mouse.click(4, 4);
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		await page.waitForFunction(() => /Suspend/i.test(document.activeElement?.textContent || ''));
+
+		// 3. Remove Alias: Escape is blocked while submitting; after removal, focus falls back to new alias input
+		await page.getByRole('button', { name: /Aliases/i }).click();
+		await page
+			.getByRole('button', { name: /^Remove$/i })
+			.first()
+			.click();
+		await page.waitForSelector('dialog[open]');
+
+		await page.evaluate(() => {
+			/** @type {any} */ (window).__HOLD_SUBMIT = true;
+		});
+		const aliasPhrase = await page.locator('dialog[open] code').textContent();
+		await page.locator('dialog[open] input[name="confirmText"]').fill((aliasPhrase || '').trim());
+		await page.getByRole('button', { name: 'Remove Alias' }).click();
+		await page.waitForFunction(() =>
+			Boolean(
+				document
+					.querySelector('dialog[open] button[aria-label="Close confirmation dialog"]')
+					?.hasAttribute('disabled')
+			)
+		);
+
+		// Escape and backdrop click are blocked while confirmSubmitting is true
+		await page.keyboard.press('Escape');
+		await page.mouse.click(4, 4);
+		assert.equal(
+			await page.locator('dialog[open]').count(),
+			1,
+			'expected Escape and backdrop click to be blocked while confirmSubmitting is true'
+		);
+
+		// Complete alias removal -> focus lands on new alias input instead of document.body
+		await page.evaluate(() => {
+			/** @type {any} */ (window).__HOLD_SUBMIT = false;
+			/** @type {any} */ (window).__RELEASE_SUBMIT?.();
+		});
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		await page.waitForFunction(
+			() => document.activeElement?.getAttribute('aria-label') === 'New alias address'
+		);
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+			'New alias address',
+			'expected focus fallback to new alias input after removing alias'
+		);
+
+		// 4. Delete User: after deletion unmounts detail panel, focus falls back to search input
+		await page.getByRole('button', { name: /Security/i }).click();
+		await page.getByRole('button', { name: /^Delete User$/i }).click();
+		await page.waitForSelector('dialog[open]');
+		const deletePhrase = await page.locator('dialog[open] code').textContent();
+		await page.locator('dialog[open] input[name="confirmText"]').fill((deletePhrase || '').trim());
+		await page.locator('dialog[open] button[type="submit"]').click();
+		await page.waitForSelector('dialog[open]', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		await page.waitForFunction(
+			() => document.activeElement?.getAttribute('aria-label') === 'Search users'
+		);
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+			'Search users',
+			'expected focus fallback to search input after deleting selected user'
+		);
+
+		// 5. Unmounting while open releases scroll lock
+		await page.getByRole('button', { name: /Bob Spoke/i }).click();
+		await page.getByRole('button', { name: /Security/i }).click();
+		await page.getByRole('button', { name: /^Suspend$/i }).click();
+		await page.waitForSelector('dialog[open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+		await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_ADMIN_WORKSPACE());
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'clip',
+			'expected unmounting workspace page while dialog is open to release scroll lock'
+		);
+	} finally {
+		await context.close();
+	}
+});
+
+test('admin outreach image editor dialog locks scroll across stacked mobile dialogs, dismisses on backdrop, blocks Escape while saving, and restores trigger focus', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+
+	// Mobile viewport (< 64rem) so mobileDetailDialogEl and imageDialogEl stack
+	const context = await browser.newContext({
+		viewport: { width: 430, height: 844 },
+		hasTouch: true,
+		isMobile: true
+	});
+	const page = await context.newPage();
+	try {
+		await page.goto(`${harness.origin}/__test/admin-outreach`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+			/** @type {any} */ (window).__HOLD_ASSETS = false;
+			/** @type {any} */ (window).__RELEASE_ASSETS = null;
+			/** @type {any} */ (window).__CUSTOM_ENHANCE_HANDLER = async ({ action, formData }) => {
+				if (String(action).includes('?/generate')) {
+					return {
+						type: 'success',
+						status: 200,
+						data: {
+							selectedGroupId: String(formData.get('group_id') || ''),
+							generatedMessage: 'Hello Tempe Sunset Riders!'
+						}
+					};
+				}
+				if (String(action).includes('?/updateAssets')) {
+					if (/** @type {any} */ (window).__HOLD_ASSETS) {
+						await new Promise((resolve) => {
+							/** @type {any} */ (window).__RELEASE_ASSETS = resolve;
+						});
+					}
+					return { type: 'success', status: 200, data: {} };
+				}
+				return { type: 'success', status: 200, data: {} };
+			};
+		});
+
+		// 1. Open mobile detail sheet -> scroll lock #1 acquired
+		await page.getByRole('button', { name: /Tempe Sunset Riders/i }).click();
+		await page.waitForSelector('dialog[aria-label="Outreach details"][open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+
+		// 2. Open stacked image editor dialog -> scroll lock #2 acquired
+		const editLogoBtn = page.getByRole('button', { name: 'Edit logo' });
+		await editLogoBtn.click();
+		await page.waitForSelector('dialog[aria-labelledby="image-editor-heading"][open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+
+		if (process.env.CAPTURE_PR_SCREENSHOTS === '1') {
+			await page.screenshot({ path: '/tmp/admin-outreach-image-dialog-mobile.png' });
+		}
+
+		// Wait for inline SVG to mark cropReady = true
+		const saveBtn = page
+			.locator('dialog[aria-labelledby="image-editor-heading"]')
+			.getByRole('button', { name: /^Save$/i });
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog[aria-labelledby="image-editor-heading"]');
+			const btn = Array.from(dialog?.querySelectorAll('button') ?? []).find((b) =>
+				/Save/i.test(b.textContent || '')
+			);
+			return Boolean(btn && !btn.hasAttribute('disabled'));
+		});
+
+		// 3. Escape and backdrop click are blocked while savingAssets is true
+		await page.evaluate(() => {
+			/** @type {any} */ (window).__HOLD_ASSETS = true;
+		});
+		await saveBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(
+				document
+					.querySelector(
+						'dialog[aria-labelledby="image-editor-heading"] button[aria-label="Close image editor"]'
+					)
+					?.hasAttribute('disabled')
+			)
+		);
+		await page.keyboard.press('Escape');
+		await page.mouse.click(4, 4);
+		assert.equal(
+			await page.locator('dialog[aria-labelledby="image-editor-heading"][open]').count(),
+			1,
+			'expected Escape and backdrop click to be blocked while savingAssets is true'
+		);
+
+		// Release save
+		await page.evaluate(() => {
+			/** @type {any} */ (window).__HOLD_ASSETS = false;
+			/** @type {any} */ (window).__RELEASE_ASSETS?.();
+		});
+		await page.waitForFunction(
+			() =>
+				!document
+					.querySelector(
+						'dialog[aria-labelledby="image-editor-heading"] button[aria-label="Close image editor"]'
+					)
+					?.hasAttribute('disabled')
+		);
+
+		// 4. Backdrop click dismisses image editor, keeps scroll locked for mobileDetailDialogEl, and restores focus to Edit logo
+		await page.mouse.click(4, 4);
+		await page.waitForSelector('dialog[aria-labelledby="image-editor-heading"][open]', {
+			state: 'hidden'
+		});
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'hidden',
+			'expected document scroll to stay locked while underlying mobileDetailDialogEl remains open'
+		);
+		await page.waitForFunction(
+			() => document.activeElement?.getAttribute('aria-label') === 'Edit logo'
+		);
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+			'Edit logo',
+			'expected focus to return to Edit logo button after image editor closes'
+		);
+
+		// 5. Closing mobileDetailDialogEl releases the final scroll lock
+		await page.getByRole('button', { name: /Back/i }).click();
+		await page.waitForSelector('dialog[aria-label="Outreach details"][open]', { state: 'hidden' });
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'clip',
+			'expected prior document overflow to restore once all stacked outreach dialogs close'
+		);
+
+		// 6. Unmounting while stacked dialogs are open releases both locks cleanly
+		await page.getByRole('button', { name: /Tempe Sunset Riders/i }).click();
+		await page.waitForSelector('dialog[aria-label="Outreach details"][open]');
+		await page.getByRole('button', { name: 'Edit cover' }).click();
+		await page.waitForSelector('dialog[aria-labelledby="image-editor-heading"][open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+		await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_ADMIN_OUTREACH());
+		await page.waitForFunction(() => document.documentElement.style.overflow === 'clip');
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'clip',
+			'expected unmounting outreach page while stacked dialogs are open to release all scroll locks'
+		);
+	} finally {
+		await context.close();
 	}
 });

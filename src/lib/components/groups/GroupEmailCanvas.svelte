@@ -561,9 +561,9 @@
 						block.type === 'button' ||
 						(block.type === 'image' && (!safePreviewUrl(block.url) || Boolean(block.alt?.trim())))}
 					<button
-						class="focus-visible:ring-primary-500 focus-visible:outline-primary-500 relative flex min-h-11 w-full cursor-grab flex-col justify-center px-6 py-3 text-left transition-all duration-200 focus-visible:ring-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:ring-inset active:cursor-grabbing sm:px-10 {selectedId ===
+						class="focus-visible:ring-surface-950 focus-visible:outline-surface-950 relative flex min-h-11 w-full cursor-grab flex-col justify-center px-6 py-3 text-left transition-all duration-200 focus-visible:ring-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:ring-inset active:cursor-grabbing sm:px-10 {selectedId ===
 						block.id
-							? 'bg-primary-50/30 ring-primary-500 ring-2 ring-inset'
+							? 'bg-primary-50/30 ring-secondary-600 ring-2 ring-inset'
 							: 'hover:bg-primary-50/20 hover:ring-primary-500/40 hover:ring-2 hover:ring-inset'}"
 						type="button"
 						aria-pressed={selectedId === block.id}
