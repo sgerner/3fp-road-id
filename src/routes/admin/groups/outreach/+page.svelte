@@ -22,7 +22,11 @@
 	import AdminHero from '#lib/components/admin/AdminHero.svelte';
 	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
-	import { acquireDocumentScrollLock } from '#lib/components/ui/modalDialog.js';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
 	import SliderImageFramer from '#lib/components/ui/SliderImageFramer.svelte';
 
 	/** @type {Record<string, any>} */
@@ -66,7 +70,7 @@
 	let generateFormEl = $state(null);
 	/** @type {HTMLFormElement | null} */
 	let deleteGroupFormEl = $state(null);
-	/** @type {any} */
+	/** @type {HTMLDialogElement | null} */
 	let imageDialogEl = $state(null);
 	/** @type {HTMLDialogElement | null} */
 	let mobileDetailDialogEl = $state(null);
@@ -82,15 +86,51 @@
 	let suppressMobileSheetCloseHandling = false;
 	/** @type {(() => void) | null} */
 	let releaseMobileSheetScrollLock = null;
+	/** @type {(() => void) | null} */
+	let releaseImageDialogScrollLock = null;
+	/** @type {HTMLElement | null} */
+	let imageDialogReturnFocusEl = null;
 	/** @type {((outcome: { deleted: boolean; nextGroupId: string | null }) => void) | null} */
 	let pendingDeleteResolve = null;
 
-	// Keep the native dialog in step with imageModalOpen. showModal() provides the focus trap,
-	// Escape to close, an inert background and focus restore; onclose reports Escape back.
+	function lockImageDialogScroll() {
+		if (!releaseImageDialogScrollLock) {
+			releaseImageDialogScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockImageDialogScroll() {
+		releaseImageDialogScrollLock?.();
+		releaseImageDialogScrollLock = null;
+	}
+
+	/**
+	 * @param {HTMLElement | null} triggerEl
+	 */
+	async function restoreImageDialogFocus(triggerEl) {
+		await tick();
+		restoreDialogFocus(triggerEl, [() => mobileBackBtnEl, () => searchInputEl]);
+	}
+
+	// Keep the native dialog in step with imageModalOpen, with its own reference-counted
+	// scroll lock so stacked mobile dialogs keep the document locked until all close.
 	$effect(() => {
 		if (!imageDialogEl) return;
-		if (imageModalOpen && !imageDialogEl.open) imageDialogEl.showModal();
-		else if (!imageModalOpen && imageDialogEl.open) imageDialogEl.close();
+		if (imageModalOpen && !imageDialogEl.open) {
+			lockImageDialogScroll();
+			try {
+				imageDialogEl.showModal();
+			} catch (error) {
+				unlockImageDialogScroll();
+				throw error;
+			}
+			if (!imageDialogEl.open) {
+				unlockImageDialogScroll();
+			}
+		} else if (!imageModalOpen && imageDialogEl.open) {
+			imageDialogEl.close();
+			unlockImageDialogScroll();
+		}
 	});
 
 	const selectedGroup = $derived(groups.find((group) => group.id === selectedGroupId) || null);
@@ -224,6 +264,7 @@
 
 	onDestroy(() => {
 		unlockMobileSheetScroll();
+		unlockImageDialogScroll();
 		if (pendingDeleteResolve) {
 			const resolvePending = pendingDeleteResolve;
 			pendingDeleteResolve = null;
@@ -407,7 +448,18 @@
 		);
 	}
 
-	function openImageModal(group, target) {
+	/**
+	 * @param {any} group
+	 * @param {'logo' | 'cover'} target
+	 * @param {EventTarget | null} [trigger]
+	 */
+	function openImageModal(group, target, trigger = null) {
+		imageDialogReturnFocusEl =
+			trigger instanceof HTMLElement
+				? trigger
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
 		imageEditTarget = target;
 		imageEditGroupId = group.id;
 		imageUrlDraft = target === 'logo' ? group.logo_url || '' : group.cover_photo_url || '';
@@ -419,6 +471,39 @@
 		logoCroppedDataUrl = '';
 		coverCroppedDataUrl = '';
 		imageModalOpen = true;
+	}
+
+	function closeImageModal() {
+		if (savingAssets) return;
+		imageModalOpen = false;
+	}
+
+	/**
+	 * @param {Event} event
+	 */
+	function handleImageDialogCancel(event) {
+		event.preventDefault();
+		event.stopPropagation();
+		closeImageModal();
+	}
+
+	function handleImageDialogClose() {
+		if (imageDialogEl?.open) return;
+		const triggerEl = imageDialogReturnFocusEl;
+		imageDialogReturnFocusEl = null;
+		unlockImageDialogScroll();
+		imageModalOpen = false;
+		void restoreImageDialogFocus(triggerEl);
+	}
+
+	/**
+	 * @param {MouseEvent} event
+	 */
+	function handleImageDialogClick(event) {
+		if (isDialogBackdropClick(event)) {
+			event.stopPropagation();
+			closeImageModal();
+		}
 	}
 
 	async function onImageFileSelected(event) {
@@ -938,7 +1023,7 @@
 				type="button"
 				class="text-surface-300 hover:text-primary-500 focus-visible:outline-primary-500 inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center px-2 text-xs font-black tracking-[0.14em] uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2"
 				aria-label="Edit logo"
-				onclick={() => openImageModal(group, 'logo')}
+				onclick={(event) => openImageModal(group, 'logo', event.currentTarget)}
 			>
 				Edit
 			</button>
@@ -957,7 +1042,7 @@
 				type="button"
 				class="text-surface-300 hover:text-primary-500 focus-visible:outline-primary-500 inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center px-2 text-xs font-black tracking-[0.14em] uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2"
 				aria-label="Edit cover"
-				onclick={() => openImageModal(group, 'cover')}
+				onclick={(event) => openImageModal(group, 'cover', event.currentTarget)}
 			>
 				Edit
 			</button>
@@ -1001,7 +1086,9 @@
 <dialog
 	bind:this={imageDialogEl}
 	aria-labelledby="image-editor-heading"
-	onclose={() => (imageModalOpen = false)}
+	oncancel={handleImageDialogCancel}
+	onclose={handleImageDialogClose}
+	onclick={handleImageDialogClick}
 	class="bg-surface-950 text-surface-50 border-surface-700 border-t-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[92dvh] w-full max-w-[min(32rem,calc(100%-2rem))] flex-col overflow-hidden border-2 border-t-4 p-0 open:flex"
 >
 	{#if imageModalOpen}
@@ -1020,7 +1107,8 @@
 					type="button"
 					class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-9 min-h-9 w-9 min-w-9 items-center justify-center border-2 transition focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
 					aria-label="Close image editor"
-					onclick={() => (imageModalOpen = false)}
+					disabled={savingAssets}
+					onclick={closeImageModal}
 				>
 					<IconX class="h-5 w-5" aria-hidden="true" />
 				</button>
@@ -1117,7 +1205,8 @@
 					<button
 						type="button"
 						class="btn preset-outlined-surface-500 min-h-9 min-w-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-						onclick={() => (imageModalOpen = false)}>Cancel</button
+						disabled={savingAssets}
+						onclick={closeImageModal}>Cancel</button
 					>
 					<button
 						type="button"

@@ -250,8 +250,54 @@ before(async () => {
 			export async function preloadCode() {}
 		`,
 		'$app/forms': `
-			export function enhance() {
-				return { destroy() {} };
+			export function enhance(formElement, submit = () => {}) {
+				async function handleSubmit(event) {
+					event.preventDefault();
+					const actionAttr =
+						event.submitter?.getAttribute('formaction') ||
+						formElement.getAttribute('action') ||
+						window.location.href;
+					const action = new URL(actionAttr, window.location.href);
+					const formData = new FormData(formElement);
+					const controller = new AbortController();
+					let cancelled = false;
+					const cancel = () => {
+						cancelled = true;
+					};
+					const callback = await submit({
+						action,
+						cancel,
+						controller,
+						formData,
+						formElement,
+						submitter: event.submitter ?? null
+					});
+					if (cancelled) return;
+
+					const payload = Object.fromEntries(formData.entries());
+					const actionName = action.search || action.pathname;
+					globalThis.__LEARN_POST_LOG = globalThis.__LEARN_POST_LOG || [];
+					globalThis.__LEARN_POST_LOG.push({ action: actionName, payload });
+
+					const result =
+						typeof globalThis.__LEARN_MOCK_ACTION === 'function'
+							? await globalThis.__LEARN_MOCK_ACTION(actionName, payload)
+							: { type: 'success', status: 200, data: { success: true } };
+					const update = async () => {
+						await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+					};
+					if (typeof callback === 'function') {
+						await callback({ result, update, formElement, formData, action });
+					} else {
+						await update();
+					}
+				}
+				formElement.addEventListener('submit', handleSubmit);
+				return {
+					destroy() {
+						formElement.removeEventListener('submit', handleSubmit);
+					}
+				};
 			}
 		`,
 		'virtual:learn-sticky-harness': `
@@ -260,18 +306,22 @@ before(async () => {
 			import RootLayout from '/src/routes/+layout.svelte';
 			import LearnLayout from '/src/routes/learn/+layout.svelte';
 			import LearnIndexPage from '/src/routes/learn/+page.svelte';
+			import LearnCategoryPage from '/src/routes/learn/category/[slug]/+page.svelte';
 			import LearnArticlePage from '/src/routes/learn/[slug]/+page.svelte';
 			import LearnNewPage from '/src/routes/learn/new/+page.svelte';
 			import LearnEditPage from '/src/routes/learn/[slug]/edit/+page.svelte';
 
 			const ROUTES = {
 				'/learn': LearnIndexPage,
+				'/learn/category/[slug]': LearnCategoryPage,
 				'/learn/ghost-bikes': LearnArticlePage,
 				'/learn/new': LearnNewPage,
 				'/learn/[slug]/edit': LearnEditPage
 			};
 
 			let activeInstance = null;
+			globalThis.__LEARN_POST_LOG = [];
+			globalThis.__LEARN_MOCK_ACTION = null;
 
 			globalThis.__mountLearnRoute = async ({ routeKey, pathname, data, form = null }) => {
 				const appTarget = document.getElementById('app');
@@ -280,6 +330,8 @@ before(async () => {
 					activeInstance = null;
 				}
 				appTarget.innerHTML = '';
+				globalThis.__LEARN_POST_LOG = [];
+				globalThis.__LEARN_MOCK_ACTION = null;
 				window.scrollTo(0, 0);
 				window.history.replaceState(null, '', pathname);
 				globalThis.__ROUTE_HREF = new URL(pathname, window.location.origin).href;
@@ -1876,6 +1928,363 @@ test('/learn/new and /learn/[slug]/edit bound archive grids, collapse media by d
 		assert.equal(editArticleAssistantState.hasGroup, true);
 		assert.deepEqual(editArticleAssistantState.labels, ['Draft', 'Saved Q&A']);
 		await page.getByRole('button', { name: 'Close assistant' }).click();
+	} finally {
+		await fineContext.close();
+	}
+});
+
+test('Empty subcategory deletion gates behind ConfirmDialog and Delete + LearnEditor mode toggles reach 44px on coarse pointers', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const categoryData = {
+		currentUser: { id: 'user-1', email: 'editor@3fp.org' },
+		canEdit: true,
+		category: {
+			slug: 'advocacy-policy',
+			name: 'Advocacy & Policy',
+			description: 'Local ordinances, corridor campaigns, and policy templates.'
+		},
+		subcategories: [
+			{
+				slug: 'municipal-ordinances',
+				name: 'Municipal Ordinances',
+				category_slug: 'advocacy-policy',
+				sort_order: 0
+			},
+			{
+				slug: 'draft-templates',
+				name: 'Draft Templates',
+				category_slug: 'advocacy-policy',
+				sort_order: 1
+			}
+		],
+		articles: [
+			{
+				id: 'learn-art-1',
+				slug: 'safe-passing-ordinance',
+				title: 'Drafting a Municipal Safe-Passing Ordinance',
+				summary: 'Model statutory language for 3-foot passing buffers.',
+				category_slug: 'advocacy-policy',
+				category_name: 'Advocacy & Policy',
+				subcategory_slug: 'municipal-ordinances',
+				subcategory_name: 'Municipal Ordinances',
+				sort_order: 0,
+				updated_at: '2026-03-15T12:00:00Z'
+			}
+		],
+		initialQuery: '',
+		initialSubcategory: 'all',
+		initialSearchResults: null
+	};
+
+	const editorData = {
+		currentUser: { id: 'user-1', email: 'editor@3fp.org' },
+		categories: EIGHT_TOPICS.map(([name, slug]) => ({ name, slug })),
+		subcategories: categoryData.subcategories,
+		recentAssets: [],
+		learnMediaAvailable: true,
+		archiveAssets: [],
+		initialValues: {
+			title: '',
+			slug: '',
+			summary: '',
+			bodyMarkdown: 'Initial body text.',
+			editorMode: 'wysiwyg',
+			categoryName: 'Advocacy & Policy',
+			subcategorySlug: '',
+			coverImageUrl: '',
+			coverImageAlt: '',
+			linkedAssetIds: '[]'
+		}
+	};
+
+	const coarseContext = await browser.newContext({
+		viewport: { width: 375, height: 667 },
+		hasTouch: true,
+		isMobile: true
+	});
+
+	try {
+		await coarseContext.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const page = await coarseContext.newPage();
+		await page.goto(`${sharedHarness.origin}/learn/category/advocacy-policy`, {
+			waitUntil: 'load'
+		});
+		await page.waitForFunction(
+			() => Reflect.get(globalThis, '__LEARN_HARNESS_READY') === true,
+			null,
+			{ timeout: 30_000 }
+		);
+		assert.equal(await page.evaluate(() => window.matchMedia('(pointer: coarse)').matches), true);
+
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountLearnRoute');
+				await fn(payload);
+			},
+			{
+				routeKey: '/learn/category/[slug]',
+				pathname: '/learn/category/advocacy-policy',
+				data: categoryData
+			}
+		);
+
+		// Enter reorder mode so the empty subcategory Delete button renders
+		await page.getByRole('button', { name: 'Reorder content' }).click();
+		const deleteBtn = page.getByRole('button', {
+			name: 'Delete empty subcategory Draft Templates'
+		});
+		await deleteBtn.waitFor();
+
+		// 1. Delete button reaches >= 44x44px under coarse pointer
+		const coarseDeleteRect = await deleteBtn.evaluate((el) => {
+			const r = el.getBoundingClientRect();
+			return { width: r.width, height: r.height };
+		});
+		assert.ok(
+			coarseDeleteRect.height >= 44 - 0.05 && coarseDeleteRect.width >= 44 - 0.05,
+			`Expected empty subcategory Delete button >= 44x44px under pointer: coarse, got ${coarseDeleteRect.width}x${coarseDeleteRect.height}`
+		);
+
+		// 2. Clicking Delete opens ConfirmDialog without submitting ?/deleteSubcategory
+		await deleteBtn.click();
+		const confirmDialog = page.locator('dialog.confirm-dialog[open]');
+		await confirmDialog.waitFor();
+		assert.equal(
+			await page.evaluate(() => (Reflect.get(globalThis, '__LEARN_POST_LOG') || []).length),
+			0,
+			'Clicking Delete must not submit ?/deleteSubcategory before confirmation'
+		);
+
+		const dialogText = (await confirmDialog.textContent()) || '';
+		assert.match(dialogText, /Draft Templates/);
+		assert.match(dialogText, /permanently deletes/i);
+		assert.equal(
+			await confirmDialog.locator('.confirm-dialog__warning--danger').count(),
+			1,
+			'Delete confirmation dialog should use danger tone'
+		);
+		await page.waitForFunction(
+			() => document.activeElement?.textContent?.trim() === 'Cancel',
+			null,
+			{ timeout: 5_000 }
+		);
+
+		if (process.env.LEARN_CONFIRM_SCREENSHOT_DIR) {
+			await page.screenshot({
+				path: resolve(
+					process.env.LEARN_CONFIRM_SCREENSHOT_DIR,
+					'subcategory-delete-confirm-mobile.png'
+				)
+			});
+		}
+
+		// 3. Canceling closes ConfirmDialog without submitting and restores focus to Delete button
+		await confirmDialog.getByRole('button', { name: 'Cancel' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal(
+			await page.evaluate(() => (Reflect.get(globalThis, '__LEARN_POST_LOG') || []).length),
+			0
+		);
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+			'Delete empty subcategory Draft Templates',
+			'Canceling ConfirmDialog should restore focus to the Delete button'
+		);
+
+		// 4. Exiting reorder mode (via search filter) while ConfirmDialog is open clears pending state
+		await deleteBtn.click();
+		await confirmDialog.waitFor();
+		await page.evaluate(() => {
+			const searchInput = /** @type {HTMLInputElement | null} */ (
+				document.querySelector('input[type="search"]')
+			);
+			if (searchInput) {
+				searchInput.value = 'passing';
+				searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+			}
+		});
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal(
+			await page.evaluate(() => (Reflect.get(globalThis, '__LEARN_POST_LOG') || []).length),
+			0,
+			'Exiting reorder mode while dialog is open must not submit stale slug'
+		);
+
+		// Clear search and re-enter reorder mode
+		await page.getByRole('button', { name: 'Reset' }).click();
+		await page.getByRole('button', { name: 'Reorder content' }).click();
+		await deleteBtn.waitFor();
+
+		// 5. 400 error from ?/deleteSubcategory clears pending state and surfaces the server error message
+		await page.evaluate(() => {
+			Reflect.set(globalThis, '__LEARN_MOCK_ACTION', async () => ({
+				type: 'failure',
+				status: 400,
+				data: { error: 'Cannot delete a subcategory that still has articles.' }
+			}));
+		});
+		await deleteBtn.click();
+		await confirmDialog.waitFor();
+		await confirmDialog.getByRole('button', { name: 'Delete subcategory' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+
+		const postLogAfter400 = await page.evaluate(
+			() =>
+				/** @type {Array<{ action: string; payload: Record<string, string> }>} */ (
+					Reflect.get(globalThis, '__LEARN_POST_LOG')
+				)
+		);
+		assert.equal(postLogAfter400.length, 1);
+		assert.equal(postLogAfter400[0].action, '?/deleteSubcategory');
+		assert.equal(postLogAfter400[0].payload.slug, 'draft-templates');
+		const alertText = await page.evaluate(
+			() =>
+				document.querySelector('header [role="alert"]')?.textContent?.replace(/\s+/g, ' ').trim() ||
+				''
+		);
+		assert.equal(alertText, 'Cannot delete a subcategory that still has articles.');
+
+		// 6. Confirming a valid deletion submits ?/deleteSubcategory and exits reorder mode
+		await page.evaluate(() => {
+			Reflect.set(globalThis, '__LEARN_MOCK_ACTION', async () => ({
+				type: 'success',
+				status: 200,
+				data: { success: true }
+			}));
+		});
+		await deleteBtn.click();
+		await confirmDialog.waitFor();
+		await confirmDialog.getByRole('button', { name: 'Delete subcategory' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+
+		const postLogAfterConfirm = await page.evaluate(
+			() =>
+				/** @type {Array<{ action: string; payload: Record<string, string> }>} */ (
+					Reflect.get(globalThis, '__LEARN_POST_LOG')
+				)
+		);
+		assert.equal(postLogAfterConfirm.length, 2);
+		assert.equal(postLogAfterConfirm[1].action, '?/deleteSubcategory');
+		assert.equal(postLogAfterConfirm[1].payload.slug, 'draft-templates');
+		assert.equal(
+			await page.getByRole('button', { name: 'Reorder content' }).getAttribute('aria-pressed'),
+			'false'
+		);
+
+		// 7. LearnEditor Rich text and Markdown mode toggles reach >= 44x44px under coarse pointer
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountLearnRoute');
+				await fn(payload);
+			},
+			{ routeKey: '/learn/new', pathname: '/learn/new', data: editorData }
+		);
+		await page.waitForSelector('[role="group"][aria-label="Editor format"] button');
+		const coarseModeToggleMetrics = await page.evaluate(() => {
+			const group = document.querySelector('[role="group"][aria-label="Editor format"]');
+			return Array.from(group?.querySelectorAll('button') ?? []).map((el) => {
+				const r = el.getBoundingClientRect();
+				return {
+					label: (el.textContent || '').trim(),
+					pressed: el.getAttribute('aria-pressed'),
+					width: r.width,
+					height: r.height
+				};
+			});
+		});
+		assert.equal(coarseModeToggleMetrics.length, 2);
+		for (const btn of coarseModeToggleMetrics) {
+			assert.ok(
+				btn.height >= 44 - 0.05 && btn.width >= 44 - 0.05,
+				`Expected LearnEditor "${btn.label}" toggle >= 44x44px under pointer: coarse, got ${btn.width}x${btn.height}`
+			);
+		}
+		assert.deepEqual(
+			coarseModeToggleMetrics.map((b) => [b.label, b.pressed]),
+			[
+				['Rich text', 'true'],
+				['Markdown', 'false']
+			]
+		);
+
+		if (process.env.LEARN_CONFIRM_SCREENSHOT_DIR) {
+			await page.locator('[role="group"][aria-label="Editor format"]').scrollIntoViewIfNeeded();
+			await page.screenshot({
+				path: resolve(
+					process.env.LEARN_CONFIRM_SCREENSHOT_DIR,
+					'learn-editor-mode-toggles-mobile.png'
+				)
+			});
+		}
+	} finally {
+		await coarseContext.close();
+	}
+
+	// Desktop fine pointer preserves compact sizing (< 44px) for both Delete button and LearnEditor mode toggles
+	const fineContext = await browser.newContext({
+		viewport: { width: 1280, height: 800 },
+		hasTouch: false,
+		isMobile: false
+	});
+
+	try {
+		await fineContext.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const page = await fineContext.newPage();
+		await page.goto(`${sharedHarness.origin}/learn/category/advocacy-policy`, {
+			waitUntil: 'load'
+		});
+		await page.waitForFunction(
+			() => Reflect.get(globalThis, '__LEARN_HARNESS_READY') === true,
+			null,
+			{ timeout: 30_000 }
+		);
+		assert.equal(await page.evaluate(() => window.matchMedia('(pointer: coarse)').matches), false);
+
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountLearnRoute');
+				await fn(payload);
+			},
+			{
+				routeKey: '/learn/category/[slug]',
+				pathname: '/learn/category/advocacy-policy',
+				data: categoryData
+			}
+		);
+		await page.getByRole('button', { name: 'Reorder content' }).click();
+		const desktopDeleteHeight = await page
+			.getByRole('button', { name: 'Delete empty subcategory Draft Templates' })
+			.evaluate((el) => el.getBoundingClientRect().height);
+		assert.ok(
+			desktopDeleteHeight >= 35 && desktopDeleteHeight < 44,
+			`Expected Delete button to keep compact 36px height on desktop fine pointer, got ${desktopDeleteHeight}px`
+		);
+
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountLearnRoute');
+				await fn(payload);
+			},
+			{ routeKey: '/learn/new', pathname: '/learn/new', data: editorData }
+		);
+		await page.waitForSelector('[role="group"][aria-label="Editor format"] button');
+		const desktopModeHeights = await page.evaluate(() =>
+			Array.from(
+				document.querySelectorAll('[role="group"][aria-label="Editor format"] button')
+			).map((el) => ({
+				label: (el.textContent || '').trim(),
+				height: el.getBoundingClientRect().height
+			}))
+		);
+		assert.equal(desktopModeHeights.length, 2);
+		for (const btn of desktopModeHeights) {
+			assert.ok(
+				btn.height > 20 && btn.height < 44,
+				`Expected LearnEditor "${btn.label}" toggle to stay compact (< 44px) on desktop fine pointer, got ${btn.height}px`
+			);
+		}
 	} finally {
 		await fineContext.close();
 	}

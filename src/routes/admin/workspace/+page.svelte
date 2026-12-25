@@ -1,4 +1,5 @@
 <script>
+	import { onDestroy, tick } from 'svelte';
 	import { enhance } from '$app/forms';
 	import IconArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import IconSearch from '@lucide/svelte/icons/search';
@@ -16,6 +17,11 @@
 	import IconX from '@lucide/svelte/icons/x';
 	import AdminHero from '#lib/components/admin/AdminHero.svelte';
 	import AdminNotice from '#lib/components/admin/AdminNotice.svelte';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
 
 	/** @type {Record<string, any>} */
 	let { data, form } = $props();
@@ -42,19 +48,64 @@
 	let confirmDialogEl = $state(null);
 	/** @type {HTMLInputElement | null} */
 	let confirmInputEl = $state(null);
+	/** @type {HTMLInputElement | null} */
+	let searchInputEl = $state(null);
+	/** @type {HTMLInputElement | null} */
+	let newAliasInputEl = $state(null);
 	/** @type {any} */
 	let pendingConfirm = $state(null);
 	let confirmInput = $state('');
 	let confirmError = $state('');
 	let confirmSubmitting = $state(false);
+	/** @type {(() => void) | null} */
+	let releaseConfirmScrollLock = null;
+	/** @type {HTMLElement | null} */
+	let confirmReturnFocusEl = null;
+	/** @type {import('#lib/components/ui/modalDialog.js').DialogFocusCandidate[]} */
+	let confirmReturnFocusFallbacks = [];
+
+	function lockConfirmScroll() {
+		if (!releaseConfirmScrollLock) {
+			releaseConfirmScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockConfirmScroll() {
+		releaseConfirmScrollLock?.();
+		releaseConfirmScrollLock = null;
+	}
+
+	onDestroy(() => {
+		unlockConfirmScroll();
+	});
+
+	/**
+	 * @param {HTMLElement | null} triggerEl
+	 * @param {import('#lib/components/ui/modalDialog.js').DialogFocusCandidate[]} fallbacks
+	 */
+	async function restoreConfirmFocus(triggerEl, fallbacks) {
+		await tick();
+		restoreDialogFocus(triggerEl, fallbacks);
+	}
 
 	$effect(() => {
 		if (!confirmDialogEl) return;
 		if (pendingConfirm && !confirmDialogEl.open) {
-			confirmDialogEl.showModal();
+			lockConfirmScroll();
+			try {
+				confirmDialogEl.showModal();
+			} catch (error) {
+				unlockConfirmScroll();
+				throw error;
+			}
+			if (!confirmDialogEl.open) {
+				unlockConfirmScroll();
+				return;
+			}
 			queueMicrotask(() => confirmInputEl?.focus());
 		} else if (!pendingConfirm && confirmDialogEl.open) {
 			confirmDialogEl.close();
+			unlockConfirmScroll();
 		}
 	});
 
@@ -265,10 +316,19 @@
 	 *   submitLabel: string,
 	 *   submitClass: string,
 	 *   fields: Record<string, string>,
-	 *   clearSelectionOnSuccess?: boolean
+	 *   clearSelectionOnSuccess?: boolean,
+	 *   returnFocusEl?: HTMLElement | null,
+	 *   returnFocusFallbacks?: import('#lib/components/ui/modalDialog.js').DialogFocusCandidate[]
 	 * }} config
 	 */
 	function openConfirmDialog(config) {
+		confirmReturnFocusEl =
+			config.returnFocusEl instanceof HTMLElement
+				? config.returnFocusEl
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
+		confirmReturnFocusFallbacks = config.returnFocusFallbacks || [() => searchInputEl];
 		confirmInput = '';
 		confirmError = '';
 		confirmSubmitting = false;
@@ -282,11 +342,36 @@
 		confirmError = '';
 	}
 
+	/**
+	 * @param {Event} event
+	 */
+	function handleDialogCancel(event) {
+		event.preventDefault();
+		if (confirmSubmitting) return;
+		closeConfirmDialog();
+	}
+
+	/**
+	 * @param {MouseEvent} event
+	 */
+	function handleDialogClick(event) {
+		if (isDialogBackdropClick(event)) {
+			closeConfirmDialog();
+		}
+	}
+
 	function handleDialogClose() {
+		if (confirmDialogEl?.open) return;
+		const triggerEl = confirmReturnFocusEl;
+		const fallbacks = confirmReturnFocusFallbacks;
+		confirmReturnFocusEl = null;
+		confirmReturnFocusFallbacks = [];
+		unlockConfirmScroll();
 		pendingConfirm = null;
 		confirmInput = '';
 		confirmError = '';
 		confirmSubmitting = false;
+		void restoreConfirmFocus(triggerEl, fallbacks);
 	}
 
 	function handleConfirmedAction() {
@@ -416,6 +501,7 @@
 							class="text-surface-300 pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2"
 						/>
 						<input
+							bind:this={searchInputEl}
 							class="input w-full ps-9 text-sm"
 							type="text"
 							name="q"
@@ -862,7 +948,7 @@
 										? 'preset-outlined-success-500'
 										: 'preset-outlined-warning-500'}"
 									type="button"
-									onclick={() =>
+									onclick={(event) =>
 										openConfirmDialog({
 											formAction: '?/setSuspended',
 											phrase: `${selectedUser.suspended ? 'UNSUSPEND' : 'SUSPEND'} ${selectedUser.primaryEmail}`,
@@ -875,7 +961,9 @@
 											fields: {
 												userKey: selectedUser.id,
 												suspended: selectedUser.suspended ? 'false' : 'true'
-											}
+											},
+											returnFocusEl: event.currentTarget,
+											returnFocusFallbacks: [() => searchInputEl]
 										})}
 								>
 									{#if selectedUser.suspended}
@@ -889,7 +977,7 @@
 								<button
 									class="btn preset-outlined-surface-500 flex-[1_1_10rem]"
 									type="button"
-									onclick={() =>
+									onclick={(event) =>
 										openConfirmDialog({
 											formAction: '?/signOut',
 											phrase: `SIGNOUT ${selectedUser.primaryEmail}`,
@@ -899,7 +987,9 @@
 											submitClass: 'preset-filled-primary-500',
 											fields: {
 												userKey: selectedUser.id
-											}
+											},
+											returnFocusEl: event.currentTarget,
+											returnFocusFallbacks: [() => searchInputEl]
 										})}
 								>
 									<IconLogOut class="h-4 w-4" /> Sign Out
@@ -909,7 +999,7 @@
 								<button
 									class="btn preset-filled-error-500 flex-[1_1_10rem]"
 									type="button"
-									onclick={() =>
+									onclick={(event) =>
 										openConfirmDialog({
 											formAction: '?/deleteUser',
 											phrase: `DELETE ${selectedUser.primaryEmail}`,
@@ -920,7 +1010,9 @@
 											fields: {
 												userKey: selectedUser.id
 											},
-											clearSelectionOnSuccess: true
+											clearSelectionOnSuccess: true,
+											returnFocusEl: event.currentTarget,
+											returnFocusFallbacks: [() => searchInputEl]
 										})}
 								>
 									<IconTrash2 class="h-4 w-4" /> Delete User
@@ -944,6 +1036,7 @@
 										class="text-surface-300 pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2"
 									/>
 									<input
+										bind:this={newAliasInputEl}
 										class="input w-full ps-9 text-sm"
 										type="email"
 										name="alias"
@@ -982,7 +1075,7 @@
 											<button
 												class="btn btn-sm preset-outlined-error-500 shrink-0 whitespace-nowrap"
 												type="button"
-												onclick={() =>
+												onclick={(event) =>
 													openConfirmDialog({
 														formAction: '?/deleteAlias',
 														phrase: `REMOVE ${alias}`,
@@ -993,7 +1086,9 @@
 														fields: {
 															userKey: selectedUser.id,
 															alias
-														}
+														},
+														returnFocusEl: event.currentTarget,
+														returnFocusFallbacks: [() => newAliasInputEl, () => searchInputEl]
 													})}
 											>
 												Remove
@@ -1060,7 +1155,9 @@
 	bind:this={confirmDialogEl}
 	aria-labelledby="workspace-confirm-heading"
 	aria-describedby="workspace-confirm-description"
+	oncancel={handleDialogCancel}
 	onclose={handleDialogClose}
+	onclick={handleDialogClick}
 	class="bg-surface-950 text-surface-50 border-surface-700 border-t-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[90dvh] w-full max-w-[min(30rem,calc(100%-2rem))] flex-col overflow-hidden border-2 border-t-4 p-0 open:flex"
 >
 	{#if pendingConfirm}
@@ -1082,7 +1179,7 @@
 				</h2>
 				<button
 					type="button"
-					class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-9 min-h-9 w-9 min-w-9 shrink-0 items-center justify-center border-2 transition focus-visible:outline-2 focus-visible:outline-offset-2"
+					class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-9 min-h-9 w-9 min-w-9 shrink-0 items-center justify-center border-2 transition focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
 					aria-label="Close confirmation dialog"
 					disabled={confirmSubmitting}
 					onclick={closeConfirmDialog}
@@ -1138,7 +1235,7 @@
 			>
 				<button
 					type="button"
-					class="btn preset-outlined-surface-500 min-h-9 min-w-9"
+					class="btn preset-outlined-surface-500 min-h-9 min-w-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					disabled={confirmSubmitting}
 					onclick={closeConfirmDialog}
 				>
@@ -1146,7 +1243,7 @@
 				</button>
 				<button
 					type="submit"
-					class="btn min-h-9 min-w-9 {pendingConfirm.submitClass}"
+					class="btn min-h-9 min-w-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11 {pendingConfirm.submitClass}"
 					disabled={!isConfirmMatch || confirmSubmitting}
 				>
 					{confirmSubmitting ? 'Working...' : pendingConfirm.submitLabel}

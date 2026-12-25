@@ -92,8 +92,7 @@
 				href={segment.href}
 				target={/^https?:\/\//i.test(segment.href) ? '_blank' : undefined}
 				rel={/^https?:\/\//i.test(segment.href) ? 'noopener noreferrer' : undefined}
-				class={linkClass ||
-					'text-primary-600-300 decoration-primary-500/60 wrap-anywhere underline underline-offset-2'}
+				class={linkClass || 'linkified-url'}
 			>
 				{segment.text}
 			</a>

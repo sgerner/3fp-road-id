@@ -186,7 +186,9 @@
 								<p class="text-surface-600-400 text-xs font-bold tracking-wider uppercase">
 									Net position
 								</p>
-								<p class="text-primary-500 text-3xl font-black tracking-tight">
+								<p
+									class="text-surface-950 dark:text-primary-500 text-3xl font-black tracking-tight"
+								>
 									{formatCents(
 										(financial.totals?.assets_cents || 0) -
 											(financial.totals?.liabilities_cents || 0)
@@ -194,7 +196,7 @@
 								</p>
 							</div>
 							<div class="preset-tonal-primary rounded-lg p-2">
-								<IconWallet class="text-primary-500 h-5 w-5" />
+								<IconWallet class="text-primary-950 dark:text-primary-500 h-5 w-5" />
 							</div>
 						</div>
 						<p class="text-surface-600-400 mt-2 text-xs leading-normal">
@@ -209,15 +211,19 @@
 					>
 						<div class="flex items-start justify-between">
 							<div class="space-y-1">
-								<p class="text-success-600-400 text-xs font-bold tracking-wider uppercase">
+								<p
+									class="text-success-900 dark:text-success-300 text-xs font-bold tracking-wider uppercase"
+								>
 									Money in
 								</p>
-								<p class="text-success-500 text-3xl font-black tracking-tight">
+								<p
+									class="text-success-900 dark:text-success-400 text-3xl font-black tracking-tight"
+								>
 									{formatCents(financial.totals?.income_cents)}
 								</p>
 							</div>
 							<div class="preset-tonal-success rounded-lg p-2">
-								<IconTrendingUp class="text-success-500 h-5 w-5" />
+								<IconTrendingUp class="text-success-900 dark:text-success-400 h-5 w-5" />
 							</div>
 						</div>
 						<p class="text-surface-600-400 mt-2 text-xs leading-normal">
@@ -230,13 +236,17 @@
 					>
 						<div class="flex items-start justify-between">
 							<div class="space-y-1">
-								<p class="text-error-500 text-xs font-bold tracking-wider uppercase">Money out</p>
-								<p class="text-error-500 text-3xl font-black tracking-tight">
+								<p
+									class="text-error-800 dark:text-error-400 text-xs font-bold tracking-wider uppercase"
+								>
+									Money out
+								</p>
+								<p class="text-error-800 dark:text-error-400 text-3xl font-black tracking-tight">
 									{formatCents(financial.totals?.expense_cents)}
 								</p>
 							</div>
 							<div class="preset-tonal-surface rounded-lg p-2">
-								<IconTrendingDown class="text-error-500 h-5 w-5" />
+								<IconTrendingDown class="text-error-800 dark:text-error-400 h-5 w-5" />
 							</div>
 						</div>
 						<p class="text-surface-600-400 mt-2 text-xs leading-normal">
@@ -363,7 +373,7 @@
 				class="card preset-tonal-surface border-surface-200-800/40 space-y-3 rounded-xl border p-6"
 			>
 				<div
-					class="text-primary-500 border-surface-200-800/20 flex items-center gap-2 border-b pb-2 font-bold"
+					class="text-primary-950 dark:text-primary-500 border-surface-200-800/20 flex items-center gap-2 border-b pb-2 font-bold"
 				>
 					<IconFileText class="h-5 w-5" />
 					<h3 class="text-base">Publisher's Notes</h3>
