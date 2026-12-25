@@ -858,15 +858,16 @@ test('375x667 /ride keeps aspect-[16/10] frames on HTTP 502, swaps to /images/de
 			{ ridesData: rides }
 		);
 
-		// Wait for initial above-the-fold hero image fallback to decode
+		// Wait for the above-the-fold first card fallback to decode. The desktop hero
+		// is not requested at this width.
 		await page.waitForFunction(
 			() => {
-				const heroImg = document.querySelector('main img');
+				const cardImg = document.querySelector('article .aspect-\\[16\\/10\\] img');
 				return (
-					heroImg instanceof HTMLImageElement &&
-					heroImg.getAttribute('src') === '/images/default-ride.webp' &&
-					heroImg.complete &&
-					heroImg.naturalWidth > 0
+					cardImg instanceof HTMLImageElement &&
+					cardImg.getAttribute('src') === '/images/default-ride.webp' &&
+					cardImg.complete &&
+					cardImg.naturalWidth > 0
 				);
 			},
 			null,
