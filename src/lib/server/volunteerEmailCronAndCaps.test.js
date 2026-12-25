@@ -435,7 +435,7 @@ test('Requirements 2, 3, 8, 9, 10: cron verifies private.cron_secrets via RPC wi
 		location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
 		contact_email: 'host@example.org',
 		contact_phone: '555-0100',
-		host_group_id: null,
+		host_group_id: 'group-1',
 		status: 'published'
 	};
 	const { opportunity } = buildMultiShiftFixtures(1);
@@ -461,8 +461,10 @@ test('Requirements 2, 3, 8, 9, 10: cron verifies private.cron_secrets via RPC wi
 			const filters = [];
 			let pendingInsert = null;
 			let pendingUpdate = null;
+			let selected = '';
 			const query = {
-				select() {
+				select(columns) {
+					selected = String(columns ?? '');
 					return query;
 				},
 				eq(col, val) {
@@ -485,6 +487,16 @@ test('Requirements 2, 3, 8, 9, 10: cron verifies private.cron_secrets via RPC wi
 					return query;
 				},
 				maybeSingle: async () => {
+					if (table === 'groups') {
+						// PostgREST rejects the whole request for a column public.groups lacks.
+						const unknown = selected
+							.split(',')
+							.find((column) => !['id', 'name', 'website_url'].includes(column));
+						if (unknown) {
+							return { data: null, error: { message: `column ${unknown} does not exist` } };
+						}
+						return { data: { id: 'group-1', name: 'Host Club' }, error: null };
+					}
 					if (table === 'volunteer_event_email_deliveries') {
 						if (pendingInsert) {
 							const key = `${pendingInsert.template_id}:${pendingInsert.volunteer_signup_id}`;
@@ -663,6 +675,18 @@ test('Requirements 2, 3, 8, 9, 10: cron verifies private.cron_secrets via RPC wi
 	assert.ok(followUpSends.length >= 1);
 	assert.equal(followUpSends[0].html.includes('Add your shifts to calendar'), false);
 
+	// The reminder is only sent before the event starts.
+	const reminderRes = await postVolunteerEmailsCron(
+		/** @type {any} */ ({
+			request: new Request('https://3fp.org/api/cron/volunteer-emails', {
+				method: 'POST',
+				headers: { 'x-cron-secret': dbSecret }
+			}),
+			fetch: captureFetch,
+			locals: { now: new Date('2027-02-19T12:00:00Z') }
+		})
+	);
+	assert.equal(reminderRes.status, 200);
 	const reminderSends = sentPayloads.filter((p) => p.subject === 'Reminder: see you soon!');
 	assert.equal(reminderSends.length, 2); // Alice + Bob (Carol is no_show)
 	assert.equal(reminderSends[0].html.includes('Add your shifts to calendar'), true);
@@ -1169,4 +1193,31 @@ test('Zero, null, and non-finite send offsets are treated as unscheduled in cron
 	assert.equal(deliveries.has(`${ZERO_DRAFT_ID}:${SIGNUP_ALICE_ID}`), true);
 	assert.equal(templateLastSentUpdates.length, 1);
 	assert.equal(templateLastSentUpdates[0].id, ZERO_DRAFT_ID);
+});
+
+test('cron drops scheduled emails that are more than two days late or reminders for a started event', () => {
+	const eventStart = '2027-02-20T08:00:00Z';
+	const template = (id, send_offset_minutes) => ({
+		id,
+		subject: 'Subject',
+		body: 'Body',
+		send_offset_minutes,
+		last_sent_at: null,
+		is_active: true,
+		event: { event_start: eventStart, status: 'published' }
+	});
+	const dueIds = (templates, now) =>
+		_filterDueTemplates(templates, new Date(now)).map((item) => item.template.id);
+	const reminder = template('reminder', 2160); // due 2027-02-18T20:00Z
+	const thankYou = template('thank_you', -120); // due 2027-02-20T10:00Z
+
+	assert.deepEqual(dueIds([reminder], '2027-02-19T19:00:00Z'), ['reminder']);
+	assert.deepEqual(
+		dueIds([template('old', 10080)], '2027-02-19T21:00:00Z'),
+		[],
+		'over two days late'
+	);
+	assert.deepEqual(dueIds([template('late', 60)], eventStart), [], 'event already started');
+	assert.deepEqual(dueIds([thankYou], '2027-02-21T09:00:00Z'), ['thank_you']);
+	assert.deepEqual(dueIds([thankYou], '2027-03-20T10:00:00Z'), [], 'months late');
 });
