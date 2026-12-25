@@ -37,6 +37,8 @@
 
 	let lightboxOpen = $state(false);
 	let lightboxIndex = $state(0);
+	/** @type {HTMLElement | null} */
+	let lightboxTriggerEl = $state(null);
 	/** @type {Record<string, boolean>} */
 	let failedImageUrls = $state({});
 
@@ -45,13 +47,19 @@
 		failedImageUrls = { ...failedImageUrls, [url]: true };
 	}
 
-	function openLightbox(index) {
+	/**
+	 * @param {number} index
+	 * @param {MouseEvent} [event]
+	 */
+	function openLightbox(index, event) {
+		lightboxTriggerEl = event?.currentTarget instanceof HTMLElement ? event.currentTarget : null;
 		lightboxIndex = index;
 		lightboxOpen = true;
 	}
 
 	function closeLightbox() {
 		lightboxOpen = false;
+		lightboxTriggerEl = null;
 	}
 </script>
 
@@ -110,7 +118,7 @@
 					{@const itemSrc = galleryImageSrc(image.href)}
 					<button
 						type="button"
-						onclick={() => openLightbox(i)}
+						onclick={(event) => openLightbox(i, event)}
 						class="gallery-item"
 						data-scroll-reveal="stagger"
 						style="--stagger: {i}"
@@ -168,6 +176,7 @@
 	<MicrositeGalleryLightbox
 		images={galleryImages}
 		startIndex={lightboxIndex}
+		returnFocusEl={lightboxTriggerEl}
 		onClose={closeLightbox}
 	/>
 {/if}

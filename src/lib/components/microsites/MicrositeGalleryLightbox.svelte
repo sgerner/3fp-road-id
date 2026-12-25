@@ -1,34 +1,37 @@
 <script>
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import IconChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import IconChevronRight from '@lucide/svelte/icons/chevron-right';
 	import IconImage from '@lucide/svelte/icons/image';
 	import IconX from '@lucide/svelte/icons/x';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
 
 	/** @type {Record<string, any>} */
-	let { images = [], startIndex = 0, onClose = () => {} } = $props();
+	let { images = [], startIndex = 0, returnFocusEl = null, onClose = () => {} } = $props();
 	let dialog;
 	let closeButton;
 	let imageIndex = $state(0);
 	/** @type {Record<string, boolean>} */
 	let failedImageUrls = $state({});
 	/** @type {(() => void) | null} */
-	let restoreDocumentOverflow = null;
+	let releaseScrollLock = null;
+	/** @type {HTMLElement | null} */
+	let previouslyFocusedEl = null;
 
 	function lockDocumentScroll() {
-		if (restoreDocumentOverflow || typeof document === 'undefined') return;
-		const root = document.documentElement;
-		const previousOverflow = root.style.overflow;
-		root.style.overflow = 'hidden';
-		restoreDocumentOverflow = () => {
-			root.style.overflow = previousOverflow;
-			restoreDocumentOverflow = null;
-		};
+		if (!releaseScrollLock) {
+			releaseScrollLock = acquireDocumentScrollLock();
+		}
 	}
 
 	function unlockDocumentScroll() {
-		restoreDocumentOverflow?.();
+		releaseScrollLock?.();
+		releaseScrollLock = null;
 	}
 
 	function markImageFailed(url) {
@@ -49,9 +52,24 @@
 
 	onMount(() => {
 		imageIndex = Math.max(0, Math.min(startIndex, images.length - 1));
+		previouslyFocusedEl =
+			returnFocusEl instanceof HTMLElement
+				? returnFocusEl
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
 		lockDocumentScroll();
-		dialog?.showModal();
-		closeButton?.focus();
+		try {
+			dialog?.showModal();
+		} catch (error) {
+			unlockDocumentScroll();
+			throw error;
+		}
+		if (!dialog?.open) {
+			unlockDocumentScroll();
+			return;
+		}
+		closeButton?.focus({ preventScroll: true });
 	});
 
 	onDestroy(() => {
@@ -69,7 +87,12 @@
 
 	function handleDialogClose() {
 		unlockDocumentScroll();
+		const focusTarget = returnFocusEl instanceof HTMLElement ? returnFocusEl : previouslyFocusedEl;
+		previouslyFocusedEl = null;
 		onClose();
+		void tick().then(() => {
+			restoreDialogFocus(focusTarget);
+		});
 	}
 
 	function previousImage() {
@@ -102,7 +125,7 @@
 	onclose={handleDialogClose}
 	onkeydown={handleKeydown}
 	onclick={(event) => {
-		if (event.target === dialog) closeLightbox();
+		if (isDialogBackdropClick(event)) closeLightbox();
 	}}
 >
 	<div class="lightbox-panel">
@@ -188,12 +211,12 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		width: 100vw;
-		height: 100dvh;
+		width: min(98vw, 1800px);
+		height: min(98dvh, 1200px);
 		max-width: none;
 		max-height: none;
 		margin: auto;
-		padding: 0.35rem;
+		padding: 0;
 		overflow: hidden;
 		overscroll-behavior: contain;
 		border: 0;
@@ -212,8 +235,8 @@
 
 	.lightbox-panel {
 		position: relative;
-		width: min(98vw, 1800px);
-		height: min(98dvh, 1200px);
+		width: 100%;
+		height: 100%;
 		background: color-mix(in oklab, var(--color-surface-950) 90%, transparent);
 		border: 1px solid color-mix(in oklab, var(--color-surface-50) 10%, transparent);
 		border-radius: 1rem;
