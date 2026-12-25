@@ -42,16 +42,42 @@ import { sanitizeGroupMediaFields, sanitizeStorageMediaUrl } from '#lib/media/st
 const IMAGE_FETCH_TIMEOUT_MS = 8000;
 const MAX_PALETTE_IMAGE_BYTES = 12 * 1024 * 1024;
 const MAX_PALETTE_IMAGE_PIXELS = 40_000_000;
+// A render waits this long for third-party content; the fetch carries on for later requests.
+const EXTERNAL_RENDER_WAIT_MS = 1000;
+const PALETTE_FAILURE_TTL_MS = 60 * 60 * 1000;
+const PALETTE_CACHE_MAX_ENTRIES = 2000;
+/** @type {Map<string, { expiresAt: number, promise: Promise<any> }>} */
 const PALETTE_CACHE = new Map();
+const INSTAGRAM_FEED_TTL_MS = 10 * 60 * 1000;
+const INSTAGRAM_FEED_CACHE_MAX_ENTRIES = 200;
+/** @type {Map<string, { expiresAt: number, promise: Promise<any> }>} */
+const INSTAGRAM_FEED_CACHE = new Map();
 /** @type {Map<string, { groupId: string | null, expiresAt: number, promise: Promise<any> | null }>} */
 const MICROSITE_PAGE_CACHE = new Map();
 const MICROSITE_PAGE_CACHE_TTL_MS = 30_000;
+const MICROSITE_PAGE_CACHE_MAX_ENTRIES = 100;
 const EMPTY_MEMBERSHIP = Object.freeze({ program: null, tiers: [], formFields: [] });
 const EMPTY_INSTAGRAM_FEED = Object.freeze({
 	connectedInstagram: null,
 	instagramPosts: [],
 	instagramPostsSource: 'none'
 });
+
+/**
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {number} ms
+ * @param {T} fallback
+ * @returns {Promise<T>}
+ */
+function resolveWithin(promise, ms, fallback) {
+	/** @type {ReturnType<typeof setTimeout> | undefined} */
+	let timer;
+	const timeout = new Promise((resolve) => {
+		timer = setTimeout(resolve, ms, fallback);
+	});
+	return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
 
 /**
  * @param {any} value
@@ -431,6 +457,36 @@ export async function loadGroupInstagram(slug) {
 	return loadInstagramPostsForGroup({ serviceSupabase: db, group });
 }
 
+/**
+ * Instagram feed for a page render: shared between renders, and never awaited for long.
+ *
+ * @param {any} serviceSupabase
+ * @param {Record<string, any>} group
+ */
+function loadRenderInstagramFeed(serviceSupabase, group) {
+	const key = `${group.id}|${cleanText(group?.social_links?.instagram)}`;
+	let entry = INSTAGRAM_FEED_CACHE.get(key);
+	if (!entry || entry.expiresAt <= Date.now()) {
+		INSTAGRAM_FEED_CACHE.delete(key);
+		entry = {
+			expiresAt: Date.now() + INSTAGRAM_FEED_TTL_MS,
+			promise: loadInstagramPostsForGroup({ serviceSupabase, group }).catch(
+				() => EMPTY_INSTAGRAM_FEED
+			)
+		};
+		INSTAGRAM_FEED_CACHE.set(key, entry);
+		if (INSTAGRAM_FEED_CACHE.size > INSTAGRAM_FEED_CACHE_MAX_ENTRIES) {
+			INSTAGRAM_FEED_CACHE.delete(/** @type {string} */ (INSTAGRAM_FEED_CACHE.keys().next().value));
+		}
+	}
+	const manualPosts = extractManualInstagramPosts(group);
+	return resolveWithin(entry.promise, EXTERNAL_RENDER_WAIT_MS, {
+		connectedInstagram: null,
+		instagramPosts: manualPosts,
+		instagramPostsSource: manualPosts.length ? 'manual' : 'none'
+	});
+}
+
 function splitTextIntoParagraphs(value) {
 	return cleanText(value)
 		.split(/\n{2,}/)
@@ -565,7 +621,9 @@ function selectDistinctColors(colors, count = 3) {
 async function extractPaletteFromImageUrl(imageUrl) {
 	const url = cleanText(imageUrl);
 	if (!url) return null;
-	if (PALETTE_CACHE.has(url)) return PALETTE_CACHE.get(url);
+	const cachedEntry = PALETTE_CACHE.get(url);
+	if (cachedEntry && cachedEntry.expiresAt > Date.now()) return cachedEntry.promise;
+	PALETTE_CACHE.delete(url);
 
 	const promise = (async () => {
 		const response = await fetchPublicHttp(
@@ -629,31 +687,26 @@ async function extractPaletteFromImageUrl(imageUrl) {
 			accent: rgbToHex(accent),
 			surface: '#10161F'
 		};
-	})()
-		.catch(() => null)
-		.finally(() => {
-			if (PALETTE_CACHE.size > 128) {
-				const firstKey = PALETTE_CACHE.keys().next().value;
-				if (firstKey) PALETTE_CACHE.delete(firstKey);
-			}
-		});
+	})().catch(() => null);
 
-	const cached = promise.then((palette) => {
-		if (!palette) {
-			PALETTE_CACHE.delete(url);
-		}
-		return palette;
+	const entry = { expiresAt: Infinity, promise };
+	// Remember a failure for a while so a dead image host is not retried on every render.
+	promise.then((palette) => {
+		if (!palette) entry.expiresAt = Date.now() + PALETTE_FAILURE_TTL_MS;
 	});
-
-	PALETTE_CACHE.set(url, cached);
-	return cached;
+	PALETTE_CACHE.set(url, entry);
+	if (PALETTE_CACHE.size > PALETTE_CACHE_MAX_ENTRIES) {
+		PALETTE_CACHE.delete(/** @type {string} */ (PALETTE_CACHE.keys().next().value));
+	}
+	return promise;
 }
 
 /**
  * @param {Record<string, any> | null | undefined} group
  * @param {Record<string, any> | null} [siteConfig]
+ * @param {{ waitMs?: number }} [options] Stop waiting for images after `waitMs`.
  */
-export async function deriveGroupSitePalette(group, siteConfig = null) {
+export async function deriveGroupSitePalette(group, siteConfig = null, { waitMs } = {}) {
 	const config = normalizeGroupSiteConfig(siteConfig || {}, { group });
 	if (group?.slug === '3-feet-please') {
 		return normalizePalette(THREE_FEET_PLEASE_COLORS);
@@ -665,20 +718,24 @@ export async function deriveGroupSitePalette(group, siteConfig = null) {
 		return normalizePalette(config.theme_colors, group?.slug || group?.name);
 	}
 
-	for (const imageUrl of getImageCandidateUrls(group)) {
-		const palette = await extractPaletteFromImageUrl(imageUrl);
-		if (palette) {
-			return normalizePalette(
-				{
-					primary: palette.primary,
-					surface: palette.surface
-				},
-				group?.slug || group?.name
-			);
+	const fallback = normalizePalette(config.theme_colors, group?.slug || group?.name);
+	const fromImages = (async () => {
+		for (const imageUrl of getImageCandidateUrls(group)) {
+			const palette = await extractPaletteFromImageUrl(imageUrl);
+			if (palette) {
+				return normalizePalette(
+					{
+						primary: palette.primary,
+						surface: palette.surface
+					},
+					group?.slug || group?.name
+				);
+			}
 		}
-	}
+		return fallback;
+	})();
 
-	return normalizePalette(config.theme_colors, group?.slug || group?.name);
+	return waitMs ? resolveWithin(fromImages, waitMs, fallback) : fromImages;
 }
 
 /**
@@ -741,6 +798,7 @@ function micrositePageCacheKey({ siteSlug, url, publicPathname, isHostMounted = 
 /** @internal */
 export function clearMicrositePageCache() {
 	MICROSITE_PAGE_CACHE.clear();
+	INSTAGRAM_FEED_CACHE.clear();
 }
 
 /** @internal */
@@ -774,6 +832,9 @@ export function buildMicrositeRedirectLocation(canonicalSlug, pathname = '/', se
 export function invalidateMicrositePageCache(groupId) {
 	for (const [key, entry] of MICROSITE_PAGE_CACHE) {
 		if (entry.groupId === groupId) MICROSITE_PAGE_CACHE.delete(key);
+	}
+	for (const key of INSTAGRAM_FEED_CACHE.keys()) {
+		if (key.startsWith(`${groupId}|`)) INSTAGRAM_FEED_CACHE.delete(key);
 	}
 }
 
@@ -1200,6 +1261,12 @@ export async function loadGroupMicrosite(args) {
 	const cached = MICROSITE_PAGE_CACHE.get(key);
 	if (cached && cached.expiresAt > now) return cached.promise;
 	if (cached) MICROSITE_PAGE_CACHE.delete(key);
+	// Entries are in insertion (and so expiry) order: drop from the front until there is room.
+	for (const [oldKey, oldEntry] of MICROSITE_PAGE_CACHE) {
+		const hasRoom = MICROSITE_PAGE_CACHE.size < MICROSITE_PAGE_CACHE_MAX_ENTRIES;
+		if (hasRoom && oldEntry.expiresAt > now) break;
+		MICROSITE_PAGE_CACHE.delete(oldKey);
+	}
 
 	/** @type {{ groupId: string | null, expiresAt: number, promise: Promise<any> | null }} */
 	const entry = {
@@ -1314,7 +1381,9 @@ async function loadGroupMicrositeUncached({
 	const palette =
 		siteConfig.theme_mode === 'repo'
 			? null
-			: await deriveGroupSitePalette(group, siteConfig).catch(() => null);
+			: await deriveGroupSitePalette(group, siteConfig, {
+					waitMs: EXTERNAL_RENDER_WAIT_MS
+				}).catch(() => null);
 
 	const themeStyle =
 		siteConfig.theme_mode === 'repo'
@@ -1362,9 +1431,7 @@ async function loadGroupMicrositeUncached({
 			? loadGroupTaxonomy(fetchImpl, group.id)
 			: Promise.resolve({ audiences: [], disciplines: [], skills: [] }),
 		needsTrust ? loadOwnerCount(group.id, db).catch(() => 0) : Promise.resolve(0),
-		needsInstagram
-			? loadInstagramPostsForGroup({ serviceSupabase: db, group }).catch(() => EMPTY_INSTAGRAM_FEED)
-			: Promise.resolve(EMPTY_INSTAGRAM_FEED)
+		needsInstagram ? loadRenderInstagramFeed(db, group) : Promise.resolve(EMPTY_INSTAGRAM_FEED)
 	]);
 	const widgetRides = buildMicrositeRideWidgetRides({
 		allRides,
