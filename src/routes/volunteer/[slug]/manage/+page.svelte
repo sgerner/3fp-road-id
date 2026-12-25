@@ -3,6 +3,7 @@
 	import SignupManagement from '#lib/components/volunteer/manage/SignupManagement.svelte';
 	import EventHostManagement from '#lib/components/volunteer/manage/EventHostManagement.svelte';
 	import CommunicationsStep from '#lib/components/volunteer/CommunicationsStep.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import { normalizeConfirmationEmailBody } from '#lib/components/volunteer/form-utils';
 	import SmsInlineSection from '#lib/components/sms/SmsInlineSection.svelte';
 	import {
@@ -1848,19 +1849,116 @@
 		}
 	}
 
+	let pendingRemoveEmail = $state(/** @type {any} */ (null));
+	let confirmRemoveEmailOpen = $state(false);
+	let removingEmailId = $state(/** @type {string | null} */ (null));
+	let confirmRemoveEmailReturnFocusEl = $state(/** @type {HTMLElement | null} */ (null));
+
+	/**
+	 * @param {any} emailType
+	 */
+	function formatScheduledEmailType(emailType) {
+		switch (emailType) {
+			case 'reminder':
+				return 'Reminder';
+			case 'thankyou':
+				return 'Thank you';
+			case 'follow_up':
+				return 'Follow-up';
+			case 'custom':
+				return 'Custom';
+			default:
+				return typeof emailType === 'string' && emailType.trim()
+					? emailType.replace(/[_-]+/g, ' ').replace(/^\w/, (ch) => ch.toUpperCase())
+					: 'Scheduled email';
+		}
+	}
+
+	const pendingRemoveEmailDetails = $derived.by(() => {
+		if (!pendingRemoveEmail) return [];
+		const typeLabel = formatScheduledEmailType(pendingRemoveEmail.emailType);
+		const subjectLabel =
+			typeof pendingRemoveEmail.subject === 'string' && pendingRemoveEmail.subject.trim()
+				? pendingRemoveEmail.subject.trim()
+				: '(No subject)';
+		return [
+			{ label: 'Type', value: typeLabel },
+			{ label: 'Subject', value: subjectLabel }
+		];
+	});
+
+	function resolveCommunicationsReturnFocusTarget() {
+		if (typeof document === 'undefined') return null;
+		const section = document.getElementById('section-communications');
+		if (!(section instanceof HTMLElement)) return null;
+		const buttons = Array.from(section.querySelectorAll('button'));
+		const addEmailButton = buttons.find(
+			(button) =>
+				button instanceof HTMLButtonElement &&
+				!button.disabled &&
+				button.textContent?.trim().toLowerCase() === 'add email'
+		);
+		if (addEmailButton instanceof HTMLElement) return addEmailButton;
+		const firstFocusable = section.querySelector(
+			'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled])'
+		);
+		if (firstFocusable instanceof HTMLElement) return firstFocusable;
+		return section;
+	}
+
+	/**
+	 * @param {any} id
+	 */
+	function requestRemoveEmailTemplate(id) {
+		if (!id || removingEmailId !== null) return;
+		const targetEmail = eventEmails.find((/** @type {any} */ email) => email.id === id);
+		if (!targetEmail) return;
+		pendingRemoveEmail = targetEmail;
+		confirmRemoveEmailReturnFocusEl =
+			typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
+		confirmRemoveEmailOpen = true;
+	}
+
 	/**
 	 * @param {any} id
 	 */
 	async function removeEmailTemplate(id) {
-		if (!id) return;
+		if (!id || removingEmailId !== null) return false;
+		removingEmailId = String(id);
 		composeEmailWithAi.cancel?.(id);
 		try {
 			await deleteVolunteerEventEmail(id);
 			clearScheduledBroadcastDeliveryLedger(event?.id, id);
 			eventEmails = eventEmails.filter((/** @type {any} */ email) => email.id !== id);
+			toaster.success({ title: 'Scheduled email removed.' });
+			const survivingTarget = resolveCommunicationsReturnFocusTarget();
+			if (survivingTarget) {
+				confirmRemoveEmailReturnFocusEl = survivingTarget;
+			}
+			return true;
 		} catch (error) {
 			console.error('Failed to delete volunteer email', error);
+			const description =
+				error instanceof Error && error.message
+					? error.message
+					: 'Unable to remove this scheduled email. Please try again.';
+			toaster.error({
+				title: 'Error removing scheduled email',
+				description
+			});
+			return false;
+		} finally {
+			removingEmailId = null;
 		}
+	}
+
+	async function confirmRemoveEmailTemplate() {
+		const target = pendingRemoveEmail;
+		if (!target?.id) return;
+		await removeEmailTemplate(target.id);
+		pendingRemoveEmail = null;
 	}
 
 	const persistableEmailFields = new Set([
@@ -2162,7 +2260,7 @@
 		{/if}
 
 		{#if activeSection === 'communications'}
-			<section id="section-communications" class="space-y-8" transition:slide>
+			<section id="section-communications" tabindex="-1" class="space-y-8" transition:slide>
 				<div class="bg-surface-100-900 border-primary-500 border-t-4 p-6">
 					<SmsInlineSection
 						categories={VOLUNTEER_MANAGE_SMS_CATEGORIES}
@@ -2222,7 +2320,7 @@
 					{hostNotificationSaving}
 					hostNotificationDisabled={hostNotificationSaving}
 					onAddEmail={addEmailTemplate}
-					onRemoveEmail={removeEmailTemplate}
+					onRemoveEmail={requestRemoveEmailTemplate}
 					onUpdateEmail={updateEmailTemplate}
 					onComposeEmail={composeEmailWithAi}
 					onCancelEmailComposition={(id) => composeEmailWithAi.cancel?.(id)}
@@ -2246,3 +2344,22 @@
 		{/if}
 	</div>
 </div>
+
+<ConfirmDialog
+	bind:open={confirmRemoveEmailOpen}
+	title="Remove scheduled email?"
+	description="This scheduled email template will be permanently deleted and will no longer send automatically."
+	details={pendingRemoveEmailDetails}
+	warning="Any unsaved edits or AI drafts on this template will be lost."
+	confirmLabel="Remove email"
+	busyLabel="Removing email…"
+	cancelLabel="Cancel"
+	tone="danger"
+	busy={removingEmailId !== null}
+	returnFocusEl={confirmRemoveEmailReturnFocusEl}
+	onCancel={() => {
+		confirmRemoveEmailOpen = false;
+		pendingRemoveEmail = null;
+	}}
+	onConfirm={confirmRemoveEmailTemplate}
+/>
