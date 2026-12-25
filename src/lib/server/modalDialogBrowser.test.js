@@ -2559,6 +2559,7 @@ test('Group photo lightboxes lock scroll, dismiss only on backdrop, restore focu
 		try {
 			await page.goto(`${harness.origin}${item.path}`, { waitUntil: 'networkidle' });
 			await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+			await page.locator(item.fallbackSelector).first().waitFor({ state: 'visible' });
 			await page.evaluate(() => {
 				document.documentElement.style.overflow = 'clip';
 			});
@@ -2611,6 +2612,13 @@ test('Group photo lightboxes lock scroll, dismiss only on backdrop, restore focu
 			// Clicking outside dialog on backdrop closes it and restores overflow + focus
 			await page.mouse.click(2, 2);
 			await page.waitForSelector('dialog[open]', { state: 'hidden' });
+			await page.waitForFunction(() => {
+				const active = document.activeElement;
+				return (
+					document.documentElement.style.overflow === 'clip' &&
+					Boolean(active && active !== document.body && !active.closest('dialog'))
+				);
+			});
 			assert.equal(
 				await page.evaluate(() => document.documentElement.style.overflow),
 				'clip',
@@ -2627,9 +2635,13 @@ test('Group photo lightboxes lock scroll, dismiss only on backdrop, restore focu
 			}
 			await page.getByRole('button', { name: item.closeName }).click();
 			await page.waitForSelector('dialog[open]', { state: 'hidden' });
-			await page.waitForFunction(() =>
-				Boolean(document.activeElement && document.activeElement !== document.body)
-			);
+			await page.waitForFunction(() => {
+				const active = document.activeElement;
+				return (
+					document.documentElement.style.overflow === 'clip' &&
+					Boolean(active && active !== document.body && !active.closest('dialog'))
+				);
+			});
 			const fallbackMatched = await page.evaluate(
 				(sel) => Boolean(document.activeElement?.matches(sel)),
 				item.fallbackSelector
@@ -2720,9 +2732,10 @@ test('GroupEmailCanvas mobilePaletteDialog locks documentElement scroll, ignores
 		await page.evaluate(() => /** @type {any} */ (window).__HIDE_EMAIL_TRIGGER());
 		await page.getByRole('button', { name: 'Close content library' }).click();
 		await page.waitForSelector('dialog#email-content-library[open]', { state: 'hidden' });
-		await page.waitForFunction(() =>
-			Boolean(document.activeElement && document.activeElement !== document.body)
-		);
+		await page.waitForFunction(() => {
+			const active = document.activeElement;
+			return Boolean(active && active !== document.body && !active.closest('dialog'));
+		});
 
 		// Reload, open, unmount -> releases scroll lock
 		await page.goto(`${harness.origin}/__test/group-email-canvas`, { waitUntil: 'networkidle' });
@@ -2955,9 +2968,10 @@ test('Accounting syncDetailsDialog centers with m-auto, locks scroll, resets on 
 		await deleteBtn.evaluate((el) => el.remove());
 		await newsPage.locator('dialog[open]').getByRole('button', { name: 'Cancel' }).click();
 		await newsPage.waitForSelector('dialog[open]', { state: 'hidden' });
-		await newsPage.waitForFunction(() =>
-			Boolean(document.activeElement && document.activeElement !== document.body)
-		);
+		await newsPage.waitForFunction(() => {
+			const active = document.activeElement;
+			return Boolean(active && active !== document.body && !active.closest('dialog'));
+		});
 
 		// Reload, open, unmount -> releases scroll lock
 		await newsPage.goto(`${harness.origin}/__test/group-news`, { waitUntil: 'networkidle' });

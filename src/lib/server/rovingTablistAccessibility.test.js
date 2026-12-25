@@ -1743,12 +1743,12 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 				await templateToggle.click();
 			}
 
-			// Open #email-content-library from canvas toolbar Add content button at 375x667 and verify bottom anchor, opaque surfaces, and body scroll lock
+			// Open #email-content-library from canvas toolbar Add content button at 375x667 and verify bottom anchor, opaque surfaces, and root scroll lock
 			const addContentButton = page
 				.locator('#email-panel-compose')
 				.getByRole('button', { name: 'Add content' });
 			assert.equal(await addContentButton.getAttribute('aria-expanded'), 'false');
-			assert.equal(await page.evaluate(() => document.body.style.overflow), '');
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), '');
 
 			await addContentButton.click();
 			await page.locator('#email-content-library[open]').waitFor({ state: 'visible' });
@@ -1776,7 +1776,7 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 					overscrollBehaviorY: style.overscrollBehaviorY,
 					borderTopWidth: style.borderTopWidth,
 					backdropFilter: backdropStyle.backdropFilter,
-					bodyOverflow: document.body.style.overflow,
+					rootOverflow: document.documentElement.style.overflow,
 					activeAriaLabel: document.activeElement?.getAttribute('aria-label') || '',
 					closeHeight:
 						closeBtn instanceof HTMLElement ? closeBtn.getBoundingClientRect().height : 0,
@@ -1797,7 +1797,7 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 			assert.equal(dialogAudit.overscrollBehaviorY, 'contain');
 			assert.equal(dialogAudit.borderTopWidth, '4px');
 			assert.equal(dialogAudit.backdropFilter, 'none');
-			assert.equal(dialogAudit.bodyOverflow, 'hidden');
+			assert.equal(dialogAudit.rootOverflow, 'hidden');
 			assert.equal(dialogAudit.activeAriaLabel, 'Close content library');
 			assert.ok(dialogAudit.closeHeight >= 44);
 			assert.ok(dialogAudit.tileSurfaces.length >= 6);
@@ -1814,24 +1814,24 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 				});
 			}
 
-			// Escape closes #email-content-library, unlocks body scroll, and returns focus to Add content
+			// Escape closes #email-content-library, unlocks root scroll, and returns focus to Add content
 			await page.keyboard.press('Escape');
 			await page.locator('#email-content-library[open]').waitFor({ state: 'hidden' });
 			await page.waitForFunction(
 				() =>
-					document.body.style.overflow === '' &&
+					document.documentElement.style.overflow === '' &&
 					(document.activeElement?.textContent || '').trim() === 'Add content',
 				null,
 				{ timeout: 5_000 }
 			);
-			assert.equal(await page.evaluate(() => document.body.style.overflow), '');
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), '');
 			assert.equal(await addContentButton.getAttribute('aria-expanded'), 'false');
 			assert.equal(
 				await page.evaluate(() => (document.activeElement?.textContent || '').trim()),
 				'Add content'
 			);
 
-			// Backdrop click also closes #email-content-library, unlocks body scroll, and returns focus
+			// Backdrop click also closes #email-content-library, unlocks root scroll, and returns focus
 			await addContentButton.click();
 			await page.locator('#email-content-library[open]').waitFor({ state: 'visible' });
 			await page.evaluate(() => {
@@ -1841,12 +1841,12 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 			await page.locator('#email-content-library[open]').waitFor({ state: 'hidden' });
 			await page.waitForFunction(
 				() =>
-					document.body.style.overflow === '' &&
+					document.documentElement.style.overflow === '' &&
 					(document.activeElement?.textContent || '').trim() === 'Add content',
 				null,
 				{ timeout: 5_000 }
 			);
-			assert.equal(await page.evaluate(() => document.body.style.overflow), '');
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), '');
 			assert.equal(
 				await page.evaluate(() => (document.activeElement?.textContent || '').trim()),
 				'Add content'
@@ -1860,10 +1860,10 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 					.locator('#email-content-library[open] button.card', { hasText: blockTileLabel })
 					.click();
 				await page.locator('#email-content-library[open]').waitFor({ state: 'hidden' });
-				await page.waitForFunction(() => document.body.style.overflow === '', null, {
+				await page.waitForFunction(() => document.documentElement.style.overflow === '', null, {
 					timeout: 5_000
 				});
-				assert.equal(await page.evaluate(() => document.body.style.overflow), '');
+				assert.equal(await page.evaluate(() => document.documentElement.style.overflow), '');
 				await page.getByRole('button', { name: 'Done' }).click();
 			}
 
@@ -1969,11 +1969,11 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 			);
 			await toolbarAddBtn.click();
 			await page.locator('#email-content-library[open]').waitFor({ state: 'visible' });
-			assert.equal(await page.evaluate(() => document.body.style.overflow), 'hidden');
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
 
 			await page.evaluate(() => /** @type {any} */ (window).__unmountStandaloneEmailCanvas());
 			await page.locator('#email-content-library').waitFor({ state: 'detached' });
-			assert.equal(await page.evaluate(() => document.body.style.overflow), '');
+			assert.equal(await page.evaluate(() => document.documentElement.style.overflow), '');
 		},
 		{ viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true }
 	);
