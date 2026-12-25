@@ -237,7 +237,7 @@
 				<button
 					type="button"
 					aria-pressed={currentMode !== 'markdown'}
-					class="px-3 py-1.5 text-xs font-bold tracking-wider uppercase transition {currentMode !==
+					class="inline-flex items-center justify-center px-3 py-1.5 text-xs font-bold tracking-wider uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 {currentMode !==
 					'markdown'
 						? 'bg-primary-500 text-surface-950'
 						: 'text-surface-200 hover:bg-surface-800'}"
@@ -248,7 +248,7 @@
 				<button
 					type="button"
 					aria-pressed={currentMode === 'markdown'}
-					class="px-3 py-1.5 text-xs font-bold tracking-wider uppercase transition {currentMode ===
+					class="inline-flex items-center justify-center px-3 py-1.5 text-xs font-bold tracking-wider uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 {currentMode ===
 					'markdown'
 						? 'bg-primary-500 text-surface-950'
 						: 'text-surface-200 hover:bg-surface-800'}"
