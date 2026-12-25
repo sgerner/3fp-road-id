@@ -675,6 +675,18 @@ test('Requirements 2, 3, 8, 9, 10: cron verifies private.cron_secrets via RPC wi
 	assert.ok(followUpSends.length >= 1);
 	assert.equal(followUpSends[0].html.includes('Add your shifts to calendar'), false);
 
+	// The reminder is only sent before the event starts.
+	const reminderRes = await postVolunteerEmailsCron(
+		/** @type {any} */ ({
+			request: new Request('https://3fp.org/api/cron/volunteer-emails', {
+				method: 'POST',
+				headers: { 'x-cron-secret': dbSecret }
+			}),
+			fetch: captureFetch,
+			locals: { now: new Date('2027-02-19T12:00:00Z') }
+		})
+	);
+	assert.equal(reminderRes.status, 200);
 	const reminderSends = sentPayloads.filter((p) => p.subject === 'Reminder: see you soon!');
 	assert.equal(reminderSends.length, 2); // Alice + Bob (Carol is no_show)
 	assert.equal(reminderSends[0].html.includes('Add your shifts to calendar'), true);
