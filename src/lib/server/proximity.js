@@ -27,6 +27,7 @@ import { rankGroupsForCoverDiscovery } from '../groups/media.js';
 export const DEFAULT_PROXIMITY_RADIUS_MILES = 250;
 /** @internal */
 export const HOMEPAGE_NEARBY_CANDIDATE_LIMIT = 100;
+const HOMEPAGE_NEARBY_RIDE_COUNT = 2;
 const HOMEPAGE_LOCAL_URGENCY_RADIUS_MILES = 25;
 const HOMEPAGE_URGENCY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -724,6 +725,7 @@ export async function fetchNearbyRides(
 	{
 		maxMiles = DEFAULT_PROXIMITY_RADIUS_MILES,
 		limit = 25,
+		minResults = /** @type {number | undefined} */ (undefined),
 		nowIso = /** @type {string | undefined} */ (undefined),
 		scanCeiling = 2000
 	} = {}
@@ -752,8 +754,10 @@ export async function fetchNearbyRides(
 		limit: safeLimit
 	});
 
+	// The fallback scans every upcoming ride, so a caller that displays only a few
+	// results can set minResults to skip it once the RPC has supplied that many.
 	if (
-		postFiltered.length < safeLimit &&
+		postFiltered.length < Math.min(minResults ?? safeLimit, safeLimit) &&
 		rawRows.length > postFiltered.length &&
 		typeof supabase.from === 'function'
 	) {
@@ -892,6 +896,7 @@ export async function loadHomepageDiscoveryData({
 			? fetchNearbyRides(supabase, visitorLocation, {
 					maxMiles: DEFAULT_PROXIMITY_RADIUS_MILES,
 					limit: HOMEPAGE_NEARBY_CANDIDATE_LIMIT,
+					minResults: HOMEPAGE_NEARBY_RIDE_COUNT,
 					nowIso
 				})
 			: Promise.resolve({ data: [], error: null }),
@@ -913,7 +918,7 @@ export async function loadHomepageDiscoveryData({
 		!nearbyRidesRes.error && Array.isArray(nearbyRidesRes.data) ? nearbyRidesRes.data : [];
 	const nearbyRides = rankHomepageNearbyRides(nearbyCandidates, visitorLocation, { nowIso }).slice(
 		0,
-		2
+		HOMEPAGE_NEARBY_RIDE_COUNT
 	);
 	const fallbackRides = (Array.isArray(featuredRidesRes.data) ? featuredRidesRes.data : [])
 		.flatMap((row) => {

@@ -1586,3 +1586,52 @@ test('matchNearbyRidesInMemory, fetchNearbyRides, and loadHomepageDiscoveryData 
 		['rpc-clone-1']
 	);
 });
+
+test('fetchNearbyRides skips the full-scan fallback once minResults rides came from the RPC', async () => {
+	const row = (id, title, address) => ({
+		id,
+		title,
+		slug: id,
+		timezone: 'America/Phoenix',
+		start_location_name: title,
+		start_location_address: address,
+		start_latitude: 33.45,
+		start_longitude: -112.07,
+		next_occurrence_start: '2027-01-01T15:00:00Z',
+		distance_miles: 1
+	});
+	let scans = 0;
+	const supabase = {
+		rpc: async () => ({
+			data: [
+				row('a', 'Morning Spin', '1 A St, Phoenix, AZ, US'),
+				row('b', 'Evening Roll', '2 B St, Phoenix, AZ, US'),
+				// Dropped by the country filter, which is what allows the fallback.
+				{ ...row('c', 'Bali Spin', 'Ubud, Bali, ID'), timezone: 'Asia/Makassar' }
+			],
+			error: null
+		}),
+		from: () => {
+			scans += 1;
+			return createQueryChain(() => ({ data: [], error: null }));
+		}
+	};
+	const location = {
+		city: 'Phoenix',
+		region: 'AZ',
+		stateRegion: 'AZ',
+		country: 'US',
+		latitude: 33.45,
+		longitude: -112.07,
+		hasCoordinates: true,
+		hasLocalScope: true
+	};
+	const options = { limit: 100, nowIso: '2026-12-25T00:00:00Z' };
+
+	const enough = await fetchNearbyRides(supabase, location, { ...options, minResults: 2 });
+	assert.equal(enough.data.length, 2);
+	assert.equal(scans, 0);
+
+	await fetchNearbyRides(supabase, location, options);
+	assert.equal(scans, 1);
+});
