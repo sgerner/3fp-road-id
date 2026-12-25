@@ -46,6 +46,42 @@ test('donate page compiles cleanly for client and server targets', () => {
 	assert.ok(serverCompiled.js.code.length > 0);
 });
 
+test('donate page guards main Stripe disconnect with ConfirmDialog instead of calling disconnectMainStripe directly', () => {
+	assert.match(
+		donateSource,
+		/import\s+ConfirmDialog\s+from\s+['"]#lib\/components\/ui\/ConfirmDialog\.svelte['"]/,
+		'Expected donate/+page.svelte to import ConfirmDialog'
+	);
+
+	// Admin Disconnect button must not bind onclick directly to disconnectMainStripe
+	assert.doesNotMatch(
+		donateSource,
+		/onclick=\{disconnectMainStripe\}/,
+		'Admin Disconnect button must not call disconnectMainStripe directly'
+	);
+
+	// Admin section must bind disconnectBtnEl, invoke requestDisconnectMainStripe, and render ConfirmDialog
+	const manageMainMatch = donateSource.match(
+		/\{#if data\.showManageMain\}([\s\S]*?)<!-- DONATION FORM \/ STATUS -->/
+	);
+	assert.ok(manageMainMatch, 'Expected data.showManageMain admin block in donate/+page.svelte');
+	const manageMainBlock = manageMainMatch[1];
+
+	assert.match(manageMainBlock, /bind:this=\{disconnectBtnEl\}/);
+	assert.match(manageMainBlock, /onclick=\{requestDisconnectMainStripe\}/);
+	assert.match(manageMainBlock, /<ConfirmDialog[\s\S]*?tone="danger"/);
+	assert.match(manageMainBlock, /<ConfirmDialog[\s\S]*?busy=\{disconnecting\}/);
+	assert.match(manageMainBlock, /<ConfirmDialog[\s\S]*?returnFocusEl=\{disconnectBtnEl\}/);
+	assert.match(manageMainBlock, /<ConfirmDialog[\s\S]*?onConfirm=\{disconnectMainStripe\}/);
+
+	// Duplicate-call guard inside disconnectMainStripe
+	const disconnectFnMatch = donateSource.match(
+		/async function disconnectMainStripe\(\)\s*\{([\s\S]*?)\n\t\}\n/
+	);
+	assert.ok(disconnectFnMatch, 'Expected disconnectMainStripe function in donate/+page.svelte');
+	assert.match(disconnectFnMatch[1], /if\s*\(disconnecting\)\s*return;/);
+});
+
 test('donate page defers PaymentIntent creation until submit and pauses on first-time mount inside startCheckout', () => {
 	const ast = parse(donateSource, { modern: true });
 	assert.ok(ast.instance, 'Expected instance script in donate/+page.svelte');
@@ -2982,5 +3018,148 @@ test('donate form preserves keyboard and forced-colors focus outlines, live-regi
 		} finally {
 			await context.close();
 		}
+	}
+});
+
+test('admin main Stripe disconnect opens ConfirmDialog, cancels without posting, and handles busy and error states', async (t) => {
+	const harness = await getDonateBrowserHarness();
+	if (!harness.browser) {
+		t.skip('No Chromium executable available for admin Stripe disconnect dialog test');
+		return;
+	}
+
+	harness.apiRequests.length = 0;
+	const disconnectGate = createDeferred();
+	const disconnectEntered = createDeferred();
+	harness.setApiHandler(async (record, res) => {
+		if (record.pathname === '/api/donations/connect/disconnect') {
+			disconnectEntered.resolve(undefined);
+			await disconnectGate.promise;
+			res.statusCode = 500;
+			res.setHeader('content-type', 'application/json');
+			res.end(JSON.stringify({ error: 'Stripe disconnect failed temporarily.' }));
+			return;
+		}
+		res.statusCode = 200;
+		res.setHeader('content-type', 'application/json');
+		res.end(JSON.stringify({ ok: true }));
+	});
+
+	const { context, page, pageErrors } = await openDonateFixturePage(harness, {
+		...buildDonateFixtureData({
+			recipientType: 'main',
+			connectedAccountId: 'acct_main_org_123',
+			amount: 25
+		}),
+		showManageMain: true
+	});
+
+	try {
+		await page.setViewportSize({ width: 1280, height: 900 });
+		const adminSection = page.locator('section[aria-labelledby="admin-stripe-heading"]');
+		const disconnectBtn = adminSection.getByRole('button', { name: 'Disconnect', exact: true });
+		await disconnectBtn.waitFor({ state: 'visible' });
+
+		// 1. Clicking Disconnect opens ConfirmDialog without posting to /api/donations/connect/disconnect
+		await disconnectBtn.click();
+		const dialog = page.locator('dialog.confirm-dialog[open]');
+		await dialog.waitFor({ state: 'visible' });
+		assert.equal(
+			harness.apiRequests.filter((r) => r.pathname === '/api/donations/connect/disconnect').length,
+			0,
+			'Opening ConfirmDialog must not post to /api/donations/connect/disconnect'
+		);
+
+		const dialogText = (await dialog.textContent()) || '';
+		assert.match(dialogText, /Disconnect main Stripe account\?/);
+		assert.match(dialogText, /Public donations on the Donate page will be disabled immediately/);
+		assert.match(dialogText, /acct_main_org_123/);
+
+		// Cancel button receives initial focus
+		const cancelBtn = dialog.getByRole('button', { name: 'Cancel', exact: true });
+		await page.waitForFunction(
+			() => document.activeElement?.textContent?.trim() === 'Cancel',
+			null,
+			{ timeout: 5_000 }
+		);
+
+		// 2. Clicking Cancel closes dialog without posting and restores focus to Disconnect
+		await cancelBtn.click();
+		await dialog.waitFor({ state: 'hidden' });
+		assert.equal(
+			harness.apiRequests.filter((r) => r.pathname === '/api/donations/connect/disconnect').length,
+			0
+		);
+		await page.waitForFunction(
+			() => document.activeElement?.textContent?.trim() === 'Disconnect',
+			null,
+			{ timeout: 5_000 }
+		);
+
+		// 3. Pressing Escape closes dialog without posting and restores focus to Disconnect
+		await disconnectBtn.click();
+		await dialog.waitFor({ state: 'visible' });
+		await page.keyboard.press('Escape');
+		await dialog.waitFor({ state: 'hidden' });
+		assert.equal(
+			harness.apiRequests.filter((r) => r.pathname === '/api/donations/connect/disconnect').length,
+			0
+		);
+		await page.waitForFunction(
+			() => document.activeElement?.textContent?.trim() === 'Disconnect',
+			null,
+			{ timeout: 5_000 }
+		);
+
+		// 4. Clicking the backdrop closes dialog without posting and restores focus to Disconnect
+		await disconnectBtn.click();
+		await dialog.waitFor({ state: 'visible' });
+		await page.mouse.click(4, 4);
+		await dialog.waitFor({ state: 'hidden' });
+		assert.equal(
+			harness.apiRequests.filter((r) => r.pathname === '/api/donations/connect/disconnect').length,
+			0
+		);
+		await page.waitForFunction(
+			() => document.activeElement?.textContent?.trim() === 'Disconnect',
+			null,
+			{ timeout: 5_000 }
+		);
+
+		// 5. Confirming posts { recipient: 'main' }, holds busy state until settled, and closes cleanly on error for retry
+		await disconnectBtn.click();
+		await dialog.waitFor({ state: 'visible' });
+		const confirmBtn = dialog.getByRole('button', { name: 'Disconnect Stripe', exact: true });
+		await confirmBtn.click();
+		await disconnectEntered.promise;
+
+		const disconnectRequests = harness.apiRequests.filter(
+			(r) => r.pathname === '/api/donations/connect/disconnect'
+		);
+		assert.equal(disconnectRequests.length, 1);
+		assert.deepEqual(disconnectRequests[0].body, { recipient: 'main' });
+
+		// While busy, Escape must not dismiss the dialog
+		await page.keyboard.press('Escape');
+		assert.equal(await dialog.count(), 1);
+		assert.equal(await dialog.isVisible(), true);
+
+		// Finish with an error response: dialog closes cleanly, error alert shows, and retry can reopen the dialog
+		disconnectGate.resolve(undefined);
+		await dialog.waitFor({ state: 'hidden' });
+		const errorBanner = page.locator('#donation-form-error');
+		await errorBanner.waitFor({ state: 'visible' });
+		assert.match((await errorBanner.textContent()) || '', /Stripe disconnect failed temporarily\./);
+		assert.equal(await disconnectBtn.isDisabled(), false);
+
+		await disconnectBtn.click();
+		await dialog.waitFor({ state: 'visible' });
+		await cancelBtn.click();
+		await dialog.waitFor({ state: 'hidden' });
+
+		assert.deepEqual(pageErrors, []);
+	} finally {
+		harness.setApiHandler(null);
+		await context.close();
 	}
 });

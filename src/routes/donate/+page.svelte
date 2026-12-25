@@ -29,6 +29,7 @@
 		validateDonationAmountOnly,
 		validateDonationFormState
 	} from '#lib/donations/paymentPreparation';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import { loadStripe } from '@stripe/stripe-js';
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { slide } from 'svelte/transition';
@@ -52,6 +53,9 @@
 	let confirmingPayment = $state(false);
 	let redirecting = $state(false);
 	let disconnecting = $state(false);
+	let disconnectConfirmOpen = $state(false);
+	/** @type {HTMLButtonElement | null} */
+	let disconnectBtnEl = $state(null);
 	let preparingPayment = $state(false);
 	let error = $state('');
 	/** @type {'amount' | 'email' | null} */
@@ -681,7 +685,13 @@
 		}
 	}
 
+	function requestDisconnectMainStripe() {
+		if (disconnecting) return;
+		disconnectConfirmOpen = true;
+	}
+
 	async function disconnectMainStripe() {
+		if (disconnecting) return;
 		error = '';
 		invalidField = null;
 		success = '';
@@ -702,6 +712,7 @@
 			error = err?.message || 'Failed to disconnect Stripe.';
 		} finally {
 			disconnecting = false;
+			disconnectConfirmOpen = false;
 		}
 	}
 
@@ -910,10 +921,11 @@
 					</a>
 					{#if recipient?.accountConnected}
 						<button
+							bind:this={disconnectBtnEl}
 							type="button"
 							class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 border-[3px] px-6 py-2.5 text-sm font-black tracking-wide uppercase transition pointer-coarse:min-h-11"
 							disabled={disconnecting}
-							onclick={disconnectMainStripe}
+							onclick={requestDisconnectMainStripe}
 						>
 							{disconnecting ? 'Disconnecting…' : 'Disconnect'}
 						</button>
@@ -921,6 +933,24 @@
 				</div>
 			</div>
 		</section>
+
+		<ConfirmDialog
+			open={disconnectConfirmOpen}
+			title="Disconnect main Stripe account?"
+			description="Disconnect the main 3 Feet Please Stripe account? Public donations on the Donate page will be disabled immediately until another Stripe account is connected."
+			details={connectedAccountId ? [{ label: 'Stripe account', value: connectedAccountId }] : []}
+			warning="You can reconnect a Stripe account later from Main Organization Stripe."
+			confirmLabel="Disconnect Stripe"
+			busyLabel="Disconnecting…"
+			cancelLabel="Cancel"
+			tone="danger"
+			busy={disconnecting}
+			returnFocusEl={disconnectBtnEl}
+			onCancel={() => {
+				disconnectConfirmOpen = false;
+			}}
+			onConfirm={disconnectMainStripe}
+		/>
 	{/if}
 
 	<!-- DONATION FORM / STATUS -->
