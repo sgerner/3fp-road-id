@@ -38,18 +38,19 @@
 		fieldTypeOptions
 	} from '#lib/components/volunteer/form-options';
 	import {
-		confirmVolunteerDirtyNavigation,
 		createDraftEmailTemplate,
 		createDraftOpportunity,
 		createDraftQuestion,
 		createDraftShift,
 		createVolunteerAiDraftController,
+		createVolunteerDirtyNavigationGuard,
 		sanitizeVolunteerEventTypeSlug,
 		sanitizeVolunteerOpportunityType,
 		slugifyVolunteerText,
 		syncVolunteerBeforeUnload
 	} from '#lib/components/volunteer/ai-draft';
 	import VolunteerEventForm from '#lib/components/volunteer/VolunteerEventForm.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import { HOST_GROUP_STATUS, getHostGroupStatus } from '#lib/groups/hostGroupDirectory';
 	import { stashSponsorshipRecoveryHandoff } from '#lib/groups/sponsorshipHandoff';
@@ -285,8 +286,25 @@
 		return volunteerAiDraft.registerAssistant();
 	});
 
+	let leaveConfirmOpen = $state(false);
+	const dirtyNavigationGuard = createVolunteerDirtyNavigationGuard({
+		isDirty: () => isDirty,
+		navigate: (target) => goto(target),
+		onOpenChange: (open) => {
+			leaveConfirmOpen = open;
+		}
+	});
+
+	async function handleConfirmLeave() {
+		try {
+			await dirtyNavigationGuard.confirmLeave();
+		} catch {
+			// Guard resets bypass state and closes the dialog in finally.
+		}
+	}
+
 	beforeNavigate((navigation) => {
-		confirmVolunteerDirtyNavigation(navigation, isDirty);
+		dirtyNavigationGuard.handleBeforeNavigate(navigation);
 	});
 
 	$effect(() => syncVolunteerBeforeUnload(isDirty));
@@ -1608,6 +1626,17 @@
 			onUpdateEmail={updateEmailTemplate}
 			onSubmit={handlePublish}
 			onSaveDraft={handleSaveDraft}
+		/>
+		<ConfirmDialog
+			open={leaveConfirmOpen}
+			title="Leave without saving?"
+			description="You have unsaved changes to this volunteer event. If you leave now, your edits will be lost."
+			confirmLabel="Leave page"
+			busyLabel="Leaving…"
+			cancelLabel="Stay on page"
+			tone="warning"
+			onConfirm={handleConfirmLeave}
+			onCancel={dirtyNavigationGuard.cancelLeave}
 		/>
 	</div>
 {:else}

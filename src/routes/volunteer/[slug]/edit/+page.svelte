@@ -1,6 +1,6 @@
 <script>
 	import { onDestroy, onMount, tick } from 'svelte';
-	import { beforeNavigate } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import IconLoader from '@lucide/svelte/icons/loader-circle';
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
 	import {
@@ -8,6 +8,7 @@
 		isDialogBackdropClick,
 		restoreDialogFocus
 	} from '#lib/components/ui/modalDialog.js';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import VolunteerEventForm from '#lib/components/volunteer/VolunteerEventForm.svelte';
 	import { HOST_GROUP_STATUS } from '#lib/groups/hostGroupDirectory';
 	import { consumeSponsorshipRecoveryHandoff } from '#lib/groups/sponsorshipHandoff';
@@ -31,12 +32,12 @@
 		fieldTypeOptions
 	} from '#lib/components/volunteer/form-options';
 	import {
-		confirmVolunteerDirtyNavigation,
 		createDraftEmailTemplate,
 		createDraftOpportunity,
 		createDraftQuestion,
 		createDraftShift,
 		createVolunteerAiDraftController,
+		createVolunteerDirtyNavigationGuard,
 		slugifyVolunteerText,
 		syncVolunteerBeforeUnload
 	} from '#lib/components/volunteer/ai-draft';
@@ -292,8 +293,25 @@
 	});
 	const { openVolunteerMuse } = volunteerAiDraft;
 
+	let leaveConfirmOpen = $state(false);
+	const dirtyNavigationGuard = createVolunteerDirtyNavigationGuard({
+		isDirty: () => isDirty,
+		navigate: (target) => goto(target),
+		onOpenChange: (open) => {
+			leaveConfirmOpen = open;
+		}
+	});
+
+	async function handleConfirmLeave() {
+		try {
+			await dirtyNavigationGuard.confirmLeave();
+		} catch {
+			// Guard resets bypass state and closes the dialog in finally.
+		}
+	}
+
 	beforeNavigate((navigation) => {
-		confirmVolunteerDirtyNavigation(navigation, isDirty);
+		dirtyNavigationGuard.handleBeforeNavigate(navigation);
 	});
 
 	$effect(() => syncVolunteerBeforeUnload(isDirty));
@@ -1010,4 +1028,16 @@
 			</button>
 		</div>
 	</dialog>
+
+	<ConfirmDialog
+		open={leaveConfirmOpen}
+		title="Leave without saving?"
+		description="You have unsaved changes to this volunteer event. If you leave now, your edits will be lost."
+		confirmLabel="Leave page"
+		busyLabel="Leaving…"
+		cancelLabel="Stay on page"
+		tone="warning"
+		onConfirm={handleConfirmLeave}
+		onCancel={dirtyNavigationGuard.cancelLeave}
+	/>
 </div>

@@ -18,7 +18,12 @@
 		resolveActiveThumbnailScrollLeft
 	} from '#lib/groups/assets';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
-	import { tick } from 'svelte';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
+	import { onDestroy, tick } from 'svelte';
 	import { fade } from 'svelte/transition';
 
 	let { slug = '', groupSlug = '', buckets = [] } = $props();
@@ -46,8 +51,29 @@
 	const PHOTO_PREVIEW_COUNT = 12;
 
 	let quickSearch = $state(cleanGroupAssetSearchQuery(page.url.searchParams.get('q')));
+	/** @type {HTMLElement | null} */
+	let showcaseRootEl = $state(null);
 	/** @type {HTMLDialogElement | null} */
 	let photoLightboxDialog = $state(null);
+	/** @type {HTMLElement | null} */
+	let photoLightboxReturnFocusEl = null;
+	/** @type {(() => void) | null} */
+	let releasePhotoLightboxScrollLock = null;
+
+	function lockPhotoLightboxScroll() {
+		if (!releasePhotoLightboxScrollLock) {
+			releasePhotoLightboxScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockPhotoLightboxScroll() {
+		releasePhotoLightboxScrollLock?.();
+		releasePhotoLightboxScrollLock = null;
+	}
+
+	onDestroy(() => {
+		unlockPhotoLightboxScroll();
+	});
 	/** @type {HTMLElement | null} */
 	let photoLightboxThumbnailsEl = $state(null);
 	/** @type {any[]} */
@@ -99,12 +125,25 @@
 	async function openPhotoLightbox(bucket, { index = 0, mode = 'single' } = {}) {
 		const images = filteredAssets(bucket, quickSearch);
 		if (!images.length) return;
+		photoLightboxReturnFocusEl =
+			typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
 		photoLightboxAssets = images;
 		photoLightboxIndex = Math.max(0, Math.min(index, images.length - 1));
 		photoLightboxMode = mode;
 		await tick();
 		if (photoLightboxDialog && !photoLightboxDialog.open) {
-			photoLightboxDialog.showModal();
+			lockPhotoLightboxScroll();
+			try {
+				photoLightboxDialog.showModal();
+			} catch (error) {
+				unlockPhotoLightboxScroll();
+				throw error;
+			}
+			if (!photoLightboxDialog.open) {
+				unlockPhotoLightboxScroll();
+			}
 		}
 		syncThumbnailStripScroll(
 			photoLightboxThumbnailsEl,
@@ -142,6 +181,7 @@
 	});
 
 	function closePhotoLightbox() {
+		unlockPhotoLightboxScroll();
 		if (photoLightboxDialog?.open) {
 			photoLightboxDialog.close();
 		} else {
@@ -150,9 +190,19 @@
 	}
 
 	function handlePhotoLightboxClose() {
+		unlockPhotoLightboxScroll();
 		photoLightboxAssets = [];
 		photoLightboxIndex = 0;
 		photoLightboxMode = 'single';
+		const triggerEl = photoLightboxReturnFocusEl;
+		photoLightboxReturnFocusEl = null;
+		void tick().then(() => {
+			restoreDialogFocus(triggerEl, [
+				() =>
+					/** @type {HTMLElement | null} */ (showcaseRootEl?.querySelector('input[type="search"]')),
+				() => /** @type {HTMLElement | null} */ (showcaseRootEl?.querySelector('button, a[href]'))
+			]);
+		});
 	}
 
 	function previousPhoto() {
@@ -175,7 +225,7 @@
 </script>
 
 {#if buckets.length}
-	<div class="flex flex-col gap-6">
+	<div bind:this={showcaseRootEl} class="flex flex-col gap-6">
 		<!-- Direct GET Search Form -->
 		<form
 			method="GET"
@@ -354,7 +404,7 @@
 	class="border-surface-700 border-t-primary-500 bg-surface-950 text-surface-50 backdrop:bg-surface-950/80 m-auto max-h-[calc(100dvh-1.5rem)] w-[min(98vw,92rem)] border-2 border-t-4 p-0 open:flex open:flex-col"
 	onclose={handlePhotoLightboxClose}
 	onclick={(event) => {
-		if (event.target === photoLightboxDialog) closePhotoLightbox();
+		if (isDialogBackdropClick(event)) closePhotoLightbox();
 	}}
 	onkeydown={(event) => {
 		if (event.key === 'ArrowLeft') previousPhoto();
@@ -385,7 +435,7 @@
 					</button>
 					<button
 						type="button"
-						class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 flex h-9 w-9 cursor-pointer items-center justify-center"
+						class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 flex h-9 w-9 cursor-pointer items-center justify-center pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
 						onclick={closePhotoLightbox}
 						aria-label="Close lightbox"
 					>

@@ -197,8 +197,30 @@ before(async () => {
 				};
 			}
 		`,
+		'virtual:test-toaster.svelte': `
+			<script>
+				import { Toast } from '@skeletonlabs/skeleton-svelte';
+				let { toaster } = $props();
+			</script>
+			<Toast.Group {toaster}>
+				{#snippet children(toast)}
+					<Toast {toast} class="card preset-tonal-surface border p-3 text-sm shadow-lg">
+						<Toast.Message>
+							{#if toast.title}
+								<Toast.Title class="font-bold">{toast.title}</Toast.Title>
+							{/if}
+							{#if toast.description}
+								<Toast.Description>{toast.description}</Toast.Description>
+							{/if}
+						</Toast.Message>
+					</Toast>
+				{/snippet}
+			</Toast.Group>
+		`,
 		'virtual:route-focus-entry': `
 			import { flushSync, mount, tick, unmount } from 'svelte';
+			import TestToaster from 'virtual:test-toaster.svelte';
+			import { toaster } from '/src/routes/toaster-svelte';
 			import '/src/app.css';
 			import RidePage from '/src/routes/ride/+page.svelte';
 			import GroupsPage from '/src/routes/groups/+page.svelte';
@@ -221,6 +243,7 @@ before(async () => {
 			import MerchOrdersPage from '/src/routes/merch/orders/+page.svelte';
 			import VolunteerNewPage from '/src/routes/volunteer/new/+page.svelte';
 			import VolunteerEventDetailPage from '/src/routes/volunteer/[slug]/+page.svelte';
+			import VolunteerManagePage from '/src/routes/volunteer/[slug]/manage/+page.svelte';
 			import CommunicationsStep from '/src/lib/components/volunteer/CommunicationsStep.svelte';
 			import SmsInlineSection from '/src/lib/components/sms/SmsInlineSection.svelte';
 			import SmsPreferencesSheet from '/src/lib/components/sms/SmsPreferencesSheet.svelte';
@@ -259,6 +282,7 @@ before(async () => {
 				'/merch/orders': MerchOrdersPage,
 				'/volunteer/new': VolunteerNewPage,
 				'/volunteer/spring-bike-valet': VolunteerEventDetailPage,
+				'/volunteer/spring-bike-valet/manage': VolunteerManagePage,
 				'/volunteer/communications-step': CommunicationsStep,
 				'/__test/sms-inline-section': SmsInlineSection,
 				'/__test/sms-preferences-sheet': SmsPreferencesSheet,
@@ -280,16 +304,43 @@ before(async () => {
 			};
 
 			let activeInstance = null;
+			let activeToasterInstance = null;
 
-			globalThis.__mountRoute = async ({ pathname, data, form = null, componentProps = null }) => {
+			globalThis.__mountRoute = async ({
+				pathname,
+				data,
+				form = null,
+				componentProps = null,
+				withToaster = false
+			}) => {
 				const Component = ROUTES[pathname];
 				if (!Component) throw new Error('Unknown route: ' + pathname);
 				const appTarget = document.getElementById('app');
+				let toastTarget = document.getElementById('toast-root');
 				if (activeInstance) {
 					unmount(activeInstance);
 					activeInstance = null;
 				}
+				if (activeToasterInstance) {
+					unmount(activeToasterInstance);
+					activeToasterInstance = null;
+				}
+				if (toastTarget) {
+					toastTarget.innerHTML = '';
+				}
 				appTarget.innerHTML = '';
+				if (withToaster) {
+					if (!toastTarget) {
+						toastTarget = document.createElement('div');
+						toastTarget.id = 'toast-root';
+						document.body.appendChild(toastTarget);
+					}
+					toaster.dismiss();
+					activeToasterInstance = mount(TestToaster, {
+						target: toastTarget,
+						props: { toaster }
+					});
+				}
 				window.scrollTo(0, 0);
 				window.history.replaceState(null, '', pathname);
 				globalThis.__ROUTE_HREF = new URL(pathname, window.location.origin).href;
@@ -9005,6 +9056,422 @@ test('/groups/[slug]/manage/accounting and ReconciliationWorkspace use ConfirmDi
 		await page.evaluate(() => {
 			/** @type {any} */ (window).__ENHANCE_SUBMIT_HANDLER = null;
 		});
+		page.off('dialog', onNativeDialog);
+		await page.close();
+	}
+});
+
+test('/volunteer/[slug]/manage gates co-host and scheduled email deletion with ConfirmDialog, restores surviving focus, and shows visible deletion error toasts', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	/** @type {string[]} */
+	const nativeDialogs = [];
+	/** @param {import('playwright').Dialog} dialog */
+	const onNativeDialog = async (dialog) => {
+		nativeDialogs.push(dialog.message());
+		await dialog.dismiss();
+	};
+	page.on('dialog', onNativeDialog);
+
+	/** @type {Array<{ url: string; method: string; body: any }>} */
+	const hostDeleteRequests = [];
+	/** @type {Array<{ url: string; method: string }>} */
+	const emailDeleteRequests = [];
+	let failNextHostDelete = false;
+	let failNextEmailDelete = false;
+	const deleteGates = {
+		/** @type {(() => void) | null} */
+		releaseHost: null,
+		/** @type {(() => void) | null} */
+		releaseEmail: null
+	};
+
+	await page.route('**/api/v1/volunteer-event-hosts', async (route) => {
+		const req = route.request();
+		if (req.method() !== 'DELETE') {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ data: [] })
+			});
+			return;
+		}
+		const payload = req.postDataJSON();
+		hostDeleteRequests.push({ url: req.url(), method: req.method(), body: payload });
+		await new Promise((resolveDelay) => {
+			deleteGates.releaseHost = () => resolveDelay(undefined);
+		});
+		if (failNextHostDelete) {
+			failNextHostDelete = false;
+			await route.fulfill({
+				status: 500,
+				contentType: 'application/json',
+				body: JSON.stringify({ error: 'Database refused host removal' })
+			});
+			return;
+		}
+		await route.fulfill({
+			status: 200,
+			contentType: 'application/json',
+			body: JSON.stringify({ ok: true })
+		});
+	});
+
+	await page.route('**/api/v1/volunteer-event-emails/**', async (route) => {
+		const req = route.request();
+		if (req.method() !== 'DELETE') {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ data: {} })
+			});
+			return;
+		}
+		emailDeleteRequests.push({ url: req.url(), method: req.method() });
+		await new Promise((resolveDelay) => {
+			deleteGates.releaseEmail = () => resolveDelay(undefined);
+		});
+		if (failNextEmailDelete) {
+			failNextEmailDelete = false;
+			await route.fulfill({
+				status: 500,
+				contentType: 'application/json',
+				body: JSON.stringify({ error: 'Unable to delete scheduled email right now' })
+			});
+			return;
+		}
+		await route.fulfill({
+			status: 200,
+			contentType: 'application/json',
+			body: JSON.stringify({ ok: true })
+		});
+	});
+
+	await page.route('**/api/v1/sms/preferences**', async (route) => {
+		await route.fulfill({
+			status: 200,
+			contentType: 'application/json',
+			body: JSON.stringify({
+				enrolled: false,
+				phone: '',
+				categories: {},
+				consentText: 'Receive organizer SMS updates.'
+			})
+		});
+	});
+
+	const managePageData = {
+		user: { id: 'host-primary', email: 'lead@3fp.org' },
+		event: {
+			id: 'evt-manage-1',
+			slug: 'spring-bike-valet',
+			title: 'Spring Bike Valet',
+			status: 'published',
+			host_user_id: 'host-primary',
+			event_start: '2026-06-15T15:00:00.000Z',
+			event_end: '2026-06-15T19:00:00.000Z',
+			timezone: 'America/Phoenix',
+			location_name: 'Tempe Beach Park',
+			contact_email: 'lead@3fp.org'
+		},
+		primaryHost: { user_id: 'host-primary', email: 'lead@3fp.org', full_name: 'Lead Organizer' },
+		eventHosts: [{ user_id: 'host-co-1', email: 'cohost@3fp.org', full_name: 'Sam Co-Host' }],
+		groupOwners: [],
+		hostGroup: null,
+		organizerEmail: 'lead@3fp.org',
+		opportunities: [],
+		signups: [],
+		signupShifts: [],
+		signupResponses: [],
+		customQuestions: [],
+		profiles: [],
+		eventEmails: [
+			{
+				id: 'email-rem-1',
+				event_id: 'evt-manage-1',
+				email_type: 'reminder',
+				subject: 'Reminder: Bring your helmet and water bottle',
+				body: 'See you Saturday morning at Tempe Beach Park!',
+				send_offset_minutes: 1440,
+				require_confirmation: false,
+				survey_url: '',
+				last_sent_at: null
+			}
+		]
+	};
+
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/volunteer/spring-bike-valet/manage',
+					data,
+					withToaster: true
+				});
+			},
+			{ data: managePageData }
+		);
+
+		// ── 1. Co-host removal in EventHostManagement ────────────────────────────
+		await page.getByRole('button', { name: /^Hosts$/i }).click();
+		const removeHostBtn = page.getByRole('button', { name: /Remove.*cohost@3fp\.org/i });
+		await removeHostBtn.waitFor({ state: 'visible' });
+
+		// Click Remove -> ConfirmDialog opens with Cancel focused first and host email in details; no DELETE sent
+		await removeHostBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		assert.equal(hostDeleteRequests.length, 0, 'Opening ConfirmDialog must not send DELETE');
+		const hostDialogState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const text = dialog?.textContent || '';
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel',
+				hasHostLabel: text.includes('cohost@3fp.org')
+			};
+		});
+		assert.deepEqual(hostDialogState, {
+			isModal: true,
+			activeIsCancel: true,
+			hasHostLabel: true
+		});
+
+		// Cancel button dismisses without DELETE and restores focus to Remove button
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Cancel' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(hostDeleteRequests.length, 0, 'Cancel must not send DELETE');
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.textContent?.includes('cohost@3fp.org')),
+			true,
+			'Cancel must restore focus to the co-host Remove button'
+		);
+
+		// Escape dismisses without DELETE and restores focus to Remove button
+		await removeHostBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(hostDeleteRequests.length, 0, 'Escape must not send DELETE');
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.textContent?.includes('cohost@3fp.org')),
+			true,
+			'Escape must restore focus to the co-host Remove button'
+		);
+
+		// Failed DELETE keeps host in list, blocks Escape while busy, shows error toast, and restores focus to Remove button
+		failNextHostDelete = true;
+		await removeHostBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Remove host' }).click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open] button[aria-busy="true"]'))
+		);
+		await page.keyboard.press('Escape');
+		assert.equal(
+			await page.evaluate(() => Boolean(document.querySelector('dialog.confirm-dialog[open]'))),
+			true,
+			'Escape must be blocked while co-host deletion is in flight'
+		);
+		deleteGates.releaseHost?.();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(hostDeleteRequests.length, 1);
+		assert.equal(
+			await removeHostBtn.isVisible(),
+			true,
+			'Failed deletion must keep co-host in list'
+		);
+		await page.waitForFunction(() =>
+			(document.getElementById('toast-root')?.textContent || '').includes(
+				'Database refused host removal'
+			)
+		);
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.textContent?.includes('cohost@3fp.org')),
+			true,
+			'Failed co-host deletion must restore focus to the Remove button'
+		);
+
+		// Successful DELETE removes host and moves focus to surviving Event Hosts heading
+		await removeHostBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Remove host' }).click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open] button[aria-busy="true"]'))
+		);
+		deleteGates.releaseHost?.();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(hostDeleteRequests.length, 2);
+		assert.equal(await removeHostBtn.count(), 0, 'Confirmed deletion must remove co-host row');
+		const hostAfterDeleteFocus = await page.evaluate(() => ({
+			connected: Boolean(document.activeElement?.isConnected),
+			notBody: document.activeElement !== document.body,
+			tagName: document.activeElement?.tagName || '',
+			text: document.activeElement?.textContent?.trim() || ''
+		}));
+		assert.deepEqual(hostAfterDeleteFocus, {
+			connected: true,
+			notBody: true,
+			tagName: 'H2',
+			text: 'Event Hosts'
+		});
+
+		// ── 2. Scheduled email removal in Communications ─────────────────────────
+		await page.getByRole('button', { name: /Communications/i }).click();
+		const emailCard = page.locator('#email-card-email-rem-1');
+		await emailCard.waitFor({ state: 'visible' });
+		const removeEmailBtn = emailCard.getByRole('button', { name: /^Remove$/i });
+
+		// Click Remove -> ConfirmDialog opens with Cancel focused first, type, and subject; no DELETE sent
+		await removeEmailBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		assert.equal(emailDeleteRequests.length, 0, 'Opening ConfirmDialog must not send DELETE');
+		const emailDialogState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const text = dialog?.textContent || '';
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel',
+				hasType: text.includes('Reminder'),
+				hasSubject: text.includes('Reminder: Bring your helmet and water bottle')
+			};
+		});
+		assert.deepEqual(emailDialogState, {
+			isModal: true,
+			activeIsCancel: true,
+			hasType: true,
+			hasSubject: true
+		});
+
+		// Cancel dismisses without DELETE and restores focus to Remove button
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Cancel' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(emailDeleteRequests.length, 0, 'Cancel must not send email DELETE');
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.closest('#email-card-email-rem-1') !== null &&
+					document.activeElement.textContent?.trim() === 'Remove'
+			),
+			true,
+			'Cancel must restore focus to the scheduled email Remove button'
+		);
+
+		// Escape dismisses without DELETE and restores focus to Remove button
+		await removeEmailBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(emailDeleteRequests.length, 0, 'Escape must not send email DELETE');
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.closest('#email-card-email-rem-1') !== null &&
+					document.activeElement.textContent?.trim() === 'Remove'
+			),
+			true,
+			'Escape must restore focus to the scheduled email Remove button'
+		);
+
+		// Failed DELETE keeps email card, blocks Escape while busy, shows visible error toast, and restores focus to Remove button
+		failNextEmailDelete = true;
+		await removeEmailBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Remove email' }).click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open] button[aria-busy="true"]'))
+		);
+		await page.keyboard.press('Escape');
+		assert.equal(
+			await page.evaluate(() => Boolean(document.querySelector('dialog.confirm-dialog[open]'))),
+			true,
+			'Escape must be blocked while scheduled email deletion is in flight'
+		);
+		deleteGates.releaseEmail?.();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(emailDeleteRequests.length, 1);
+		assert.equal(await emailCard.isVisible(), true, 'Failed deletion must keep email card in list');
+		await page.waitForFunction(() =>
+			(document.getElementById('toast-root')?.textContent || '').includes(
+				'Error removing scheduled email'
+			)
+		);
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.closest('#email-card-email-rem-1') !== null &&
+					document.activeElement.textContent?.trim() === 'Remove'
+			),
+			true,
+			'Failed scheduled email deletion must restore focus to the Remove button'
+		);
+
+		// Successful DELETE removes email card, shows success toast, and focuses surviving control in #section-communications
+		await removeEmailBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Remove email' }).click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open] button[aria-busy="true"]'))
+		);
+		deleteGates.releaseEmail?.();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(emailDeleteRequests.length, 2);
+		assert.equal(await emailCard.count(), 0, 'Confirmed deletion must remove scheduled email card');
+		await page.waitForFunction(() =>
+			(document.getElementById('toast-root')?.textContent || '').includes(
+				'Scheduled email removed.'
+			)
+		);
+		const emailAfterDeleteFocus = await page.evaluate(() => {
+			const active = document.activeElement;
+			const section = document.getElementById('section-communications');
+			return {
+				connected: Boolean(active?.isConnected),
+				notBody: active !== document.body,
+				insideSection: Boolean(active && section && section.contains(active)),
+				text: active?.textContent?.trim() || ''
+			};
+		});
+		assert.deepEqual(emailAfterDeleteFocus, {
+			connected: true,
+			notBody: true,
+			insideSection: true,
+			text: 'Add email'
+		});
+
+		assert.equal(
+			nativeDialogs.length,
+			0,
+			'/volunteer/[slug]/manage must not trigger native confirm()'
+		);
+	} finally {
 		page.off('dialog', onNativeDialog);
 		await page.close();
 	}

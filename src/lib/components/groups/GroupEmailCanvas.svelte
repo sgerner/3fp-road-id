@@ -12,6 +12,11 @@
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
 	import PositionAssignmentBar from '#lib/components/ui/PositionAssignmentBar.svelte';
+	import {
+		acquireDocumentScrollLock,
+		isDialogBackdropClick,
+		restoreDialogFocus
+	} from '#lib/components/ui/modalDialog.js';
 	import { restoreControlFocus } from '#lib/ui/formControlHelpers';
 	import {
 		EMAIL_BLOCK_OPTIONS,
@@ -51,7 +56,20 @@
 	let mobilePaletteCloseButton = $state(null);
 	/** @type {any} */
 	let mobilePaletteReturnFocus = null;
+	/** @type {(() => void) | null} */
+	let releaseMobilePaletteScrollLock = null;
 	let focusEditorAfterPaletteClose = false;
+
+	function lockMobilePaletteScroll() {
+		if (!releaseMobilePaletteScrollLock) {
+			releaseMobilePaletteScrollLock = acquireDocumentScrollLock();
+		}
+	}
+
+	function unlockMobilePaletteScroll() {
+		releaseMobilePaletteScrollLock?.();
+		releaseMobilePaletteScrollLock = null;
+	}
 	/** @type {any} */
 	let mobileEditorPanel = $state(null);
 	/** @type {any} */
@@ -192,19 +210,37 @@
 			trigger ??
 			(externalMobilePaletteTrigger && typeof externalMobilePaletteTrigger === 'object'
 				? externalMobilePaletteTrigger
-				: null);
-		mobilePaletteDialog?.showModal();
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null);
+		if (mobilePaletteDialog && !mobilePaletteDialog.open) {
+			lockMobilePaletteScroll();
+			try {
+				mobilePaletteDialog.showModal();
+			} catch (error) {
+				unlockMobilePaletteScroll();
+				throw error;
+			}
+			if (!mobilePaletteDialog.open) {
+				unlockMobilePaletteScroll();
+				return;
+			}
+		}
 		mobilePaletteOpen = true;
 		await tick();
 		mobilePaletteCloseButton?.focus();
 	}
 
 	function closeMobilePalette() {
+		unlockMobilePaletteScroll();
 		mobilePaletteOpen = false;
-		if (mobilePaletteDialog?.open) mobilePaletteDialog.close();
+		if (mobilePaletteDialog?.open) {
+			mobilePaletteDialog.close();
+		}
 	}
 
 	function handleMobilePaletteClose() {
+		unlockMobilePaletteScroll();
 		mobilePaletteOpen = false;
 		const trigger = mobilePaletteReturnFocus;
 		mobilePaletteReturnFocus = null;
@@ -213,7 +249,15 @@
 			void focusSelectedEditor({ returnToSelectedBlock: true });
 			return;
 		}
-		void tick().then(() => trigger?.focus());
+		void tick().then(() => {
+			restoreDialogFocus(trigger, [
+				() =>
+					externalMobilePaletteTrigger instanceof HTMLElement ? externalMobilePaletteTrigger : null,
+				'[data-email-block-id]',
+				'main button',
+				'button'
+			]);
+		});
 	}
 
 	/**
@@ -319,21 +363,13 @@
 		dragged = null;
 	}
 
-	$effect(() => {
-		if (!mobilePaletteOpen || typeof document === 'undefined') return;
-		const previousOverflow = document.body.style.overflow;
-		document.body.style.overflow = 'hidden';
-		return () => {
-			document.body.style.overflow = previousOverflow;
-		};
-	});
-
 	onDestroy(() => {
 		clearTimeout(pendingHistoryTimer);
+		unlockMobilePaletteScroll();
 		if (mobilePaletteReturnFocus) {
 			const trigger = mobilePaletteReturnFocus;
 			mobilePaletteReturnFocus = null;
-			if (trigger?.isConnected) trigger.focus();
+			restoreDialogFocus(trigger);
 		}
 	});
 </script>
@@ -728,7 +764,9 @@
 		mobilePaletteOpen = false;
 	}}
 	onclose={handleMobilePaletteClose}
-	onclick={(event) => event.target === event.currentTarget && closeMobilePalette()}
+	onclick={(event) => {
+		if (isDialogBackdropClick(event)) closeMobilePalette();
+	}}
 >
 	<div class="flex items-start gap-3">
 		<div class="grow">

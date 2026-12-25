@@ -6,12 +6,12 @@ import {
 	reconcileVolunteerEventGraph
 } from '#lib/volunteer/reconcile.js';
 import {
-	confirmVolunteerDirtyNavigation,
 	createDraftEmailTemplate,
 	createDraftOpportunity,
 	createDraftQuestion,
 	createDraftShift,
 	createVolunteerAiDraftController,
+	createVolunteerDirtyNavigationGuard,
 	mergeVolunteerAiDraft,
 	slugifyVolunteerText,
 	syncVolunteerBeforeUnload
@@ -696,42 +696,224 @@ test('createVolunteerAiDraftController applies, undoes, enforces fingerprint gua
 	assert.equal(editForm.eventDetails.summary, 'Manual post-apply edit');
 });
 
-test('slugifyVolunteerText and dirty-navigation guards handle prompts and SSR safely', () => {
+test('slugifyVolunteerText and dirty-navigation guards handle prompts and SSR safely', async () => {
 	assert.equal(
 		slugifyVolunteerText('  Spring   Bike & Repair -- 2026! '),
 		'spring-bike-repair-2026'
 	);
 	assert.equal(slugifyVolunteerText(null), '');
 
+	let dirty = false;
+	let dialogOpen = false;
+	/** @type {string[]} */
+	const navigatedTargets = [];
+	/** @type {number[]} */
+	const traversedDeltas = [];
+	let shouldFailNavigate = false;
+	let shouldFailHistory = false;
 	let cancelCount = 0;
-	const navigation = {
+
+	/**
+	 * @param {{
+	 *   type?: string;
+	 *   delta?: number | null;
+	 *   from?: string;
+	 *   to?: string | null;
+	 *   willUnload?: boolean;
+	 *   shallow?: boolean;
+	 * }} [overrides]
+	 */
+	const createNavigation = ({
+		type = 'link',
+		delta = null,
+		from = 'https://3fp.org/volunteer/new',
+		to = 'https://3fp.org/volunteer?tab=upcoming#list',
+		willUnload = false,
+		shallow = false
+	} = {}) => ({
+		type,
+		delta,
+		willUnload,
+		shallow,
+		from: { url: new URL(from) },
+		to: to === null ? null : { url: new URL(to) },
 		cancel: () => {
 			cancelCount += 1;
 		}
-	};
-	assert.equal(
-		confirmVolunteerDirtyNavigation(navigation, false, () => {
-			throw new Error('should not prompt when clean');
-		}),
-		false
-	);
+	});
+
+	/** @type {ReturnType<typeof createVolunteerDirtyNavigationGuard>} */
+	let guard;
+	guard = createVolunteerDirtyNavigationGuard({
+		isDirty: () => dirty,
+		navigate: async (target) => {
+			navigatedTargets.push(target);
+			if (shouldFailNavigate) {
+				throw new Error('goto failed');
+			}
+			// Simulate SvelteKit firing beforeNavigate during goto(target).
+			const resumedCancelled = guard.handleBeforeNavigate(
+				createNavigation({ type: 'goto', to: `https://3fp.org${target}` })
+			);
+			assert.equal(resumedCancelled, false);
+		},
+		traverseHistory: (delta) => {
+			traversedDeltas.push(delta);
+			if (shouldFailHistory) {
+				throw new Error('history.go failed');
+			}
+			// Real window.history.go(delta) returns synchronously and dispatches popstate asynchronously.
+		},
+		onOpenChange: (open) => {
+			dialogOpen = open;
+		}
+	});
+
+	// Clean form never cancels or opens the dialog.
+	assert.equal(guard.handleBeforeNavigate(createNavigation()), false);
 	assert.equal(cancelCount, 0);
+	assert.equal(dialogOpen, false);
+	assert.equal(guard.getPendingTarget(), null);
 
+	// Dirty form skips willUnload, shallow, same-pathname, and missing target URL.
+	dirty = true;
+	assert.equal(guard.handleBeforeNavigate(createNavigation({ willUnload: true })), false);
+	assert.equal(guard.handleBeforeNavigate(createNavigation({ shallow: true })), false);
 	assert.equal(
-		confirmVolunteerDirtyNavigation(navigation, true, () => false),
-		true
-	);
-	assert.equal(cancelCount, 1);
-
-	assert.equal(
-		confirmVolunteerDirtyNavigation(
-			navigation,
-			() => true,
-			() => true
+		guard.handleBeforeNavigate(
+			createNavigation({
+				from: 'https://3fp.org/volunteer/new',
+				to: 'https://3fp.org/volunteer/new#details'
+			})
 		),
 		false
 	);
+	assert.equal(guard.handleBeforeNavigate(createNavigation({ to: null })), false);
+	assert.equal(cancelCount, 0);
+	assert.equal(dialogOpen, false);
+	assert.equal(guard.getPendingTarget(), null);
+
+	// Dirty cross-route navigation cancels, stores target, and opens dialog.
+	assert.equal(guard.handleBeforeNavigate(createNavigation()), true);
 	assert.equal(cancelCount, 1);
+	assert.equal(dialogOpen, true);
+	assert.equal(guard.getPendingTarget(), '/volunteer?tab=upcoming#list');
+
+	// cancelLeave clears pending target and closes dialog without navigating.
+	guard.cancelLeave();
+	assert.equal(dialogOpen, false);
+	assert.equal(guard.getPendingTarget(), null);
+	assert.deepEqual(navigatedTargets, []);
+	assert.equal(await guard.confirmLeave(), false);
+
+	// Re-intercepting and confirming resumes via goto with a one-shot bypass.
+	assert.equal(guard.handleBeforeNavigate(createNavigation()), true);
+	assert.equal(cancelCount, 2);
+	assert.equal(dialogOpen, true);
+	assert.equal(await guard.confirmLeave(), true);
+	assert.deepEqual(navigatedTargets, ['/volunteer?tab=upcoming#list']);
+	assert.equal(dialogOpen, false);
+	assert.equal(guard.getPendingTarget(), null);
+	assert.equal(cancelCount, 2);
+
+	// Bypass is one-shot: a subsequent dirty navigation is intercepted again.
+	assert.equal(
+		guard.handleBeforeNavigate(createNavigation({ to: 'https://3fp.org/volunteer/demo' })),
+		true
+	);
+	assert.equal(cancelCount, 3);
+	assert.equal(dialogOpen, true);
+	assert.equal(guard.getPendingTarget(), '/volunteer/demo');
+
+	// Bypass and dialog state reset in finally when goto rejects.
+	shouldFailNavigate = true;
+	await assert.rejects(() => guard.confirmLeave(), /goto failed/);
+	assert.equal(dialogOpen, false);
+	assert.equal(guard.getPendingTarget(), null);
+
+	// Guard still intercepts future dirty navigations after a failed goto.
+	shouldFailNavigate = false;
+	assert.equal(
+		guard.handleBeforeNavigate(createNavigation({ to: 'https://3fp.org/volunteer/after-error' })),
+		true
+	);
+	assert.equal(cancelCount, 4);
+	assert.equal(dialogOpen, true);
+	guard.cancelLeave();
+
+	// Popstate Back navigation cancels, then confirmLeave traverses history via delta without calling goto.
+	assert.equal(
+		guard.handleBeforeNavigate(
+			createNavigation({
+				type: 'popstate',
+				delta: -1,
+				to: 'https://3fp.org/volunteer'
+			})
+		),
+		true
+	);
+	assert.equal(cancelCount, 5);
+	assert.equal(dialogOpen, true);
+	assert.equal(await guard.confirmLeave(), true);
+	assert.deepEqual(traversedDeltas, [-1]);
+	assert.deepEqual(navigatedTargets, ['/volunteer?tab=upcoming#list', '/volunteer/demo']);
+	assert.equal(dialogOpen, false);
+
+	// Asynchronous resumed popstate with matching delta is allowed once, then subsequent popstate is intercepted again.
+	assert.equal(
+		guard.handleBeforeNavigate(
+			createNavigation({
+				type: 'popstate',
+				delta: -1,
+				to: 'https://3fp.org/volunteer'
+			})
+		),
+		false
+	);
+	assert.equal(cancelCount, 5);
+	assert.equal(
+		guard.handleBeforeNavigate(
+			createNavigation({
+				type: 'popstate',
+				delta: -1,
+				to: 'https://3fp.org/volunteer'
+			})
+		),
+		true
+	);
+	assert.equal(cancelCount, 6);
+
+	// If traverseHistory throws, history bypass and dialog state are reset.
+	shouldFailHistory = true;
+	await assert.rejects(() => guard.confirmLeave(), /history\.go failed/);
+	assert.equal(dialogOpen, false);
+	shouldFailHistory = false;
+	assert.equal(
+		guard.handleBeforeNavigate(
+			createNavigation({
+				type: 'popstate',
+				delta: 1,
+				to: 'https://3fp.org/volunteer/hosted'
+			})
+		),
+		true
+	);
+	assert.equal(cancelCount, 7);
+
+	// Non-popstate navigation arriving while a history bypass is armed clears the stale bypass and is still intercepted.
+	assert.equal(await guard.confirmLeave(), true);
+	assert.deepEqual(traversedDeltas, [-1, -1, 1]);
+	assert.equal(
+		guard.handleBeforeNavigate(
+			createNavigation({
+				type: 'link',
+				to: 'https://3fp.org/volunteer/other'
+			})
+		),
+		true
+	);
+	assert.equal(cancelCount, 8);
+	guard.cancelLeave();
 
 	assert.equal(syncVolunteerBeforeUnload(true, undefined), undefined);
 
