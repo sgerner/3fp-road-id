@@ -4,7 +4,21 @@ import { resolveTxt as dnsResolveTxt } from 'node:dns/promises';
 import * as env from '$app/env/private';
 import { shouldAutoUpdateExistingDnsRecord } from '#lib/server/emailDomainRules';
 import { timingSafeStringEqual } from '#lib/server/security';
-import { Vercel } from '@vercel/sdk';
+// Import single functions: the root '@vercel/sdk' entry loads every API model and
+// adds about 380 MB of heap to any process that touches this module.
+import { VercelCore } from '@vercel/sdk/core.js';
+import { dnsCreateRecord } from '@vercel/sdk/funcs/dnsCreateRecord.js';
+import { dnsGetRecords } from '@vercel/sdk/funcs/dnsGetRecords.js';
+import { dnsUpdateRecord } from '@vercel/sdk/funcs/dnsUpdateRecord.js';
+import { domainsGetDomain } from '@vercel/sdk/funcs/domainsGetDomain.js';
+import { domainsRegistrarBuySingleDomain } from '@vercel/sdk/funcs/domainsRegistrarBuySingleDomain.js';
+import { domainsRegistrarGetBulkAvailability } from '@vercel/sdk/funcs/domainsRegistrarGetBulkAvailability.js';
+import { domainsRegistrarGetDomainAvailability } from '@vercel/sdk/funcs/domainsRegistrarGetDomainAvailability.js';
+import { domainsRegistrarGetDomainPrice } from '@vercel/sdk/funcs/domainsRegistrarGetDomainPrice.js';
+import { domainsRegistrarGetOrder } from '@vercel/sdk/funcs/domainsRegistrarGetOrder.js';
+import { domainsRegistrarRenewDomain } from '@vercel/sdk/funcs/domainsRegistrarRenewDomain.js';
+import { domainsRegistrarUpdateDomainAutoRenew } from '@vercel/sdk/funcs/domainsRegistrarUpdateDomainAutoRenew.js';
+import { unwrapAsync } from '@vercel/sdk/types/fp.js';
 
 const DOMAIN_OWNERSHIP_TXT_LABEL = '_3fp-verify';
 
@@ -39,10 +53,32 @@ function getVercelClient() {
 		throw new Error('VERCEL_API_TOKEN is not configured.');
 	}
 	const serverURL = cleanText(process.env.VERCEL_API_BASE_URL);
-	return new Vercel({
+	const core = new VercelCore({
 		bearerToken: token,
 		...(serverURL ? { serverURL } : {})
 	});
+	/**
+	 * @template Request, Value
+	 * @param {(client: VercelCore, request: Request) => import('@vercel/sdk/types/async.js').APIPromise<import('@vercel/sdk/types/fp.js').Result<Value, unknown>>} fn
+	 */
+	const bind = (fn) => (/** @type {Request} */ request) => unwrapAsync(fn(core, request));
+	return {
+		dns: {
+			createRecord: bind(dnsCreateRecord),
+			getRecords: bind(dnsGetRecords),
+			updateRecord: bind(dnsUpdateRecord)
+		},
+		domains: { getDomain: bind(domainsGetDomain) },
+		domainsRegistrar: {
+			buySingleDomain: bind(domainsRegistrarBuySingleDomain),
+			getBulkAvailability: bind(domainsRegistrarGetBulkAvailability),
+			getDomainAvailability: bind(domainsRegistrarGetDomainAvailability),
+			getDomainPrice: bind(domainsRegistrarGetDomainPrice),
+			getOrder: bind(domainsRegistrarGetOrder),
+			renewDomain: bind(domainsRegistrarRenewDomain),
+			updateDomainAutoRenew: bind(domainsRegistrarUpdateDomainAutoRenew)
+		}
+	};
 }
 
 function getTeamContext() {
