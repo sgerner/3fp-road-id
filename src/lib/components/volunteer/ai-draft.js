@@ -3,6 +3,7 @@ import {
 	verifyBaseFingerprint,
 	volunteerDraftFingerprint
 } from '#lib/ai/assistantHelpers.js';
+import { isNonShallowNavigation, isSamePathnameNavigation } from '#lib/client/navigationCore.js';
 import { normalizeConfirmationEmailBody, numberOrNull, toLocalDatetime } from './form-utils.js';
 
 /**
@@ -438,34 +439,112 @@ export function mergeVolunteerAiDraft({
 	};
 }
 
-const VOLUNTEER_UNSAVED_CHANGES_PROMPT =
-	'You have unsaved changes. Are you sure you want to leave?';
 const BASE_FINGERPRINT_CONFLICT_MESSAGE =
 	'Your event form changed after this draft was created. Ask Volunteer Muse again so it uses your latest edits.';
 const APPLIED_FINGERPRINT_CONFLICT_MESSAGE =
 	'You edited the event form after applying this draft, so undo was skipped to protect your newer changes.';
 
 /**
- * Cancels client navigation when the volunteer form has unsaved edits and the user declines confirmation.
- *
- * @param {{ cancel?: () => void } | null | undefined} navigation
- * @param {boolean | (() => boolean)} isDirty
- * @param {((message: string) => boolean) | undefined} [confirmFn]
- * @returns {boolean}
+ * @typedef {{
+ *   shallow?: boolean;
+ *   willUnload?: boolean;
+ *   from?: { url?: URL | { origin?: string; pathname?: string; search?: string } | null } | null;
+ *   to?: { url?: URL | { origin?: string; pathname?: string; search?: string; hash?: string } | null } | null;
+ *   cancel?: () => void;
+ * }} VolunteerBeforeNavigation
  */
-export function confirmVolunteerDirtyNavigation(navigation, isDirty, confirmFn) {
-	const dirty = typeof isDirty === 'function' ? isDirty() : Boolean(isDirty);
-	if (!dirty) return false;
-	const confirmPrompt =
-		confirmFn ??
-		(typeof window !== 'undefined' && typeof window.confirm === 'function'
-			? (/** @type {string} */ message) => window.confirm(message)
-			: null);
-	if (confirmPrompt && !confirmPrompt(VOLUNTEER_UNSAVED_CHANGES_PROMPT)) {
+
+/**
+ * @param {URL | { pathname?: string; search?: string; hash?: string } | null | undefined} url
+ * @returns {string | null}
+ */
+function resolveVolunteerNavigationTarget(url) {
+	if (!url || typeof url.pathname !== 'string' || !url.pathname) return null;
+	return `${url.pathname}${url.search ?? ''}${url.hash ?? ''}`;
+}
+
+/**
+ * Creates a stateful navigation guard for volunteer forms so dirty cross-route client
+ * navigations can be confirmed via ConfirmDialog instead of blocking `window.confirm()`.
+ *
+ * @param {{
+ *   isDirty: boolean | (() => boolean);
+ *   navigate: (target: string) => unknown | Promise<unknown>;
+ *   onOpenChange?: (open: boolean) => void;
+ *   ignoreSearch?: boolean;
+ * }} options
+ */
+export function createVolunteerDirtyNavigationGuard({
+	isDirty,
+	navigate,
+	onOpenChange,
+	ignoreSearch = false
+}) {
+	/** @type {string | null} */
+	let pendingTarget = null;
+	let bypassNextNavigation = false;
+
+	/**
+	 * @param {boolean} nextOpen
+	 */
+	function setOpen(nextOpen) {
+		onOpenChange?.(nextOpen);
+	}
+
+	/**
+	 * @param {VolunteerBeforeNavigation | null | undefined} navigation
+	 * @returns {boolean} True when navigation was intercepted and cancelled.
+	 */
+	function handleBeforeNavigate(navigation) {
+		if (bypassNextNavigation) {
+			bypassNextNavigation = false;
+			return false;
+		}
+		const dirty = typeof isDirty === 'function' ? isDirty() : Boolean(isDirty);
+		if (!dirty) return false;
+		if (
+			!isNonShallowNavigation(navigation) ||
+			navigation?.willUnload ||
+			isSamePathnameNavigation(navigation, { ignoreSearch })
+		) {
+			return false;
+		}
+		const target = resolveVolunteerNavigationTarget(navigation?.to?.url);
+		if (!target) return false;
 		navigation?.cancel?.();
+		pendingTarget = target;
+		setOpen(true);
 		return true;
 	}
-	return false;
+
+	function cancelLeave() {
+		pendingTarget = null;
+		setOpen(false);
+	}
+
+	async function confirmLeave() {
+		const target = pendingTarget;
+		pendingTarget = null;
+		if (!target) {
+			setOpen(false);
+			return false;
+		}
+		bypassNextNavigation = true;
+		try {
+			await navigate(target);
+			return true;
+		} finally {
+			bypassNextNavigation = false;
+			setOpen(false);
+		}
+	}
+
+	return {
+		handleBeforeNavigate,
+		cancelLeave,
+		confirmLeave,
+		getPendingTarget: () => pendingTarget
+	};
 }
 
 /**

@@ -6,12 +6,12 @@ import {
 	reconcileVolunteerEventGraph
 } from '#lib/volunteer/reconcile.js';
 import {
-	confirmVolunteerDirtyNavigation,
 	createDraftEmailTemplate,
 	createDraftOpportunity,
 	createDraftQuestion,
 	createDraftShift,
 	createVolunteerAiDraftController,
+	createVolunteerDirtyNavigationGuard,
 	mergeVolunteerAiDraft,
 	slugifyVolunteerText,
 	syncVolunteerBeforeUnload
@@ -696,42 +696,134 @@ test('createVolunteerAiDraftController applies, undoes, enforces fingerprint gua
 	assert.equal(editForm.eventDetails.summary, 'Manual post-apply edit');
 });
 
-test('slugifyVolunteerText and dirty-navigation guards handle prompts and SSR safely', () => {
+test('slugifyVolunteerText and dirty-navigation guards handle prompts and SSR safely', async () => {
 	assert.equal(
 		slugifyVolunteerText('  Spring   Bike & Repair -- 2026! '),
 		'spring-bike-repair-2026'
 	);
 	assert.equal(slugifyVolunteerText(null), '');
 
+	let dirty = false;
+	let dialogOpen = false;
+	/** @type {string[]} */
+	const navigatedTargets = [];
+	let shouldFailNavigate = false;
 	let cancelCount = 0;
-	const navigation = {
+
+	/**
+	 * @param {{
+	 *   from?: string;
+	 *   to?: string | null;
+	 *   willUnload?: boolean;
+	 *   shallow?: boolean;
+	 * }} [overrides]
+	 */
+	const createNavigation = ({
+		from = 'https://3fp.org/volunteer/new',
+		to = 'https://3fp.org/volunteer?tab=upcoming#list',
+		willUnload = false,
+		shallow = false
+	} = {}) => ({
+		willUnload,
+		shallow,
+		from: { url: new URL(from) },
+		to: to === null ? null : { url: new URL(to) },
 		cancel: () => {
 			cancelCount += 1;
 		}
-	};
-	assert.equal(
-		confirmVolunteerDirtyNavigation(navigation, false, () => {
-			throw new Error('should not prompt when clean');
-		}),
-		false
-	);
+	});
+
+	/** @type {ReturnType<typeof createVolunteerDirtyNavigationGuard>} */
+	let guard;
+	guard = createVolunteerDirtyNavigationGuard({
+		isDirty: () => dirty,
+		navigate: async (target) => {
+			navigatedTargets.push(target);
+			if (shouldFailNavigate) {
+				throw new Error('goto failed');
+			}
+			// Simulate SvelteKit firing beforeNavigate during goto(target).
+			const resumedCancelled = guard.handleBeforeNavigate(
+				createNavigation({ to: `https://3fp.org${target}` })
+			);
+			assert.equal(resumedCancelled, false);
+		},
+		onOpenChange: (open) => {
+			dialogOpen = open;
+		}
+	});
+
+	// Clean form never cancels or opens the dialog.
+	assert.equal(guard.handleBeforeNavigate(createNavigation()), false);
 	assert.equal(cancelCount, 0);
+	assert.equal(dialogOpen, false);
+	assert.equal(guard.getPendingTarget(), null);
 
+	// Dirty form skips willUnload, shallow, same-pathname, and missing target URL.
+	dirty = true;
+	assert.equal(guard.handleBeforeNavigate(createNavigation({ willUnload: true })), false);
+	assert.equal(guard.handleBeforeNavigate(createNavigation({ shallow: true })), false);
 	assert.equal(
-		confirmVolunteerDirtyNavigation(navigation, true, () => false),
-		true
-	);
-	assert.equal(cancelCount, 1);
-
-	assert.equal(
-		confirmVolunteerDirtyNavigation(
-			navigation,
-			() => true,
-			() => true
+		guard.handleBeforeNavigate(
+			createNavigation({
+				from: 'https://3fp.org/volunteer/new',
+				to: 'https://3fp.org/volunteer/new#details'
+			})
 		),
 		false
 	);
+	assert.equal(guard.handleBeforeNavigate(createNavigation({ to: null })), false);
+	assert.equal(cancelCount, 0);
+	assert.equal(dialogOpen, false);
+	assert.equal(guard.getPendingTarget(), null);
+
+	// Dirty cross-route navigation cancels, stores target, and opens dialog.
+	assert.equal(guard.handleBeforeNavigate(createNavigation()), true);
 	assert.equal(cancelCount, 1);
+	assert.equal(dialogOpen, true);
+	assert.equal(guard.getPendingTarget(), '/volunteer?tab=upcoming#list');
+
+	// cancelLeave clears pending target and closes dialog without navigating.
+	guard.cancelLeave();
+	assert.equal(dialogOpen, false);
+	assert.equal(guard.getPendingTarget(), null);
+	assert.deepEqual(navigatedTargets, []);
+	assert.equal(await guard.confirmLeave(), false);
+
+	// Re-intercepting and confirming resumes via goto with a one-shot bypass.
+	assert.equal(guard.handleBeforeNavigate(createNavigation()), true);
+	assert.equal(cancelCount, 2);
+	assert.equal(dialogOpen, true);
+	assert.equal(await guard.confirmLeave(), true);
+	assert.deepEqual(navigatedTargets, ['/volunteer?tab=upcoming#list']);
+	assert.equal(dialogOpen, false);
+	assert.equal(guard.getPendingTarget(), null);
+	assert.equal(cancelCount, 2);
+
+	// Bypass is one-shot: a subsequent dirty navigation is intercepted again.
+	assert.equal(
+		guard.handleBeforeNavigate(createNavigation({ to: 'https://3fp.org/volunteer/demo' })),
+		true
+	);
+	assert.equal(cancelCount, 3);
+	assert.equal(dialogOpen, true);
+	assert.equal(guard.getPendingTarget(), '/volunteer/demo');
+
+	// Bypass and dialog state reset in finally when goto rejects.
+	shouldFailNavigate = true;
+	await assert.rejects(() => guard.confirmLeave(), /goto failed/);
+	assert.equal(dialogOpen, false);
+	assert.equal(guard.getPendingTarget(), null);
+
+	// Guard still intercepts future dirty navigations after a failed goto.
+	shouldFailNavigate = false;
+	assert.equal(
+		guard.handleBeforeNavigate(createNavigation({ to: 'https://3fp.org/volunteer/after-error' })),
+		true
+	);
+	assert.equal(cancelCount, 4);
+	assert.equal(dialogOpen, true);
+	guard.cancelLeave();
 
 	assert.equal(syncVolunteerBeforeUnload(true, undefined), undefined);
 
