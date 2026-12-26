@@ -31,6 +31,11 @@ const NAVIGATION_STUB_DATA_URL = `data:text/javascript;base64,${Buffer.from(
 	'utf8'
 ).toString('base64')}`;
 
+const CONFIRM_DIALOG_STUB_DATA_URL = `data:text/javascript;base64,${Buffer.from(
+	'export default function ConfirmDialogStub() {}',
+	'utf8'
+).toString('base64')}`;
+
 /**
  * @param {string} relativePath
  */
@@ -50,7 +55,11 @@ async function loadCompiledServerComponent(relativePath) {
 		.replaceAll("'svelte/internal/server'", JSON.stringify(svelteServerUrl))
 		.replaceAll("'#lib/groups/hostGroupDirectory'", JSON.stringify(hostGroupDirUrl))
 		.replaceAll("'#lib/ui/formControlHelpers'", JSON.stringify(formControlHelpersUrl))
-		.replaceAll("'#lib/client/navigation'", JSON.stringify(NAVIGATION_STUB_DATA_URL));
+		.replaceAll("'#lib/client/navigation'", JSON.stringify(NAVIGATION_STUB_DATA_URL))
+		.replaceAll(
+			"'#lib/components/ui/ConfirmDialog.svelte'",
+			JSON.stringify(CONFIRM_DIALOG_STUB_DATA_URL)
+		);
 
 	code = code.replace(/'@lucide\/svelte\/icons\/[^']+'/g, JSON.stringify(ICON_STUB_DATA_URL));
 

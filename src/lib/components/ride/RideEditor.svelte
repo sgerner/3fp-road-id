@@ -2850,11 +2850,10 @@
 										<button
 											type="button"
 											class="btn btn-sm preset-outlined-error-500 min-h-11 shrink-0"
-											aria-label={`Remove ${getHostLabel(host)}`}
 											onclick={(event) => openRemoveHostConfirm(host, event)}
 											disabled={hostSaving}
 										>
-											Remove
+											Remove <span class="sr-only">{getHostLabel(host)}</span>
 										</button>
 									</div>
 								{/each}

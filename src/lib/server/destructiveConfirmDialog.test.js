@@ -498,9 +498,9 @@ test('Ride co-host removal, sponsorship cancellation, and profile photo removal 
 			})
 			.click();
 
-		// Verify unique accessible aria-labels on each co-host Remove button
-		const removeAliceBtn = page.locator('button[aria-label="Remove Alice Rider"]');
-		const removeBobBtn = page.locator('button[aria-label="Remove bob@example.com"]');
+		// Verify unique accessible names on each co-host Remove button (using sr-only text, not aria-label)
+		const removeAliceBtn = page.getByRole('button', { name: 'Remove Alice Rider', exact: true });
+		const removeBobBtn = page.getByRole('button', { name: 'Remove bob@example.com', exact: true });
 		await removeAliceBtn.waitFor();
 		await removeBobBtn.waitFor();
 		assert.equal(await removeAliceBtn.count(), 1, 'Alice Remove button should have unique label');
@@ -508,6 +508,11 @@ test('Ride co-host removal, sponsorship cancellation, and profile photo removal 
 			await removeBobBtn.count(),
 			1,
 			'Bob Remove button should fall back to email label'
+		);
+		assert.equal(
+			await removeAliceBtn.getAttribute('aria-label'),
+			null,
+			'Co-host Remove button should not override visible text with aria-label'
 		);
 
 		// Initial click opens danger ConfirmDialog without sending DELETE
@@ -535,7 +540,7 @@ test('Ride co-host removal, sponsorship cancellation, and profile photo removal 
 		await confirmDialog.waitFor({ state: 'hidden' });
 		assert.equal((await getDeleteLog(page)).length, 0);
 		assert.equal(
-			await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+			await page.evaluate(() => document.activeElement?.textContent?.replace(/\s+/g, ' ').trim()),
 			'Remove Alice Rider',
 			'Cancel should restore focus to the co-host Remove button'
 		);
