@@ -1083,6 +1083,8 @@ BACKGROUND STYLES — Aurora, Prism, Void
 		--ms-toggle-bg: color-mix(in oklab, var(--color-surface-950) 65%, transparent);
 		--ms-toggle-border: var(--color-surface-400);
 		--ms-toggle-fg: rgb(255 255 255 / 0.95);
+		--ms-accent-fg: var(--anchor-font-color-dark);
+		--ms-accent-fg-hover: var(--color-primary-200);
 	}
 
 	.microsite-shell[data-color-mode='light'] {
@@ -1100,6 +1102,11 @@ BACKGROUND STYLES — Aurora, Prism, Void
 		--ms-toggle-bg: color-mix(in oklab, white 78%, var(--color-primary-100) 22%);
 		--ms-toggle-border: var(--color-surface-600);
 		--ms-toggle-fg: rgb(15 23 42 / 0.9);
+		--ms-accent-fg: var(--anchor-font-color);
+		--ms-accent-fg-hover: var(
+			--anchor-font-color-hover,
+			color-mix(in oklab, var(--anchor-font-color) 82%, black)
+		);
 	}
 
 	.microsite-shell :global(:focus-visible) {
@@ -1363,7 +1370,7 @@ BACKGROUND STYLES — Aurora, Prism, Void
 		justify-content: space-between;
 		margin-top: 0.45rem;
 		border-top: 1px solid color-mix(in oklab, var(--color-surface-500) 20%, transparent);
-		color: var(--color-primary-600);
+		color: var(--ms-accent-fg);
 		font-weight: 800;
 	}
 
