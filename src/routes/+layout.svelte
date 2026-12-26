@@ -1689,14 +1689,16 @@
 												enabled={data.turnstileEnabled !== false}
 											/>
 											{#if error}
-												<div role="alert" class="text-error-600-400 mt-2 text-xs">{error}</div>
+												<div role="alert" class="text-error-800 dark:text-error-400 mt-2 text-xs">
+													{error}
+												</div>
 											{/if}
 											{#if success}
 												<div
 													role="status"
 													aria-live="polite"
 													aria-atomic="true"
-													class="text-success-600-400 mt-2 text-xs"
+													class="text-success-900 dark:text-success-400 mt-2 text-xs"
 												>
 													{success}
 												</div>
@@ -1710,7 +1712,7 @@
 											>
 												Send Magic Link
 											</button>
-											<div class="text-surface-600-400 mt-2 text-center text-[11px]">
+											<div class="text-surface-700-300 mt-2 text-center text-[11px]">
 												Use the same form to log in or create an account.
 											</div>
 										</form>
@@ -1764,14 +1766,16 @@
 												enabled={data.turnstileEnabled !== false}
 											/>
 											{#if error}
-												<div role="alert" class="text-error-600-400 mt-2 text-xs">{error}</div>
+												<div role="alert" class="text-error-800 dark:text-error-400 mt-2 text-xs">
+													{error}
+												</div>
 											{/if}
 											{#if success}
 												<div
 													role="status"
 													aria-live="polite"
 													aria-atomic="true"
-													class="text-success-600-400 mt-2 text-xs"
+													class="text-success-900 dark:text-success-400 mt-2 text-xs"
 												>
 													{success}
 												</div>
@@ -1785,7 +1789,7 @@
 											>
 												Send Magic Link
 											</button>
-											<div class="text-surface-600-400 mt-2 text-center text-[11px]">
+											<div class="text-surface-700-300 mt-2 text-center text-[11px]">
 												Use the same form to log in or create an account.
 											</div>
 										</form>
