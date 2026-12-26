@@ -1,9 +1,9 @@
 <script>
-	import { afterNavigate, beforeNavigate } from '$app/navigation';
+	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { flushSync, onDestroy, onMount, tick, untrack } from 'svelte';
 	import { focusScrollTarget } from '#lib/client/focusTarget.js';
-	import { guardUnsavedNavigation } from '#lib/client/navigationCore.js';
+	import { createUnsavedNavigationGuard } from '#lib/client/navigationCore.js';
 	import IconBike from '@lucide/svelte/icons/bike';
 	import IconCamera from '@lucide/svelte/icons/camera';
 	import IconChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -23,6 +23,7 @@
 	import IconUserCircle2 from '@lucide/svelte/icons/circle-user-round';
 	import IconX from '@lucide/svelte/icons/x';
 	import RoadIdResponderCard from '#lib/components/RoadIdResponderCard.svelte';
+	import UnsavedNavigationDialog from '#lib/components/ui/UnsavedNavigationDialog.svelte';
 	import { formatPhoneNumber } from '#lib/utils/phone';
 	import {
 		buildProfileServerSeed,
@@ -423,13 +424,18 @@
 		};
 	});
 
+	let leaveConfirmOpen = $state(false);
+	const unsavedNavigationGuard = createUnsavedNavigationGuard({
+		isDirty: () => Boolean(currentUser?.id && hasUnsavedChanges && !saving),
+		navigate: (target) => goto(target),
+		skipSamePathname: true,
+		onOpenChange: (open) => {
+			leaveConfirmOpen = open;
+		}
+	});
+
 	beforeNavigate((navigation) => {
-		guardUnsavedNavigation(navigation, {
-			shouldWarn: Boolean(currentUser?.id && hasUnsavedChanges && !saving),
-			skipSamePathname: true,
-			message:
-				'Leave without saving your profile and Emergency ID changes? Public QR scans only show saved edits.'
-		});
+		unsavedNavigationGuard.handleBeforeNavigate(navigation);
 	});
 
 	afterNavigate(() => {
@@ -3246,6 +3252,16 @@
 		</section>
 	{/if}
 </div>
+
+<UnsavedNavigationDialog
+	open={leaveConfirmOpen}
+	title="Leave without saving?"
+	description="Leave without saving your profile and Emergency ID changes? Public QR scans only show saved edits."
+	confirmLabel="Leave page"
+	cancelLabel="Stay on page"
+	onConfirm={unsavedNavigationGuard.confirmLeave}
+	onCancel={unsavedNavigationGuard.cancelLeave}
+/>
 
 <style>
 	.roadid-screen-workspace {

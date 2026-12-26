@@ -5,7 +5,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { compile, parse } from 'svelte/compiler';
 import { render as renderSvelteComponent } from 'svelte/server';
-import { guardUnsavedNavigation } from '#lib/client/navigationCore.js';
+import { createUnsavedNavigationGuard } from '#lib/client/navigationCore.js';
 import {
 	ROAD_ID_CODE_PATTERN,
 	claimRoadIdCodeForUser,
@@ -2127,7 +2127,8 @@ function createProfilePageHarness(initialData, fetchImpl) {
 			contactError,
 			claimError,
 			claimSuccess,
-			hasUnsavedChanges
+			hasUnsavedChanges,
+			leaveConfirmOpen
 		}),
 		setFields: (patch) => {
 			if ('fullName' in patch) fullName = patch.fullName;
@@ -2144,11 +2145,14 @@ function createProfilePageHarness(initialData, fetchImpl) {
 		handleRemoveStagedContact,
 		handleIssueDigitalCode,
 		handleClaimBracelet,
-		handleUnlinkBracelet
+		handleUnlinkBracelet,
+		unsavedNavigationGuard
 	};`;
 
 	/** @type {Array<(navigation: any) => void>} */
 	const beforeNavigateCallbacks = [];
+	/** @type {string[]} */
+	const navigatedTargets = [];
 	const sandbox = vm.createContext({
 		console,
 		URL,
@@ -2160,7 +2164,22 @@ function createProfilePageHarness(initialData, fetchImpl) {
 		beforeNavigate: (/** @type {(navigation: any) => void} */ cb) => {
 			beforeNavigateCallbacks.push(cb);
 		},
-		guardUnsavedNavigation,
+		goto: async (/** @type {string} */ target) => {
+			navigatedTargets.push(target);
+			for (const cb of beforeNavigateCallbacks) {
+				cb({
+					type: 'goto',
+					shallow: false,
+					willUnload: false,
+					from: { url: new URL('https://3fp.org/profile#road-id') },
+					to: { url: new URL(`https://3fp.org${target}`) },
+					cancel: () => {
+						throw new Error('resumed profile navigation should not be cancelled');
+					}
+				});
+			}
+		},
+		createUnsavedNavigationGuard,
 		onMount: () => {},
 		onDestroy: () => {},
 		flushSync: (/** @type {() => void} */ fn) => fn(),
@@ -2978,16 +2997,23 @@ test('/profile/+page.svelte and +layout.svelte enforce blank magic-link names, i
 	assert.equal(nullProfileHarness.api.getState().hasUnsavedChanges, false);
 });
 
-test('/profile guards dirty client exits via beforeNavigate and shows amber save cue and Unsaved Draft preview tag', () => {
+test('/profile guards dirty client exits via beforeNavigate and shows amber save cue and Unsaved Draft preview tag', async () => {
 	const profileSource = readSource('../../routes/profile/+page.svelte');
 	assert.match(
 		profileSource,
-		/import\s*\{[^}]*\bbeforeNavigate\b[^}]*\}\s*from\s*'\$app\/navigation'/
+		/import\s*\{[^}]*\bbeforeNavigate\b[^}]*\bgoto\b[^}]*\}\s*from\s*'\$app\/navigation'/
 	);
 	assert.match(
 		profileSource,
-		/import\s*\{\s*guardUnsavedNavigation\s*\}\s*from\s*'#lib\/client\/navigationCore\.js'/
+		/import\s*\{\s*createUnsavedNavigationGuard\s*\}\s*from\s*'#lib\/client\/navigationCore\.js'/
 	);
+	assert.match(
+		profileSource,
+		/import\s+UnsavedNavigationDialog\s+from\s+'#lib\/components\/ui\/UnsavedNavigationDialog\.svelte'/
+	);
+	assert.match(profileSource, /<UnsavedNavigationDialog[\s\S]*open=\{leaveConfirmOpen\}/);
+	assert.doesNotMatch(profileSource, /\bwindow\.confirm\(/);
+	assert.doesNotMatch(profileSource, /\bglobalThis\.confirm\b/);
 	assert.match(profileSource, /data-testid="emergency-id-unsaved-banner"/);
 	assert.match(profileSource, /Unsaved Emergency ID draft:/);
 	assert.match(
@@ -3031,90 +3057,84 @@ test('/profile guards dirty client exits via beforeNavigate and shows amber save
 		async () => new Response('{}', { status: 200 })
 	);
 
-	const originalConfirm = globalThis.confirm;
-	let confirmCalls = 0;
-	let confirmReturnValue = false;
-	globalThis.confirm = () => {
-		confirmCalls += 1;
-		return confirmReturnValue;
-	};
+	// Clean state does not open ConfirmDialog when opening Responder View
+	let cancelled = false;
+	harness.triggerBeforeNavigate({
+		shallow: false,
+		willUnload: false,
+		from: { url: new URL('https://3fp.org/profile#road-id') },
+		to: { url: new URL('https://3fp.org/roadid/qr-9x4m2k7p') },
+		cancel: () => {
+			cancelled = true;
+		}
+	});
+	assert.equal(harness.api.getState().leaveConfirmOpen, false);
+	assert.equal(cancelled, false);
 
-	try {
-		// Clean state does not prompt when opening Responder View
-		let cancelled = false;
-		harness.triggerBeforeNavigate({
-			shallow: false,
-			willUnload: false,
-			from: { url: new URL('https://3fp.org/profile#road-id') },
-			to: { url: new URL('https://3fp.org/roadid/qr-9x4m2k7p') },
-			cancel: () => {
-				cancelled = true;
-			}
-		});
-		assert.equal(confirmCalls, 0);
-		assert.equal(cancelled, false);
+	// Make an unsaved edit
+	harness.api.setFields({ fullName: 'Maya Chen Edited' });
+	assert.equal(harness.api.getState().hasUnsavedChanges, true);
 
-		// Make an unsaved edit
-		harness.api.setFields({ fullName: 'Maya Chen Edited' });
-		assert.equal(harness.api.getState().hasUnsavedChanges, true);
+	// Same-pathname /profile hash jump does not open ConfirmDialog
+	harness.triggerBeforeNavigate({
+		shallow: false,
+		willUnload: false,
+		from: { url: new URL('https://3fp.org/profile#road-id') },
+		to: { url: new URL('https://3fp.org/profile#sms') },
+		cancel: () => {
+			cancelled = true;
+		}
+	});
+	assert.equal(harness.api.getState().leaveConfirmOpen, false);
+	assert.equal(cancelled, false);
 
-		// Same-pathname /profile hash jump does not prompt
-		harness.triggerBeforeNavigate({
-			shallow: false,
-			willUnload: false,
-			from: { url: new URL('https://3fp.org/profile#road-id') },
-			to: { url: new URL('https://3fp.org/profile#sms') },
-			cancel: () => {
-				cancelled = true;
-			}
-		});
-		assert.equal(confirmCalls, 0);
-		assert.equal(cancelled, false);
+	// willUnload defers to window.onbeforeunload without opening ConfirmDialog
+	harness.triggerBeforeNavigate({
+		shallow: false,
+		willUnload: true,
+		from: { url: new URL('https://3fp.org/profile#road-id') },
+		to: { url: new URL('https://external.example/') },
+		cancel: () => {
+			cancelled = true;
+		}
+	});
+	assert.equal(harness.api.getState().leaveConfirmOpen, false);
+	assert.equal(cancelled, false);
 
-		// willUnload defers to window.onbeforeunload without calling confirm()
-		harness.triggerBeforeNavigate({
-			shallow: false,
-			willUnload: true,
-			from: { url: new URL('https://3fp.org/profile#road-id') },
-			to: { url: new URL('https://external.example/') },
-			cancel: () => {
-				cancelled = true;
-			}
-		});
-		assert.equal(confirmCalls, 0);
-		assert.equal(cancelled, false);
+	// Navigating to /roadid/qr-9x4m2k7p cancels and opens ConfirmDialog
+	harness.triggerBeforeNavigate({
+		shallow: false,
+		willUnload: false,
+		from: { url: new URL('https://3fp.org/profile#road-id') },
+		to: { url: new URL('https://3fp.org/roadid/qr-9x4m2k7p') },
+		cancel: () => {
+			cancelled = true;
+		}
+	});
+	assert.equal(cancelled, true);
+	assert.equal(harness.api.getState().leaveConfirmOpen, true);
+	assert.equal(harness.api.unsavedNavigationGuard.getPendingTarget(), '/roadid/qr-9x4m2k7p');
 
-		// Navigating to /roadid/qr-9x4m2k7p prompts and cancels when user declines
-		confirmReturnValue = false;
-		harness.triggerBeforeNavigate({
-			shallow: false,
-			willUnload: false,
-			from: { url: new URL('https://3fp.org/profile#road-id') },
-			to: { url: new URL('https://3fp.org/roadid/qr-9x4m2k7p') },
-			cancel: () => {
-				cancelled = true;
-			}
-		});
-		assert.equal(confirmCalls, 1);
-		assert.equal(cancelled, true);
+	// Staying closes dialog without navigating
+	harness.api.unsavedNavigationGuard.cancelLeave();
+	assert.equal(harness.api.getState().leaveConfirmOpen, false);
+	assert.equal(harness.api.unsavedNavigationGuard.getPendingTarget(), null);
 
-		// Allowing confirmation lets navigation proceed
-		cancelled = false;
-		confirmReturnValue = true;
-		harness.triggerBeforeNavigate({
-			shallow: false,
-			willUnload: false,
-			from: { url: new URL('https://3fp.org/profile#road-id') },
-			to: { url: new URL('https://3fp.org/roadid/qr-9x4m2k7p') },
-			cancel: () => {
-				cancelled = true;
-			}
-		});
-		assert.equal(confirmCalls, 2);
-		assert.equal(cancelled, false);
-	} finally {
-		globalThis.confirm = originalConfirm;
-	}
+	// Confirming leave resumes navigation via goto once and closes dialog
+	cancelled = false;
+	harness.triggerBeforeNavigate({
+		shallow: false,
+		willUnload: false,
+		from: { url: new URL('https://3fp.org/profile#road-id') },
+		to: { url: new URL('https://3fp.org/roadid/qr-9x4m2k7p') },
+		cancel: () => {
+			cancelled = true;
+		}
+	});
+	assert.equal(cancelled, true);
+	assert.equal(harness.api.getState().leaveConfirmOpen, true);
+	assert.equal(await harness.api.unsavedNavigationGuard.confirmLeave(), true);
+	assert.equal(harness.api.getState().leaveConfirmOpen, false);
 });
 
 test('RoadIdResponderCard renders RFC 3966 global tel:+ links, domestic fallbacks, and preview Unsaved Draft tag', async () => {

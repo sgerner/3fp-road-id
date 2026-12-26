@@ -1,8 +1,8 @@
 <script>
 	import { buildMonthGrid } from '#lib/calendar/monthGrid';
 	import { onDestroy, onMount, tick } from 'svelte';
-	import { beforeNavigate } from '$app/navigation';
-	import { guardUnsavedNavigation } from '#lib/client/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
+	import { createUnsavedNavigationGuard } from '#lib/client/navigation';
 	import { SOCIAL_TONE_OPTIONS as AI_TONE_OPTIONS } from '#lib/ai/socialTones';
 	import { fade, slide } from 'svelte/transition';
 	import IconSparkles from '@lucide/svelte/icons/sparkles';
@@ -29,6 +29,7 @@
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
 	import ArtworkStyleFields from '#lib/components/ai/ArtworkStyleFields.svelte';
 	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
+	import UnsavedNavigationDialog from '#lib/components/ui/UnsavedNavigationDialog.svelte';
 	import {
 		acquireDocumentScrollLock,
 		isDialogBackdropClick,
@@ -290,11 +291,17 @@
 			serializeComposerSnapshot() !== savedComposerSnapshot
 	);
 
+	let leaveConfirmOpen = $state(false);
+	const unsavedNavigationGuard = createUnsavedNavigationGuard({
+		isDirty: () => isComposerDirty && !submittingIntent,
+		navigate: (target) => goto(target),
+		onOpenChange: (open) => {
+			leaveConfirmOpen = open;
+		}
+	});
+
 	beforeNavigate((navigation) => {
-		guardUnsavedNavigation(navigation, {
-			shouldWarn: isComposerDirty && !submittingIntent,
-			message: 'Leave Social Media Studio without saving your post?'
-		});
+		unsavedNavigationGuard.handleBeforeNavigate(navigation);
 	});
 	/** @type {any} */
 	const mobilePreviewOpenEffective = $derived.by(
@@ -4519,6 +4526,15 @@
 			returnFocusEl={confirmDialogConfig.returnFocusEl}
 			onConfirm={confirmDialogConfig.onConfirm}
 			onCancel={confirmDialogConfig.onCancel}
+		/>
+		<UnsavedNavigationDialog
+			open={leaveConfirmOpen}
+			title="Leave Social Media Studio?"
+			description="You have unsaved changes in your post composer. If you leave now, your post edits will be lost."
+			confirmLabel="Leave studio"
+			cancelLabel="Stay in studio"
+			onConfirm={unsavedNavigationGuard.confirmLeave}
+			onCancel={unsavedNavigationGuard.cancelLeave}
 		/>
 	</section>
 {/if}

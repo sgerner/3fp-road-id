@@ -1,7 +1,7 @@
 <script>
-	import { beforeNavigate } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { focusScrollTarget } from '#lib/client/focusTarget';
-	import { guardUnsavedNavigation, navigateAfterMutation } from '#lib/client/navigation';
+	import { createUnsavedNavigationGuard, navigateAfterMutation } from '#lib/client/navigation';
 	import { watchImageError } from '#lib/media/optimized';
 	import { onMount } from 'svelte';
 	import {
@@ -43,6 +43,7 @@
 	import IconUndo2 from '@lucide/svelte/icons/undo-2';
 	import CoverMediaField from '#lib/components/ai/CoverMediaField.svelte';
 	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
+	import UnsavedNavigationDialog from '#lib/components/ui/UnsavedNavigationDialog.svelte';
 	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 	import HostOrganizationSelector from '#lib/components/groups/HostOrganizationSelector.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
@@ -1469,11 +1470,17 @@
 	);
 	const isRideSaving = $derived(saving || occurrenceSaving || organizerEmailSending || deleting);
 
+	let leaveConfirmOpen = $state(false);
+	const unsavedNavigationGuard = createUnsavedNavigationGuard({
+		isDirty: () => hasUnsavedRideChanges && !isRideSaving,
+		navigate: (target) => goto(target),
+		onOpenChange: (open) => {
+			leaveConfirmOpen = open;
+		}
+	});
+
 	beforeNavigate((navigation) => {
-		guardUnsavedNavigation(navigation, {
-			shouldWarn: hasUnsavedRideChanges && !isRideSaving,
-			message: 'Leave Ride Editor without saving your changes?'
-		});
+		unsavedNavigationGuard.handleBeforeNavigate(navigation);
 	});
 
 	$effect(() => {
@@ -3232,6 +3239,16 @@
 		deleteConfirmOpen = false;
 	}}
 	onConfirm={deleteRide}
+/>
+
+<UnsavedNavigationDialog
+	open={leaveConfirmOpen}
+	title="Leave Ride Editor?"
+	description="You have unsaved ride changes. If you leave now, your edits will be lost."
+	confirmLabel="Leave Ride Editor"
+	cancelLabel="Stay on page"
+	onConfirm={unsavedNavigationGuard.confirmLeave}
+	onCancel={unsavedNavigationGuard.cancelLeave}
 />
 
 <style>

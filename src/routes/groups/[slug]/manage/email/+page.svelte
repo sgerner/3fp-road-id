@@ -1,8 +1,8 @@
 <script>
-	import { beforeNavigate } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { onMount, tick, untrack } from 'svelte';
 	import { focusScrollTarget } from '#lib/client/focusTarget.js';
-	import { guardUnsavedNavigation, replaceShallowQueryParam } from '#lib/client/navigation';
+	import { createUnsavedNavigationGuard, replaceShallowQueryParam } from '#lib/client/navigation';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconAtSign from '@lucide/svelte/icons/at-sign';
 	import IconBadgeCheck from '@lucide/svelte/icons/badge-check';
@@ -30,6 +30,7 @@
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
 	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
+	import UnsavedNavigationDialog from '#lib/components/ui/UnsavedNavigationDialog.svelte';
 	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
 	import RovingTab from '#lib/components/ui/RovingTab.svelte';
@@ -1059,11 +1060,17 @@
 		});
 	}
 
+	let leaveConfirmOpen = $state(false);
+	const unsavedNavigationGuard = createUnsavedNavigationGuard({
+		isDirty: () => dirty && !busy,
+		navigate: (target) => goto(target),
+		onOpenChange: (open) => {
+			leaveConfirmOpen = open;
+		}
+	});
+
 	beforeNavigate((navigation) => {
-		guardUnsavedNavigation(navigation, {
-			shouldWarn: dirty && !busy,
-			message: 'Leave without saving your email draft?'
-		});
+		unsavedNavigationGuard.handleBeforeNavigate(navigation);
 	});
 
 	onMount(() => {
@@ -2074,6 +2081,16 @@
 		confirmDialogOpen = false;
 	}}
 	onConfirm={confirmDialogConfig.onConfirm}
+/>
+
+<UnsavedNavigationDialog
+	open={leaveConfirmOpen}
+	title="Leave without saving draft?"
+	description="You have unsaved changes to your email draft. If you leave now, your edits will be lost."
+	confirmLabel="Leave studio"
+	cancelLabel="Stay in studio"
+	onConfirm={unsavedNavigationGuard.confirmLeave}
+	onCancel={unsavedNavigationGuard.cancelLeave}
 />
 
 <style>

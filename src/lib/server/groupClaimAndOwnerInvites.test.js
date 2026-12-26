@@ -255,7 +255,7 @@ before(async () => {
 				buildShallowQueryUrl,
 				buildShallowReplaceGotoOptions,
 				createClientNavigationHelpers,
-				guardUnsavedNavigation,
+				createUnsavedNavigationGuard,
 				isNonShallowNavigation
 			} from '/src/lib/client/navigationCore.js';
 			export const applyFormUpdate = async () => {};

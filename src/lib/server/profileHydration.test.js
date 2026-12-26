@@ -4,7 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { parse } from 'svelte/compiler';
 import { formatPhoneNumber, normalizePhoneNumber } from '#lib/utils/phone.js';
-import { guardUnsavedNavigation } from '#lib/client/navigationCore.js';
+import { createUnsavedNavigationGuard } from '#lib/client/navigationCore.js';
 import * as profileHydration from '../utils/profileHydration.js';
 import * as profileWorkspace from '../utils/profileWorkspace.js';
 import {
@@ -165,7 +165,8 @@ function createProfileRouteHarness(initialData, fetchImpl) {
 		page: { url: new URL('https://3fp.org/profile') },
 		afterNavigate: () => {},
 		beforeNavigate: () => {},
-		guardUnsavedNavigation,
+		goto: async () => {},
+		createUnsavedNavigationGuard,
 		onMount: () => {},
 		onDestroy: () => {},
 		flushSync: (/** @type {() => void} */ fn) => fn(),

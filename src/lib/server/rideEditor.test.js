@@ -3097,7 +3097,7 @@ test('RideEditor in headless Chromium scopes hero saves, guards unsaved tabs, pr
 		const virtualModules = {
 			'$app/navigation':
 				'export const beforeNavigate = () => {}; export const goto = async () => {}; export const invalidateAll = async () => {}; export const refreshAll = async () => {};',
-			'#lib/client/navigation': `export const guardUnsavedNavigation = () => false; export const navigateAfterMutation = async (url) => { window.__NAVIGATED_TO = url; };`,
+			'#lib/client/navigation': `export { createUnsavedNavigationGuard } from '/src/lib/client/navigationCore.js'; export const navigateAfterMutation = async (url) => { window.__NAVIGATED_TO = url; };`,
 			'#lib/ai/assistantContext.svelte.js': `export function getAssistantContext() { return { register: () => () => {}, open: () => {} }; }`,
 			'#lib/components/groups/HostOrganizationSelector.svelte': `<script>let { label = 'Host organization' } = $props();</script><div>{label}</div>`,
 			'virtual:ride-editor-scope-entry': `
@@ -3475,7 +3475,7 @@ test('RideEditor exposes live region roles on all six action feedback banners an
 		const virtualModules = {
 			'$app/navigation':
 				'export const beforeNavigate = () => {}; export const goto = async () => {}; export const invalidateAll = async () => {}; export const refreshAll = async () => {};',
-			'#lib/client/navigation': `export const guardUnsavedNavigation = () => false; export const navigateAfterMutation = async (url) => { window.__NAVIGATED_TO = url; };`,
+			'#lib/client/navigation': `export { createUnsavedNavigationGuard } from '/src/lib/client/navigationCore.js'; export const navigateAfterMutation = async (url) => { window.__NAVIGATED_TO = url; };`,
 			'#lib/ai/assistantContext.svelte.js': `export function getAssistantContext() { return { register: () => () => {}, open: () => {} }; }`,
 			'#lib/components/groups/HostOrganizationSelector.svelte': `<script>let { label = 'Host organization' } = $props();</script><div>{label}</div>`,
 			'virtual:ride-editor-a11y-entry': `
