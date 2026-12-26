@@ -38,7 +38,7 @@
 	} from '#lib/security/navigation.js';
 	import { setAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import { focusScrollTarget, observeFocusEviction } from '#lib/client/focusTarget.js';
-	import { acquireDocumentScrollLock } from '#lib/components/ui/modalDialog.js';
+	import { acquireDocumentScrollLock, restoreDialogFocus } from '#lib/components/ui/modalDialog.js';
 	import { resolveRootLayoutWrapperMode } from '#lib/microsites/host';
 	import { resolveAppShellFallbackTitle } from '#lib/seo';
 	import LazyGlobalAssistant from '#lib/components/ai/LazyGlobalAssistant.svelte';
@@ -301,8 +301,7 @@
 
 	$effect(() => {
 		if (!showMobileMenu) return;
-		const previousOverflow = document.body.style.overflow;
-		document.body.style.overflow = 'hidden';
+		const releaseScrollLock = acquireDocumentScrollLock();
 		let cancelled = false;
 		void tick().then(() => {
 			if (!cancelled) mobileMenuEl?.querySelector('button, select, a')?.focus();
@@ -313,10 +312,12 @@
 		window.addEventListener('resize', onResize);
 		return () => {
 			cancelled = true;
-			document.body.style.overflow = previousOverflow;
+			releaseScrollLock();
 			window.removeEventListener('resize', onResize);
-			if (mobileMenuBtnEl?.getClientRects().length) mobileMenuBtnEl.focus();
-			else document.getElementById('main-content')?.focus();
+			restoreDialogFocus(
+				mobileMenuBtnEl?.getClientRects().length ? mobileMenuBtnEl : null,
+				'#main-content'
+			);
 		};
 	});
 
@@ -1385,6 +1386,7 @@
 						onclick={() => (showMobileMenu = !showMobileMenu)}
 						aria-label="Menu"
 						aria-expanded={showMobileMenu}
+						aria-controls="mobile-navigation-dialog"
 					>
 						<IconMenu class="h-5 w-5" />
 					</button>
@@ -1441,6 +1443,7 @@
 									onkeydown={onUserMenuTriggerKeydown}
 									aria-expanded={showUserMenu}
 									aria-haspopup="menu"
+									aria-controls="header-profile-menu"
 								>
 									<span class="profile-avatar" aria-hidden="true">
 										{#if profileImageUrl}
@@ -1457,6 +1460,7 @@
 								</button>
 								{#if showUserMenu}
 									<div
+										id="header-profile-menu"
 										class="profile-menu border-surface-300-700 bg-surface-100-900 absolute top-[calc(100%+0.55rem)] right-0 z-50 max-h-[calc(100dvh-var(--app-header-height)-1rem)] w-56 overflow-y-auto rounded-xl border p-1.5 shadow-xl"
 										bind:this={userMenuEl}
 										role="menu"
@@ -1689,14 +1693,16 @@
 												enabled={data.turnstileEnabled !== false}
 											/>
 											{#if error}
-												<div role="alert" class="text-error-600-400 mt-2 text-xs">{error}</div>
+												<div role="alert" class="text-error-800 dark:text-error-400 mt-2 text-xs">
+													{error}
+												</div>
 											{/if}
 											{#if success}
 												<div
 													role="status"
 													aria-live="polite"
 													aria-atomic="true"
-													class="text-success-600-400 mt-2 text-xs"
+													class="text-success-900 dark:text-success-400 mt-2 text-xs"
 												>
 													{success}
 												</div>
@@ -1710,7 +1716,7 @@
 											>
 												Send Magic Link
 											</button>
-											<div class="text-surface-600-400 mt-2 text-center text-[11px]">
+											<div class="text-surface-700-300 mt-2 text-center text-[11px]">
 												Use the same form to log in or create an account.
 											</div>
 										</form>
@@ -1764,14 +1770,16 @@
 												enabled={data.turnstileEnabled !== false}
 											/>
 											{#if error}
-												<div role="alert" class="text-error-600-400 mt-2 text-xs">{error}</div>
+												<div role="alert" class="text-error-800 dark:text-error-400 mt-2 text-xs">
+													{error}
+												</div>
 											{/if}
 											{#if success}
 												<div
 													role="status"
 													aria-live="polite"
 													aria-atomic="true"
-													class="text-success-600-400 mt-2 text-xs"
+													class="text-success-900 dark:text-success-400 mt-2 text-xs"
 												>
 													{success}
 												</div>
@@ -1785,7 +1793,7 @@
 											>
 												Send Magic Link
 											</button>
-											<div class="text-surface-600-400 mt-2 text-center text-[11px]">
+											<div class="text-surface-700-300 mt-2 text-center text-[11px]">
 												Use the same form to log in or create an account.
 											</div>
 										</form>
@@ -1892,6 +1900,7 @@
 				onclick={() => (showMobileMenu = false)}
 			></button>
 			<div
+				id="mobile-navigation-dialog"
 				role="dialog"
 				aria-modal="true"
 				aria-label="Navigation"

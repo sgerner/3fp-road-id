@@ -9,6 +9,7 @@
 	import IconX from '@lucide/svelte/icons/x';
 	import AccessibleMapShell from '#lib/components/map/AccessibleMapShell.svelte';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
+	import { acquireDocumentScrollLock, restoreDialogFocus } from '#lib/components/ui/modalDialog.js';
 	import {
 		buildUniqueMarkerLabels,
 		formatClusterAriaLabel,
@@ -1269,8 +1270,7 @@
 			if (document.activeElement instanceof HTMLElement) {
 				previousFocusEl = document.activeElement;
 			}
-			const previousOverflow = document.body.style.overflow;
-			document.body.style.overflow = 'hidden';
+			const releaseScrollLock = acquireDocumentScrollLock();
 			const handleModalResize = () => {
 				syncModalOverflowState();
 				modalCtx?.map?.invalidateSize?.({ animate: false, pan: false });
@@ -1299,14 +1299,14 @@
 				modalResizeObserver?.disconnect();
 				window.removeEventListener('keydown', handleDialogKeydown);
 				window.removeEventListener('resize', handleModalResize);
-				document.body.style.overflow = previousOverflow;
+				releaseScrollLock();
 				modalNeedsScroll = false;
 				modalSingleFingerPan = false;
 			};
 		} else if (previousFocusEl) {
 			const toRestore = previousFocusEl;
 			previousFocusEl = null;
-			void tick().then(() => toRestore.focus());
+			void tick().then(() => restoreDialogFocus(toRestore, [inlineSheetEl, '#main-content']));
 		}
 	});
 </script>
@@ -1496,6 +1496,7 @@
 			bind:this={inlineSheetEl}
 			id={inlineInspectorId}
 			data-map-inspector
+			tabindex="-1"
 			onkeydown={(event) => handleInspectorKeydown(event, 'inline')}
 			class={variant === 'widget'
 				? selectedItem

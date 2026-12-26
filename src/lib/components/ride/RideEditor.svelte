@@ -1,7 +1,7 @@
 <script>
-	import { beforeNavigate } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { focusScrollTarget } from '#lib/client/focusTarget';
-	import { guardUnsavedNavigation, navigateAfterMutation } from '#lib/client/navigation';
+	import { createUnsavedNavigationGuard, navigateAfterMutation } from '#lib/client/navigation';
 	import { watchImageError } from '#lib/media/optimized';
 	import { onMount } from 'svelte';
 	import {
@@ -43,6 +43,7 @@
 	import IconUndo2 from '@lucide/svelte/icons/undo-2';
 	import CoverMediaField from '#lib/components/ai/CoverMediaField.svelte';
 	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
+	import UnsavedNavigationDialog from '#lib/components/ui/UnsavedNavigationDialog.svelte';
 	import FileUploadTrigger from '#lib/components/ui/FileUploadTrigger.svelte';
 	import HostOrganizationSelector from '#lib/components/groups/HostOrganizationSelector.svelte';
 	import LandmarkAside from '#lib/components/ui/LandmarkAside.svelte';
@@ -1250,6 +1251,42 @@
 		}
 	}
 
+	/** @param {any} host */
+	function getHostLabel(host) {
+		return safeTrim(host?.profile?.fullName) || safeTrim(host?.profile?.email) || 'co-host';
+	}
+
+	/**
+	 * @param {any} host
+	 * @param {MouseEvent} [event]
+	 */
+	function openRemoveHostConfirm(host, event) {
+		if (!host?.userId || hostSaving) return;
+		pendingRemoveHost = host;
+		removeHostReturnFocusEl =
+			event?.currentTarget instanceof HTMLElement
+				? event.currentTarget
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
+		removeHostConfirmOpen = true;
+	}
+
+	function cancelRemoveHostConfirm() {
+		removeHostConfirmOpen = false;
+		pendingRemoveHost = null;
+	}
+
+	async function confirmRemoveHost() {
+		const target = pendingRemoveHost;
+		if (!target?.userId) return;
+		const removed = await removeHost(target.userId);
+		if (removed && newHostEmailInputEl) {
+			removeHostReturnFocusEl = newHostEmailInputEl;
+		}
+		pendingRemoveHost = null;
+	}
+
 	async function removeHost(userId) {
 		hostError = '';
 		hostSaving = true;
@@ -1262,8 +1299,10 @@
 			const result = await response.json().catch(() => ({}));
 			if (!response.ok) throw new Error(result?.error || 'Unable to remove co-host.');
 			hostEntries = hostEntries.filter((entry) => entry.userId !== userId);
+			return true;
 		} catch (error) {
 			hostError = error.message || 'Unable to remove co-host.';
+			return false;
 		} finally {
 			hostSaving = false;
 		}
@@ -1368,9 +1407,16 @@
 	let occurrenceGeocodeError = $state('');
 	let rosterStatusFilter = $state('going');
 	let newHostEmail = $state('');
+	/** @type {HTMLInputElement | null} */
+	let newHostEmailInputEl = $state(null);
 	let hostSaving = $state(false);
 	let hostError = $state('');
 	let hostEntries = $state([]);
+	let removeHostConfirmOpen = $state(false);
+	/** @type {any} */
+	let pendingRemoveHost = $state(null);
+	/** @type {HTMLElement | null} */
+	let removeHostReturnFocusEl = $state(null);
 	let organizerEmailSubject = $state('');
 	let organizerEmailBody = $state('');
 	let organizerEmailSending = $state(false);
@@ -1469,11 +1515,17 @@
 	);
 	const isRideSaving = $derived(saving || occurrenceSaving || organizerEmailSending || deleting);
 
+	let leaveConfirmOpen = $state(false);
+	const unsavedNavigationGuard = createUnsavedNavigationGuard({
+		isDirty: () => hasUnsavedRideChanges && !isRideSaving,
+		navigate: (target) => goto(target),
+		onOpenChange: (open) => {
+			leaveConfirmOpen = open;
+		}
+	});
+
 	beforeNavigate((navigation) => {
-		guardUnsavedNavigation(navigation, {
-			shouldWarn: hasUnsavedRideChanges && !isRideSaving,
-			message: 'Leave Ride Editor without saving your changes?'
-		});
+		unsavedNavigationGuard.handleBeforeNavigate(navigation);
 	});
 
 	$effect(() => {
@@ -2770,6 +2822,7 @@
 								<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
 									<input
 										id="ride-cohost-email"
+										bind:this={newHostEmailInputEl}
 										type="email"
 										class="input min-h-11 w-full min-w-0 sm:flex-1"
 										bind:value={newHostEmail}
@@ -2804,10 +2857,10 @@
 										<button
 											type="button"
 											class="btn btn-sm preset-outlined-error-500 min-h-11 shrink-0"
-											onclick={() => removeHost(host.userId)}
+											onclick={(event) => openRemoveHostConfirm(host, event)}
 											disabled={hostSaving}
 										>
-											Remove
+											Remove <span class="sr-only">{getHostLabel(host)}</span>
 										</button>
 									</div>
 								{/each}
@@ -3216,6 +3269,30 @@
 />
 
 <ConfirmDialog
+	bind:open={removeHostConfirmOpen}
+	title="Remove ride co-host?"
+	description="This person will lose access to manage this ride."
+	details={pendingRemoveHost
+		? [
+				{ label: 'Co-host', value: getHostLabel(pendingRemoveHost) },
+				...(safeTrim(pendingRemoveHost.profile?.fullName) &&
+				safeTrim(pendingRemoveHost.profile?.email)
+					? [{ label: 'Email', value: safeTrim(pendingRemoveHost.profile.email) }]
+					: [])
+			]
+		: []}
+	warning="You can add them back by email later if needed."
+	confirmLabel="Remove co-host"
+	busyLabel="Removing co-host…"
+	cancelLabel="Cancel"
+	tone="danger"
+	busy={hostSaving}
+	returnFocusEl={removeHostReturnFocusEl}
+	onCancel={cancelRemoveHostConfirm}
+	onConfirm={confirmRemoveHost}
+/>
+
+<ConfirmDialog
 	bind:open={deleteConfirmOpen}
 	title={initialRide?.recurrenceRule ? 'Delete ride series?' : 'Delete ride?'}
 	description={initialRide?.recurrenceRule
@@ -3232,6 +3309,16 @@
 		deleteConfirmOpen = false;
 	}}
 	onConfirm={deleteRide}
+/>
+
+<UnsavedNavigationDialog
+	open={leaveConfirmOpen}
+	title="Leave Ride Editor?"
+	description="You have unsaved ride changes. If you leave now, your edits will be lost."
+	confirmLabel="Leave Ride Editor"
+	cancelLabel="Stay on page"
+	onConfirm={unsavedNavigationGuard.confirmLeave}
+	onCancel={unsavedNavigationGuard.cancelLeave}
 />
 
 <style>

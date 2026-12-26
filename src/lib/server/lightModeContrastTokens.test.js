@@ -309,6 +309,98 @@ test('src/3fp.css theme tokens meet WCAG 2.1 AA contrast for all light/dark repl
 			fg: color('secondary-600'),
 			bg: white,
 			min: 3.0
+		},
+
+		// Volunteer builder status alerts, saved checkmark, schedule label, and metadata helper text
+		{
+			label: 'Volunteer cloneSuccess (light surface-50)',
+			fg: color('success-900'),
+			bg: color('surface-50'),
+			min: 4.5
+		},
+		{
+			label: 'Volunteer cloneSuccess (dark surface-950)',
+			fg: color('success-400'),
+			bg: color('surface-950'),
+			min: 4.5
+		},
+		{
+			label: 'Volunteer cloneSearchError (light surface-50)',
+			fg: color('warning-950'),
+			bg: color('surface-50'),
+			min: 4.5
+		},
+		{
+			label: 'Volunteer cloneSearchError (dark surface-950)',
+			fg: color('warning-400'),
+			bg: color('surface-950'),
+			min: 4.5
+		},
+		{
+			label: 'VolunteerEventForm saved checkmark (light surface-50)',
+			fg: color('success-900'),
+			bg: color('surface-50'),
+			min: 3.0
+		},
+		{
+			label: 'VolunteerEventForm saved checkmark (light surface-100)',
+			fg: color('success-900'),
+			bg: lightSurfaceCard,
+			min: 3.0
+		},
+		{
+			label: 'VolunteerEventForm saved checkmark (dark surface-950)',
+			fg: color('success-400'),
+			bg: color('surface-950'),
+			min: 3.0
+		},
+		{
+			label: 'CommunicationsStep email schedule label (light surface-100)',
+			fg: color('tertiary-800'),
+			bg: lightSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'CommunicationsStep email schedule label (dark surface-900)',
+			fg: color('tertiary-200'),
+			bg: darkSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'Volunteer muted metadata (light surface-50)',
+			fg: color('surface-700'),
+			bg: color('surface-50'),
+			min: 4.5
+		},
+		{
+			label: 'Volunteer muted metadata (light surface-100)',
+			fg: color('surface-700'),
+			bg: lightSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'Volunteer muted metadata even row (light secondary-500/10 on surface-50)',
+			fg: color('surface-700'),
+			bg: compositeOver(color('secondary-500'), color('surface-50'), 0.1),
+			min: 4.5
+		},
+		{
+			label: 'Volunteer muted metadata (dark surface-950)',
+			fg: color('surface-300'),
+			bg: color('surface-950'),
+			min: 4.5
+		},
+		{
+			label: 'Volunteer muted metadata (dark surface-900)',
+			fg: color('surface-300'),
+			bg: darkSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'Volunteer muted metadata even row (dark secondary-500/10 on surface-950)',
+			fg: color('surface-300'),
+			bg: compositeOver(color('secondary-500'), color('surface-950'), 0.1),
+			min: 4.5
 		}
 	];
 
@@ -484,4 +576,53 @@ test('HostOrganizationSelector, membership Change Tier heading, and GroupEmailCa
 		blockButton,
 		/focus-visible:ring-primary-500|focus-visible:outline-primary-500|(?<!hover:)ring-primary-500(?!\/)/
 	);
+});
+
+test('volunteer builder status alerts, saved checkmark, schedule label, and helper text use WCAG AA tokens', () => {
+	const volunteerNew = readRepoFile('src/routes/volunteer/new/+page.svelte');
+	const eventForm = readRepoFile('src/lib/components/volunteer/VolunteerEventForm.svelte');
+	const commsStep = readRepoFile('src/lib/components/volunteer/CommunicationsStep.svelte');
+	const hostNotifications = readRepoFile(
+		'src/lib/components/volunteer/HostNotificationSettings.svelte'
+	);
+
+	const cloneSuccessBlock = sliceAround(volunteerNew, '{#if cloneSuccess}', 40, 220);
+	assert.match(cloneSuccessBlock, /text-success-900\b[^"]*dark:text-success-400/);
+	assert.doesNotMatch(cloneSuccessBlock, /\btext-success-600-400\b/);
+
+	const cloneSearchPanel = sliceAround(volunteerNew, 'id="volunteer-clone-search-panel"', 40, 1800);
+	assert.match(cloneSearchPanel, /\bbg-surface-50-950\b/);
+	const cloneSearchErrorBlock = sliceAround(volunteerNew, '{#if cloneSearchError}', 40, 220);
+	assert.match(cloneSearchErrorBlock, /text-warning-950\b[^"]*dark:text-warning-400/);
+	assert.doesNotMatch(cloneSearchErrorBlock, /\btext-warning-600-400\b/);
+
+	const savedCheckmarkBlock = sliceAround(eventForm, 'All changes saved', 180, 60);
+	assert.match(savedCheckmarkBlock, /<IconCheck[^>]*text-success-900\b[^"]*dark:text-success-400/);
+	assert.doesNotMatch(savedCheckmarkBlock, /\btext-success-600-400\b/);
+
+	const scheduleLabelBlock = sliceAround(commsStep, 'Not scheduled', 200, 120);
+	assert.match(scheduleLabelBlock, /\btext-tertiary-800-200\b/);
+	assert.doesNotMatch(scheduleLabelBlock, /\btext-tertiary-500\b/);
+
+	const sentHistoryBlock = sliceAround(commsStep, 'No body content provided.', 1800, 300);
+	assert.match(sentHistoryBlock, /\btext-surface-700-300\b/);
+	assert.doesNotMatch(sentHistoryBlock, /\btext-surface-500\b/);
+
+	const mergeFallbackBlock = sliceAround(commsStep, 'Preview coming soon.', 120, 60);
+	assert.match(mergeFallbackBlock, /\btext-surface-700-300\b/);
+	assert.doesNotMatch(mergeFallbackBlock, /\btext-surface-500\b/);
+
+	const autoSendHelperBlock = sliceAround(
+		commsStep,
+		'This email sends automatically relative to the event start.',
+		140,
+		80
+	);
+	assert.match(autoSendHelperBlock, /\btext-surface-700-300\b/);
+	assert.doesNotMatch(autoSendHelperBlock, /\btext-surface-500\b/);
+	assert.doesNotMatch(commsStep, /\btext-surface-500\b/);
+
+	const hostSavingBlock = sliceAround(hostNotifications, 'Saving…', 100, 40);
+	assert.match(hostSavingBlock, /\btext-surface-700-300\b/);
+	assert.doesNotMatch(hostNotifications, /\btext-surface-500\b/);
 });

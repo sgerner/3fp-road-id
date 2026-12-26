@@ -178,22 +178,77 @@ test('root layout uses dark surface ink tokens in light mode for header brand, h
 	);
 });
 
+test('mobile and desktop login forms use WCAG AA feedback and helper text tokens', () => {
+	const layout = readRepoFile('src/routes/+layout.svelte');
+
+	const mobileStart = layout.indexOf('id="login-dialog-title-mobile"');
+	const desktopStart = layout.indexOf('id="login-dialog-title-desktop"');
+	assert.ok(mobileStart >= 0, 'Expected mobile login dialog in src/routes/+layout.svelte');
+	assert.ok(
+		desktopStart > mobileStart,
+		'Expected desktop login popover in src/routes/+layout.svelte'
+	);
+
+	const desktopEnd = layout.indexOf('</form>', desktopStart);
+	assert.ok(desktopEnd > desktopStart, 'Expected closing </form> for desktop login popover');
+
+	const forms = [
+		{ label: 'Mobile login dialog', snippet: layout.slice(mobileStart, desktopStart) },
+		{ label: 'Desktop login popover', snippet: layout.slice(desktopStart, desktopEnd) }
+	];
+
+	for (const { label, snippet } of forms) {
+		assert.match(
+			snippet,
+			/role="alert"\s+class="[^"]*\btext-error-800\b[^"]*\bdark:text-error-400\b[^"]*"/,
+			`${label} error alert must use text-error-800 dark:text-error-400`
+		);
+		assert.match(
+			snippet,
+			/role="status"[^>]*class="[^"]*\btext-success-900\b[^"]*\bdark:text-success-400\b[^"]*"/s,
+			`${label} status message must use text-success-900 dark:text-success-400`
+		);
+		assert.match(
+			snippet,
+			/class="[^"]*\btext-surface-700-300\b[^"]*"[^>]*>\s*Use the same form to log in or create an account\./s,
+			`${label} helper note must use text-surface-700-300`
+		);
+		assert.doesNotMatch(
+			snippet,
+			/text-error-600-400|text-success-600-400|text-surface-600-400/,
+			`${label} must not use failing 600-400 contrast tokens`
+		);
+	}
+});
+
 test('3fp theme tokens meet WCAG 2.1 AA (>= 4.5:1) contrast in both light and dark modes for root layout elements', () => {
 	const css = readRepoFile('src/3fp.css');
 
 	const primary300 = readOklchToken(css, '--color-primary-300');
 	const primary400 = readOklchToken(css, '--color-primary-400');
 	const primary500 = readOklchToken(css, '--color-primary-500');
+	const error400 = readOklchToken(css, '--color-error-400');
+	const error800 = readOklchToken(css, '--color-error-800');
+	const success400 = readOklchToken(css, '--color-success-400');
+	const success900 = readOklchToken(css, '--color-success-900');
 	const surface50 = readOklchToken(css, '--color-surface-50');
 	const surface100 = readOklchToken(css, '--color-surface-100');
+	const surface300 = readOklchToken(css, '--color-surface-300');
+	const surface700 = readOklchToken(css, '--color-surface-700');
 	const surface900 = readOklchToken(css, '--color-surface-900');
 	const surface950 = readOklchToken(css, '--color-surface-950');
 
 	const primary300Srgb = oklabToSrgb(primary300);
 	const primary400Srgb = oklabToSrgb(primary400);
 	const primary500Srgb = oklabToSrgb(primary500);
+	const error400Srgb = oklabToSrgb(error400);
+	const error800Srgb = oklabToSrgb(error800);
+	const success400Srgb = oklabToSrgb(success400);
+	const success900Srgb = oklabToSrgb(success900);
 	const surface50Srgb = oklabToSrgb(surface50);
 	const surface100Srgb = oklabToSrgb(surface100);
+	const surface300Srgb = oklabToSrgb(surface300);
+	const surface700Srgb = oklabToSrgb(surface700);
 	const surface900Srgb = oklabToSrgb(surface900);
 	const surface950Srgb = oklabToSrgb(surface950);
 
@@ -235,6 +290,30 @@ test('3fp theme tokens meet WCAG 2.1 AA (>= 4.5:1) contrast in both light and da
 		{
 			label: 'Active color theme label hovered (dark mode)',
 			ratio: contrastRatio(primary400Srgb, menuHoverDarkBg)
+		},
+		{
+			label: 'Login error alert (light mode)',
+			ratio: contrastRatio(error800Srgb, surface100Srgb)
+		},
+		{
+			label: 'Login error alert (dark mode)',
+			ratio: contrastRatio(error400Srgb, surface900Srgb)
+		},
+		{
+			label: 'Login status message (light mode)',
+			ratio: contrastRatio(success900Srgb, surface100Srgb)
+		},
+		{
+			label: 'Login status message (dark mode)',
+			ratio: contrastRatio(success400Srgb, surface900Srgb)
+		},
+		{
+			label: 'Login helper note (light mode)',
+			ratio: contrastRatio(surface700Srgb, surface100Srgb)
+		},
+		{
+			label: 'Login helper note (dark mode)',
+			ratio: contrastRatio(surface300Srgb, surface900Srgb)
 		}
 	];
 

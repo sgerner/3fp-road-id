@@ -1,8 +1,8 @@
 <script>
 	import { onMount, untrack } from 'svelte';
 	import { page } from '$app/state';
-	import { beforeNavigate, replaceState } from '$app/navigation';
-	import { guardUnsavedNavigation } from '#lib/client/navigation';
+	import { beforeNavigate, goto, replaceState } from '$app/navigation';
+	import { createUnsavedNavigationGuard } from '#lib/client/navigation';
 	import IconLoader from '@lucide/svelte/icons/loader-circle';
 	import IconSave from '@lucide/svelte/icons/save';
 	import IconPlus from '@lucide/svelte/icons/plus';
@@ -24,6 +24,7 @@
 	import ManageActionRow from '#lib/components/groups/ManageActionRow.svelte';
 	import ManageCardHeader from '#lib/components/groups/ManageCardHeader.svelte';
 	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
+	import UnsavedNavigationDialog from '#lib/components/ui/UnsavedNavigationDialog.svelte';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
 	import RovingTab from '#lib/components/ui/RovingTab.svelte';
 	import RovingTabList from '#lib/components/ui/RovingTabList.svelte';
@@ -567,11 +568,17 @@
 			}) !== savedSetupSnapshot
 	);
 
+	let leaveConfirmOpen = $state(false);
+	const unsavedNavigationGuard = createUnsavedNavigationGuard({
+		isDirty: () => isProgramDirty && !savingProgram && !busy,
+		navigate: (target) => goto(target),
+		onOpenChange: (open) => {
+			leaveConfirmOpen = open;
+		}
+	});
+
 	beforeNavigate((navigation) => {
-		guardUnsavedNavigation(navigation, {
-			shouldWarn: isProgramDirty && !savingProgram && !busy,
-			message: 'Leave Membership Studio without saving your changes?'
-		});
+		unsavedNavigationGuard.handleBeforeNavigate(navigation);
 	});
 
 	onMount(() => {
@@ -2890,6 +2897,16 @@
 		confirmDialogOpen = false;
 	}}
 	onConfirm={confirmDialogConfig.onConfirm}
+/>
+
+<UnsavedNavigationDialog
+	open={leaveConfirmOpen}
+	title="Leave Membership Studio?"
+	description="You have unsaved membership program changes. If you leave now, your edits will be lost."
+	confirmLabel="Leave studio"
+	cancelLabel="Stay in studio"
+	onConfirm={unsavedNavigationGuard.confirmLeave}
+	onCancel={unsavedNavigationGuard.cancelLeave}
 />
 
 <style>

@@ -1,12 +1,12 @@
 <script>
 	import { enhance } from '$app/forms';
-	import { beforeNavigate } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { FileUpload } from '@skeletonlabs/skeleton-svelte';
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import {
 		applyFormUpdate,
-		guardUnsavedNavigation,
+		createUnsavedNavigationGuard,
 		replaceShallowQueryParam
 	} from '#lib/client/navigation';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
@@ -40,6 +40,7 @@
 	import IconType from '@lucide/svelte/icons/type';
 	import CoverMediaField from '#lib/components/ai/CoverMediaField.svelte';
 	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
+	import UnsavedNavigationDialog from '#lib/components/ui/UnsavedNavigationDialog.svelte';
 	import {
 		acquireDocumentScrollLock,
 		isDialogBackdropClick,
@@ -2183,11 +2184,17 @@
 		});
 	}
 
+	let leaveConfirmOpen = $state(false);
+	const unsavedNavigationGuard = createUnsavedNavigationGuard({
+		isDirty: () => dirty && !submitting,
+		navigate: (target) => goto(target),
+		onOpenChange: (open) => {
+			leaveConfirmOpen = open;
+		}
+	});
+
 	beforeNavigate((navigation) => {
-		guardUnsavedNavigation(navigation, {
-			shouldWarn: dirty && !submitting,
-			message: 'Leave Public Presence Studio without publishing your changes?'
-		});
+		unsavedNavigationGuard.handleBeforeNavigate(navigation);
 	});
 
 	onMount(() => {
@@ -4589,6 +4596,16 @@
 	tone={confirmDialogConfig.tone}
 	returnFocusEl={confirmDialogConfig.returnFocusEl}
 	onConfirm={confirmDialogConfig.onConfirm}
+/>
+
+<UnsavedNavigationDialog
+	open={leaveConfirmOpen}
+	title="Leave Public Presence Studio?"
+	description="You have unpublished website changes. If you leave now, your edits will be lost."
+	confirmLabel="Leave studio"
+	cancelLabel="Stay in studio"
+	onConfirm={unsavedNavigationGuard.confirmLeave}
+	onCancel={unsavedNavigationGuard.cancelLeave}
 />
 
 <LiveStatusRegion message={reorderAnnouncement} announceKey={reorderAnnouncementKey} />

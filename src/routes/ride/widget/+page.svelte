@@ -526,7 +526,7 @@
 			class="border-warning-500/40 bg-warning-500/10 flex items-start gap-3 rounded-2xl border p-4 text-sm"
 			role="status"
 		>
-			<IconAlertTriangle class="text-warning-600-400 mt-0.5 h-5 w-5 shrink-0" />
+			<IconAlertTriangle class="text-warning-950 dark:text-warning-400 mt-0.5 h-5 w-5 shrink-0" />
 			<div>
 				<p class="font-semibold">Saved <code>?wid=</code> widget links have been retired</p>
 				<p class="text-surface-700-300 mt-0.5">
@@ -571,7 +571,7 @@
 							{#if organizationSlug}
 								<button
 									type="button"
-									class="text-primary-700-300 inline-flex min-h-11 items-center gap-1 px-2 text-xs font-semibold hover:underline"
+									class="text-secondary-700 dark:text-primary-300 inline-flex min-h-11 items-center gap-1 px-2 text-xs font-semibold hover:underline"
 									onclick={clearOrganization}
 								>
 									<IconX class="h-3.5 w-3.5" />
@@ -652,7 +652,7 @@
 								Matched: {resolvedGeo.label}
 							</p>
 						{:else if resolvedGeo.status === 'unmatched' || resolvedGeo.status === 'error'}
-							<p class="text-warning-700-300 text-xs font-medium" role="alert">
+							<p class="text-error-800 dark:text-error-300 text-xs font-medium" role="alert">
 								Unable to resolve “{trimmedGeography}” to coordinates — the widget will fail closed
 								(0 rides) until a valid city or postal code is entered.
 							</p>

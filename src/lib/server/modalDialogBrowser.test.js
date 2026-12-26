@@ -782,7 +782,37 @@ async function startModalViteHarness() {
 		`,
 		'virtual:app-state': `
 			export const page = {
-				url: new URL('https://3fp.org/volunteer/shifts')
+				get url() {
+					return new URL(globalThis.location?.href ?? 'https://3fp.org/volunteer/shifts');
+				},
+				get params() {
+					return {};
+				},
+				get route() {
+					return { id: '/' };
+				},
+				get error() {
+					return null;
+				}
+			};
+		`,
+		'virtual:app-env': `
+			export const browser = typeof window !== 'undefined';
+			export const dev = false;
+			export const building = false;
+		`,
+		'virtual:env-public': `
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'anon-key';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+			export const env = {
+				PUBLIC_TURNSTILE_SITE_KEY,
+				PUBLIC_SUPABASE_URL,
+				PUBLIC_SUPABASE_ANON_KEY,
+				PUBLIC_STRIPE_PUBLISHABLE_KEY,
+				PUBLIC_URL_BASE
 			};
 		`,
 		'virtual:volunteer-services': `
@@ -1431,6 +1461,266 @@ async function startModalViteHarness() {
 				{/if}
 			</div>
 		`,
+		'virtual:GlobalAssistantHarness.svelte': `
+			<script>
+				import { onDestroy } from 'svelte';
+				import { setAssistantContext } from '#lib/ai/assistantContext.svelte.js';
+				import GlobalAssistant from '#lib/components/ai/GlobalAssistant.svelte';
+				import { acquireDocumentScrollLock } from '#lib/components/ui/modalDialog.js';
+
+				const assistantCtx = setAssistantContext();
+				let showExternalTrigger = $state(true);
+				let externalTriggerEl = $state(null);
+				let releaseUnrelatedLock = null;
+
+				onDestroy(() => {
+					releaseUnrelatedLock?.();
+					releaseUnrelatedLock = null;
+				});
+
+				if (typeof window !== 'undefined') {
+					window.__HIDE_ASSISTANT_EXTERNAL_TRIGGER = (hidden) => {
+						showExternalTrigger = !hidden;
+					};
+					window.__ACQUIRE_UNRELATED_LOCK = () => {
+						if (!releaseUnrelatedLock) {
+							releaseUnrelatedLock = acquireDocumentScrollLock();
+						}
+					};
+					window.__RELEASE_UNRELATED_LOCK = () => {
+						releaseUnrelatedLock?.();
+						releaseUnrelatedLock = null;
+					};
+				}
+			</script>
+
+			<div class="min-h-[2400px] bg-surface-950 p-6 text-surface-50">
+				<header class="flex items-center justify-between gap-4 pb-6">
+					<h1 class="text-xl font-bold">Global Assistant Harness</h1>
+					<GlobalAssistant userId="user-1" pathname="/__test/global-assistant" />
+				</header>
+				<main id="main-content" tabindex="-1" class="mx-auto max-w-xl space-y-6">
+					{#if showExternalTrigger}
+						<button
+							id="external-assistant-trigger"
+							type="button"
+							class="btn preset-filled-primary-500"
+							bind:this={externalTriggerEl}
+							onclick={() => assistantCtx.open({ triggerEl: externalTriggerEl })}
+						>
+							Ask about this page
+						</button>
+					{/if}
+					<div class="h-[1100px]"></div>
+					<section id="target-section" tabindex="-1" class="border border-surface-700 p-4">
+						<h2>Target Section</h2>
+					</section>
+				</main>
+			</div>
+		`,
+		'virtual:RootLayoutHarness.svelte': `
+			<script>
+				import { createRawSnippet, onDestroy } from 'svelte';
+				import RootLayout from '/src/routes/+layout.svelte';
+				import { acquireDocumentScrollLock } from '#lib/components/ui/modalDialog.js';
+
+				let releaseStackedLock = null;
+				const layoutData = {
+					user: {
+						id: 'user-1',
+						email: 'alex@example.com',
+						user_metadata: { full_name: 'Alex Rider' }
+					},
+					userProfile: {
+						full_name: 'Alex Rider',
+						avatar_url: null,
+						admin: false
+					},
+					claimedCodes: [],
+					ownedGroups: [],
+					isAdmin: false,
+					canManageSms: false
+				};
+
+				const children = createRawSnippet(() => ({
+					render: () =>
+						'<section class="min-h-[2000px] space-y-4 p-4"><h1>Layout Shell Harness</h1></section>'
+				}));
+
+				onDestroy(() => {
+					releaseStackedLock?.();
+					releaseStackedLock = null;
+				});
+
+				if (typeof window !== 'undefined') {
+					window.__ACQUIRE_LAYOUT_STACKED_LOCK = () => {
+						if (!releaseStackedLock) {
+							releaseStackedLock = acquireDocumentScrollLock();
+						}
+					};
+					window.__RELEASE_LAYOUT_STACKED_LOCK = () => {
+						releaseStackedLock?.();
+						releaseStackedLock = null;
+					};
+				}
+			</script>
+
+			<RootLayout data={layoutData} {children} />
+		`,
+		'virtual:DirectoryMapHarness.svelte': `
+			<script>
+				import { onDestroy } from 'svelte';
+				import DirectoryMapExplorer from '#lib/components/map/DirectoryMapExplorer.svelte';
+				import { acquireDocumentScrollLock } from '#lib/components/ui/modalDialog.js';
+
+				let expanded = $state(false);
+				let showTrigger = $state(true);
+				let releaseStackedLock = null;
+				const items = [
+					{
+						id: 'ride-1',
+						lat: 33.4323,
+						lng: -111.9428,
+						title: 'Tempe Coffee Spin',
+						subtitle: 'Tempe Beach Park',
+						href: '/ride/tempe-coffee-spin'
+					}
+				];
+
+				onDestroy(() => {
+					releaseStackedLock?.();
+					releaseStackedLock = null;
+				});
+
+				if (typeof window !== 'undefined') {
+					window.__HIDE_MAP_TRIGGER = (hidden) => {
+						showTrigger = !hidden;
+					};
+					window.__ACQUIRE_MAP_STACKED_LOCK = () => {
+						if (!releaseStackedLock) {
+							releaseStackedLock = acquireDocumentScrollLock();
+						}
+					};
+					window.__RELEASE_MAP_STACKED_LOCK = () => {
+						releaseStackedLock?.();
+						releaseStackedLock = null;
+					};
+				}
+			</script>
+
+			<div class="min-h-[2400px] bg-surface-950 p-6 text-surface-50">
+				<main id="main-content" tabindex="-1" class="mx-auto max-w-2xl space-y-4">
+					<h1 class="text-xl font-bold">Directory Map Harness</h1>
+					{#if showTrigger}
+						<button
+							id="expand-map-trigger"
+							type="button"
+							class="btn preset-filled-primary-500"
+							onclick={() => (expanded = true)}
+						>
+							Expand map
+						</button>
+					{/if}
+					<DirectoryMapExplorer
+						bind:expanded
+						expandable={true}
+						regionLabel="Ride directory map"
+						{items}
+						itemNounSingular="ride"
+						itemNounPlural="rides"
+					/>
+				</main>
+			</div>
+		`,
+		'virtual:RideWidgetFrameHarness.svelte': `
+			<script>
+				import { onDestroy } from 'svelte';
+				import RideWidgetFramePage from '/src/routes/ride/widget/frame/+page.svelte';
+				import { acquireDocumentScrollLock } from '#lib/components/ui/modalDialog.js';
+
+				let mounted = $state(true);
+				let releaseStackedLock = null;
+				const now = new Date();
+				const year = now.getFullYear();
+				const month = String(now.getMonth() + 1).padStart(2, '0');
+				const group = {
+					id: '11111111-2222-4333-8444-555555555555',
+					slug: 'tempe-bicycle-action-group',
+					name: 'Tempe Bicycle Action Group',
+					city: 'Tempe',
+					state_region: 'AZ',
+					zip_code: '85281'
+				};
+				const pageData = {
+					config: {
+						defaultTab: 'calendar',
+						showUserFilters: false,
+						theme: 'dark',
+						difficultyColors: true
+					},
+					rides: [
+						{
+							id: 'ride-1',
+							slug: 'tempe-coffee-spin',
+							title: 'Tempe Coffee Spin',
+							nextOccurrenceStart: year + '-' + month + '-15T15:30:00Z',
+							nextOccurrenceEnd: year + '-' + month + '-15T17:00:00Z',
+							timezone: 'America/Phoenix',
+							difficultyLevels: [{ name: 'Casual' }],
+							group
+						},
+						{
+							id: 'ride-2',
+							slug: 'canal-cruiser',
+							title: 'Canal Cruiser',
+							nextOccurrenceStart: year + '-' + month + '-15T18:30:00Z',
+							nextOccurrenceEnd: year + '-' + month + '-15T20:00:00Z',
+							timezone: 'America/Phoenix',
+							difficultyLevels: [{ name: 'Beginner' }],
+							group
+						},
+						{
+							id: 'ride-3',
+							slug: 'papago-sunset-loop',
+							title: 'Papago Sunset Loop',
+							nextOccurrenceStart: year + '-' + month + '-15T23:30:00Z',
+							nextOccurrenceEnd: year + '-' + month + '-16T01:00:00Z',
+							timezone: 'America/Phoenix',
+							difficultyLevels: [{ name: 'Intermediate' }],
+							group
+						}
+					],
+					notice: null,
+					geocodeUnmatched: false
+				};
+
+				onDestroy(() => {
+					releaseStackedLock?.();
+					releaseStackedLock = null;
+				});
+
+				if (typeof window !== 'undefined') {
+					window.__UNMOUNT_RIDE_WIDGET = () => {
+						mounted = false;
+					};
+					window.__ACQUIRE_WIDGET_STACKED_LOCK = () => {
+						if (!releaseStackedLock) {
+							releaseStackedLock = acquireDocumentScrollLock();
+						}
+					};
+					window.__RELEASE_WIDGET_STACKED_LOCK = () => {
+						releaseStackedLock?.();
+						releaseStackedLock = null;
+					};
+				}
+			</script>
+
+			<div class="min-h-[2400px] bg-surface-950 text-surface-50">
+				{#if mounted}
+					<RideWidgetFramePage data={pageData} />
+				{/if}
+			</div>
+		`,
 		'virtual:modal-harness-entry': `
 			import { mount } from 'svelte';
 			import '/src/app.css';
@@ -1454,6 +1744,10 @@ async function startModalViteHarness() {
 			import GroupNewsHarness from 'virtual:GroupNewsHarness.svelte';
 			import AdminWorkspaceHarness from 'virtual:AdminWorkspaceHarness.svelte';
 			import AdminOutreachHarness from 'virtual:AdminOutreachHarness.svelte';
+			import GlobalAssistantHarness from 'virtual:GlobalAssistantHarness.svelte';
+			import RootLayoutHarness from 'virtual:RootLayoutHarness.svelte';
+			import DirectoryMapHarness from 'virtual:DirectoryMapHarness.svelte';
+			import RideWidgetFrameHarness from 'virtual:RideWidgetFrameHarness.svelte';
 
 			document.documentElement.dataset.theme = '3fp';
 			document.documentElement.classList.add('dark');
@@ -1497,6 +1791,14 @@ async function startModalViteHarness() {
 				mount(AdminWorkspaceHarness, { target });
 			} else if (window.location.pathname === '/__test/admin-outreach') {
 				mount(AdminOutreachHarness, { target });
+			} else if (window.location.pathname === '/__test/global-assistant') {
+				mount(GlobalAssistantHarness, { target });
+			} else if (window.location.pathname === '/__test/root-layout') {
+				mount(RootLayoutHarness, { target });
+			} else if (window.location.pathname === '/__test/directory-map') {
+				mount(DirectoryMapHarness, { target });
+			} else if (window.location.pathname === '/__test/ride-widget-frame') {
+				mount(RideWidgetFrameHarness, { target });
 			} else {
 				mount(ShareHarness, { target });
 			}
@@ -1554,6 +1856,14 @@ async function startModalViteHarness() {
 						if (id === '$app/forms') return '\0virtual:app-forms';
 						if (id === '$app/navigation') return '\0virtual:app-navigation';
 						if (id === '$app/state') return '\0virtual:app-state';
+						if (id === '$app/env' || id === '$app/environment') return '\0virtual:app-env';
+						if (
+							id === '$app/env/public' ||
+							id === '$env/static/public' ||
+							id === '$env/dynamic/public'
+						) {
+							return '\0virtual:env-public';
+						}
 						if (
 							id === '#lib/services/volunteers' ||
 							id.endsWith('/src/lib/services/volunteers') ||
@@ -1652,7 +1962,11 @@ async function startModalViteHarness() {
 				url.pathname === '/__test/group-accounting' ||
 				url.pathname === '/__test/group-news' ||
 				url.pathname === '/__test/admin-workspace' ||
-				url.pathname === '/__test/admin-outreach'
+				url.pathname === '/__test/admin-outreach' ||
+				url.pathname === '/__test/global-assistant' ||
+				url.pathname === '/__test/root-layout' ||
+				url.pathname === '/__test/directory-map' ||
+				url.pathname === '/__test/ride-widget-frame'
 			) {
 				res.statusCode = 200;
 				res.setHeader('content-type', 'text/html; charset=utf-8');
@@ -4137,6 +4451,291 @@ test('admin outreach image editor dialog locks scroll across stacked mobile dial
 			await page.evaluate(() => document.documentElement.style.overflow),
 			'clip',
 			'expected unmounting outreach page while stacked dialogs are open to release all scroll locks'
+		);
+	} finally {
+		await context.close();
+	}
+});
+
+test('GlobalAssistant uses reference-counted scroll locking across stacked dialogs, safe same-page jump cleanup, and focus fallback', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+
+	const context = await browser.newContext({ viewport: { width: 1024, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.route('**/api/ai/assistant', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					reply: 'Here is the target section on this page.',
+					navigationTarget: {
+						url: '/__test/global-assistant#target-section',
+						label: 'Jump to target section'
+					}
+				})
+			});
+		});
+
+		await page.goto(`${harness.origin}/__test/global-assistant`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+
+		// 1. Open from external trigger, disconnect trigger while open, close -> falls back to toggle button
+		await page.click('#external-assistant-trigger');
+		await page.waitForSelector('#global-assistant-dialog');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+
+		await page.evaluate(() => /** @type {any} */ (window).__HIDE_ASSISTANT_EXTERNAL_TRIGGER(true));
+		await page.locator('#global-assistant-dialog button[aria-label="Close assistant"]').click();
+		await page.waitForSelector('#global-assistant-dialog', { state: 'hidden' });
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'clip',
+			'expected prior documentElement overflow to restore after assistant closes'
+		);
+		await page.waitForFunction(
+			() => document.activeElement?.getAttribute('aria-haspopup') === 'dialog'
+		);
+
+		// 2. Same-page jump releases only the assistant lock and keeps an unrelated open dialog locked
+		await page.evaluate(() => /** @type {any} */ (window).__ACQUIRE_UNRELATED_LOCK());
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+
+		// Open assistant while unrelated dialog holds a lock, submit prompt to get same-page navigation target
+		await page.locator('button[aria-haspopup="dialog"]').click();
+		await page.waitForSelector('#global-assistant-dialog');
+		await page.fill('#global-assistant-dialog textarea', 'Take me to the target section');
+		await page.locator('#global-assistant-dialog button[type="submit"]').click();
+		const jumpLink = page.locator('#global-assistant-dialog a', {
+			hasText: 'Jump to target section'
+		});
+		await jumpLink.waitFor({ state: 'visible' });
+		await jumpLink.click();
+		await page.waitForSelector('#global-assistant-dialog', { state: 'hidden' });
+
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'hidden',
+			'same-page jump in GlobalAssistant must not clear scroll lock held by an unrelated open dialog'
+		);
+
+		// Closing the unrelated dialog restores the saved overflow value
+		await page.evaluate(() => /** @type {any} */ (window).__RELEASE_UNRELATED_LOCK());
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'clip',
+			'expected original documentElement overflow to restore once unrelated dialog closes'
+		);
+	} finally {
+		await context.close();
+	}
+});
+
+test('Root layout header wires aria-controls and mobile drawer uses reference-counted scroll lock and safe focus fallback', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+
+	const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+	await context.route('https://example.supabase.co/**', async (route) => {
+		await route.fulfill({
+			status: 200,
+			contentType: 'application/json',
+			body: JSON.stringify({
+				user: {
+					id: 'user-1',
+					email: 'alex@example.com',
+					user_metadata: { full_name: 'Alex Rider' }
+				}
+			})
+		});
+	});
+	await context.route('**/api/v1/auth/session', async (route) => {
+		await route.fulfill({
+			status: 200,
+			contentType: 'application/json',
+			body: JSON.stringify({ ok: true })
+		});
+	});
+	const page = await context.newPage();
+	await page.addInitScript(() => {
+		window.localStorage.setItem(
+			'sb-example-auth-token',
+			JSON.stringify({
+				access_token: 'test-access-token',
+				refresh_token: 'test-refresh-token',
+				expires_in: 3600,
+				expires_at: Math.floor(Date.now() / 1000) + 3600,
+				token_type: 'bearer',
+				user: {
+					id: 'user-1',
+					email: 'alex@example.com',
+					user_metadata: { full_name: 'Alex Rider' }
+				}
+			})
+		);
+	});
+	try {
+		await page.goto(`${harness.origin}/__test/root-layout`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+
+		// 1. Profile menu trigger wires aria-controls to the profile menu id
+		const profileTrigger = page.locator('button.profile-trigger');
+		assert.equal(await profileTrigger.getAttribute('aria-controls'), 'header-profile-menu');
+		await profileTrigger.click();
+		await page.waitForSelector('#header-profile-menu');
+		assert.equal(await page.locator('#header-profile-menu').getAttribute('role'), 'menu');
+		await profileTrigger.click();
+		await page.waitForSelector('#header-profile-menu', { state: 'hidden' });
+
+		// 2. Mobile menu button wires aria-controls to mobile navigation dialog and locks documentElement
+		const mobileMenuBtn = page.locator('button[aria-label="Menu"]');
+		assert.equal(await mobileMenuBtn.getAttribute('aria-controls'), 'mobile-navigation-dialog');
+		await mobileMenuBtn.click();
+		await page.waitForSelector('#mobile-navigation-dialog');
+		assert.deepEqual(
+			await page.evaluate(() => ({
+				rootOverflow: document.documentElement.style.overflow,
+				bodyOverflow: document.body.style.overflow
+			})),
+			{ rootOverflow: 'hidden', bodyOverflow: '' }
+		);
+
+		// 3. Stacked lock stays locked when mobile drawer closes and focus restores to mobileMenuBtn
+		await page.evaluate(() => /** @type {any} */ (window).__ACQUIRE_LAYOUT_STACKED_LOCK());
+		await page.locator('#mobile-navigation-dialog button.mobile-menu-close').click();
+		await page.waitForSelector('#mobile-navigation-dialog', { state: 'hidden' });
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'hidden',
+			'expected stacked scroll lock to stay active after mobile drawer closes'
+		);
+		await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Menu');
+		await page.evaluate(() => /** @type {any} */ (window).__RELEASE_LAYOUT_STACKED_LOCK());
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+		// 4. Resizing past 768px hides md:hidden trigger and falls back focus to #main-content
+		await mobileMenuBtn.click();
+		await page.waitForSelector('#mobile-navigation-dialog');
+		await page.setViewportSize({ width: 1024, height: 800 });
+		await page.waitForSelector('#mobile-navigation-dialog', { state: 'hidden' });
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		await page.waitForFunction(() => document.activeElement?.id === 'main-content');
+	} finally {
+		await context.close();
+	}
+});
+
+test('DirectoryMapExplorer expanded modal uses reference-counted scroll lock and restores focus via fallback', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+
+	const context = await browser.newContext({ viewport: { width: 1024, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(`${harness.origin}/__test/directory-map`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+
+		// Open expanded map modal from trigger
+		await page.click('#expand-map-trigger');
+		await page.waitForSelector('[role="dialog"][aria-modal="true"]');
+		assert.deepEqual(
+			await page.evaluate(() => ({
+				rootOverflow: document.documentElement.style.overflow,
+				bodyOverflow: document.body.style.overflow
+			})),
+			{ rootOverflow: 'hidden', bodyOverflow: '' }
+		);
+
+		// Acquire a stacked lock and remove the original trigger before closing
+		await page.evaluate(() => {
+			/** @type {any} */ (window).__ACQUIRE_MAP_STACKED_LOCK();
+			/** @type {any} */ (window).__HIDE_MAP_TRIGGER(true);
+		});
+		await page
+			.locator('[role="dialog"][aria-modal="true"]')
+			.getByRole('button', { name: /Close/i })
+			.click();
+		await page.waitForSelector('[role="dialog"][aria-modal="true"]', { state: 'hidden' });
+
+		// Stacked lock remains active; focus falls back to inlineSheetEl ([data-map-inspector])
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'hidden',
+			'expected stacked scroll lock to stay active after expanded map modal closes'
+		);
+		await page.waitForFunction(() =>
+			Boolean(document.activeElement?.hasAttribute('data-map-inspector'))
+		);
+
+		await page.evaluate(() => /** @type {any} */ (window).__RELEASE_MAP_STACKED_LOCK());
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+	} finally {
+		await context.close();
+	}
+});
+
+test('ride widget frame day modal acquires reference-counted scroll lock and releases on close and unmount', async (t) => {
+	const browser = await getSharedChromiumOrSkip(t);
+	if (!browser) return;
+	const harness = await ensureModalHarness();
+
+	const context = await browser.newContext({ viewport: { width: 1024, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(`${harness.origin}/__test/ride-widget-frame`, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+		await page.evaluate(() => {
+			document.documentElement.style.overflow = 'clip';
+		});
+
+		// Open day overflow modal
+		const moreBtn = page.locator('button.more').first();
+		await moreBtn.waitFor({ state: 'visible' });
+		await moreBtn.click();
+		await page.waitForSelector('dialog.modal-backdrop[open]');
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'hidden',
+			'expected day modal to lock documentElement scroll'
+		);
+
+		// Backdrop click dismisses dialog, releases lock (keeping any stacked lock), and restores trigger focus
+		await page.evaluate(() => /** @type {any} */ (window).__ACQUIRE_WIDGET_STACKED_LOCK());
+		await page.mouse.click(4, 4);
+		await page.waitForSelector('dialog.modal-backdrop[open]', { state: 'hidden' });
+		await page.waitForSelector('#day-modal-title', { state: 'detached' });
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'hidden',
+			'expected stacked scroll lock to remain active after day modal closes'
+		);
+		await page.waitForFunction(() => Boolean(document.activeElement?.classList.contains('more')));
+		await page.evaluate(() => /** @type {any} */ (window).__RELEASE_WIDGET_STACKED_LOCK());
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+
+		// Unmounting while day modal is open releases the scroll lock
+		await moreBtn.click();
+		await page.waitForSelector('dialog.modal-backdrop[open]');
+		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'hidden');
+		await page.evaluate(() => /** @type {any} */ (window).__UNMOUNT_RIDE_WIDGET());
+		await page.waitForFunction(() => document.documentElement.style.overflow === 'clip');
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'clip',
+			'expected unmounting ride widget frame while day modal is open to release scroll lock'
 		);
 	} finally {
 		await context.close();

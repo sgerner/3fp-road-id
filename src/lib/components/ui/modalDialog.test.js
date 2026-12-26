@@ -271,3 +271,46 @@ test('restoreDialogFocus resolves selector fallbacks via document.querySelector 
 		}
 	}
 });
+
+test('acquireDocumentScrollLock retains lock when an overlay releases early before an unrelated dialog closes', () => {
+	withMockDocument('auto', (rootStyle) => {
+		const releaseUnrelatedDialog = acquireDocumentScrollLock();
+		const releaseAssistant = acquireDocumentScrollLock();
+		assert.equal(rootStyle.overflow, 'hidden');
+
+		// Assistant closes and releases its own handle early (e.g. before a same-page anchor jump)
+		releaseAssistant();
+		// Duplicate cleanup release from $effect teardown is an idempotent no-op
+		releaseAssistant();
+		assert.equal(
+			rootStyle.overflow,
+			'hidden',
+			'unrelated dialog must keep documentElement scroll locked'
+		);
+
+		releaseUnrelatedDialog();
+		assert.equal(rootStyle.overflow, 'auto');
+	});
+});
+
+test('restoreDialogFocus skips null primary trigger (e.g. CSS-hidden mobile menu button) and focuses selector fallback', () => {
+	const hadDocument = Object.prototype.hasOwnProperty.call(globalThis, 'document');
+	const previousDocument = /** @type {any} */ (globalThis).document;
+	const mainContent = createMockFocusable({ id: 'main-content' });
+	/** @type {any} */ (globalThis).document = {
+		querySelector(selector) {
+			return selector === '#main-content' ? mainContent : null;
+		}
+	};
+	try {
+		const focused = restoreDialogFocus(null, '#main-content');
+		assert.equal(focused, mainContent);
+		assert.deepEqual(mainContent.focusCalls, [{ preventScroll: true }]);
+	} finally {
+		if (hadDocument) {
+			/** @type {any} */ (globalThis).document = previousDocument;
+		} else {
+			delete (/** @type {any} */ (globalThis).document);
+		}
+	}
+});

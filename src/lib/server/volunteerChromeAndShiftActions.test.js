@@ -948,7 +948,7 @@ test('volunteer/new, CommunicationsStep, and volunteer/[slug] pre-mount LiveStat
 	);
 	assert.match(
 		newSource,
-		/\{#if cloneSuccess\}\s*<p(?![^>]*role="status")[^>]*>\{cloneSuccess\}<\/p>/
+		/\{#if cloneSuccess\}\s*<p(?![^>]*role="status")[^>]*>\s*\{cloneSuccess\}\s*<\/p>/
 	);
 	assert.match(newSource, /\{#if cloneApplyError\}\s*<p[^>]*role="alert"[^>]*>/);
 	assert.match(newSource, /\{#if cloneSearchError\}\s*<p[^>]*role="alert"[^>]*>/);

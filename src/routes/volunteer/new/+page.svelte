@@ -1463,7 +1463,9 @@
 				</div>
 				<div class="flex shrink-0 flex-wrap items-center gap-2">
 					{#if cloneSuccess}
-						<p transition:slide class="text-success-600-400 text-xs font-medium">{cloneSuccess}</p>
+						<p transition:slide class="text-success-900 dark:text-success-400 text-xs font-medium">
+							{cloneSuccess}
+						</p>
 					{/if}
 					{#if cloneApplyError}
 						<p role="alert" transition:slide class="text-error-600-400 text-xs font-medium">
@@ -1527,7 +1529,11 @@
 				</div>
 
 				{#if cloneSearchError}
-					<p role="alert" class="text-warning-600-400 mt-3 text-sm" transition:slide>
+					<p
+						role="alert"
+						class="text-warning-950 dark:text-warning-400 mt-3 text-sm"
+						transition:slide
+					>
 						{cloneSearchError}
 					</p>
 				{/if}

@@ -1,7 +1,7 @@
 import { goto, refreshAll } from '$app/navigation';
 import {
 	createClientNavigationHelpers,
-	guardUnsavedNavigation,
+	createUnsavedNavigationGuard,
 	isNonShallowNavigation
 } from '#lib/client/navigationCore.js';
 
@@ -17,4 +17,4 @@ export const {
 	replaceShallowState
 } = helpers;
 
-export { guardUnsavedNavigation, isNonShallowNavigation };
+export { createUnsavedNavigationGuard, isNonShallowNavigation };

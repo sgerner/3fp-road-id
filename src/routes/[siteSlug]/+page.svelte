@@ -2450,7 +2450,7 @@ SPONSORS — Community partners showcase
 		color: var(--color-surface-200);
 	}
 	.note-link {
-		color: var(--color-primary-600);
+		color: var(--ms-accent-fg);
 		text-decoration: underline;
 		text-underline-offset: 2px;
 	}
@@ -2491,7 +2491,7 @@ SPONSORS — Community partners showcase
 	.donate-label {
 		font-size: 0.6875rem;
 		font-weight: 700;
-		color: var(--color-primary-700, var(--color-primary-600));
+		color: var(--ms-accent-fg);
 		letter-spacing: 0.15em;
 		text-transform: uppercase;
 		margin-bottom: 0.2rem;
@@ -2741,7 +2741,7 @@ SPONSORS — Community partners showcase
 		color: var(--color-surface-300);
 	}
 	.about-link {
-		color: var(--color-primary-600);
+		color: var(--ms-accent-fg);
 		text-decoration: underline;
 		text-underline-offset: 2px;
 	}
@@ -2812,7 +2812,7 @@ SPONSORS — Community partners showcase
 	.about-fact-label {
 		font-size: 0.6875rem;
 		font-weight: 600;
-		color: var(--color-primary-800);
+		color: var(--ms-accent-fg);
 		letter-spacing: 0.15em;
 		text-transform: uppercase;
 	}
@@ -2842,7 +2842,7 @@ SPONSORS — Community partners showcase
 	}
 
 	:global(.about-fact-inline-link:hover) {
-		color: var(--color-primary-500);
+		color: var(--ms-accent-fg-hover);
 	}
 
 	:global([data-color-mode='dark']) :global(.about-fact-inline-link:hover) {
@@ -2877,7 +2877,7 @@ SPONSORS — Community partners showcase
 	}
 
 	.about-fact-link:hover {
-		color: var(--color-primary-500);
+		color: var(--ms-accent-fg-hover);
 	}
 
 	:global([data-color-mode='dark']) .about-fact-link {
@@ -3059,7 +3059,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		color: var(--color-surface-100);
 	}
 	.event-card:hover .event-title {
-		color: var(--color-primary-500);
+		color: var(--ms-accent-fg-hover);
 	}
 	:global([data-color-mode='dark']) .event-card:hover .event-title {
 		color: var(--color-primary-400);
@@ -3279,7 +3279,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		transition: color 0.15s ease;
 	}
 	.gallery-link:hover {
-		color: var(--color-primary-500);
+		color: var(--ms-accent-fg-hover);
 	}
 	:global([data-color-mode='dark']) .gallery-link {
 		color: var(--color-surface-400);
@@ -3320,7 +3320,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 	.contact-label-section {
 		font-size: 0.6875rem;
 		font-weight: 600;
-		color: var(--color-primary-600);
+		color: var(--ms-accent-fg);
 		letter-spacing: 0.15em;
 		text-transform: uppercase;
 	}
@@ -3360,7 +3360,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		color: var(--color-primary-700);
+		color: var(--ms-accent-fg);
 		flex-shrink: 0;
 		transition: all 0.15s ease;
 	}
@@ -3403,7 +3403,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		transition: all 0.15s ease;
 	}
 	.contact-link:hover .contact-link-arrow {
-		color: var(--color-primary-500);
+		color: var(--ms-accent-fg-hover);
 		transform: translateX(2px);
 	}
 	:global([data-color-mode='dark']) .contact-link-arrow {
@@ -3464,7 +3464,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		background: color-mix(in oklab, var(--color-tertiary-500) 10%, var(--panel-bg-dark));
 	}
 	.custom-content-label {
-		color: var(--color-primary-600);
+		color: var(--ms-accent-fg);
 		font-size: 0.75rem;
 		font-weight: 750;
 		letter-spacing: 0.12em;
@@ -3487,7 +3487,7 @@ EVENTS SECTION (Unified rides/volunteer/news)
 		white-space: pre-line;
 	}
 	:global(.custom-content-link) {
-		color: var(--color-primary-600);
+		color: var(--ms-accent-fg);
 		font-weight: 650;
 		text-decoration: underline;
 		text-underline-offset: 2px;
@@ -4701,7 +4701,7 @@ RIDES WIDGET SECTION — Standalone iframe embed
 		font-weight: 700;
 		letter-spacing: 0.16em;
 		text-transform: uppercase;
-		color: var(--color-primary-700, var(--color-surface-700));
+		color: var(--ms-accent-fg);
 	}
 	:global([data-color-mode='dark']) .rides-widget-label {
 		color: var(--color-primary-300, var(--color-surface-300));
@@ -4825,7 +4825,7 @@ SPONSORS SECTION
 	.sponsor-label {
 		font-size: 0.7rem;
 		font-weight: 700;
-		color: var(--color-primary-800);
+		color: var(--ms-accent-fg);
 		letter-spacing: 0.17em;
 		text-transform: uppercase;
 	}
@@ -4974,7 +4974,7 @@ SPONSORS SECTION
 		color: var(--color-surface-200);
 	}
 	.sponsor-item-link:hover .sponsor-arrow {
-		color: var(--color-primary-500);
+		color: var(--ms-accent-fg-hover);
 		transform: translateX(3px);
 	}
 	:global([data-color-mode='dark']) .sponsor-item-link:hover .sponsor-arrow {
