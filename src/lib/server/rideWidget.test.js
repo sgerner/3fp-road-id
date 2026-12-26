@@ -1168,6 +1168,12 @@ test('widget builder and frame templates enforce #237 landmarks, #121 external o
 	assert.match(builderSource, /Copy builder link/);
 	assert.doesNotMatch(builderSource, /Save short URL/);
 	assert.doesNotMatch(builderSource, /saveAsShortWidget/);
+	assert.doesNotMatch(builderSource, /\btext-primary-700-300\b/);
+	assert.doesNotMatch(builderSource, /\btext-warning-700-300\b/);
+	assert.doesNotMatch(builderSource, /\btext-warning-600-400\b/);
+	assert.match(builderSource, /text-secondary-700 dark:text-primary-300/);
+	assert.match(builderSource, /text-error-800 dark:text-error-300/);
+	assert.match(builderSource, /text-warning-950 dark:text-warning-400/);
 	assert.match(
 		builderSource,
 		/@media \(pointer: coarse\)\s*\{\s*\.toggle-switch\s*\{[\s\S]*?min-width:\s*3\.5rem;[\s\S]*?min-height:\s*2\.75rem;/

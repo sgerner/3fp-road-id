@@ -546,11 +546,12 @@ function buildRouteFixtures() {
 			}
 		},
 		'/ride/widget': {
-			pathname: '/ride/widget',
+			pathname: '/ride/widget?org=tempe-bicycle-action-group',
 			layoutType: 'ride',
 			entry: '/src/routes/ride/widget/+page.svelte',
 			seedCart: false,
 			data: {
+				legacyWidRetired: true,
 				organizations: [
 					{
 						id: 'group-tbag',
@@ -567,7 +568,13 @@ function buildRouteFixtures() {
 						state: 'AZ'
 					}
 				],
-				preselectedOrganization: null
+				preselectedOrganization: {
+					id: 'group-tbag',
+					slug: 'tempe-bicycle-action-group',
+					name: 'Tempe Bicycle Action Group',
+					city: 'Tempe',
+					state: 'AZ'
+				}
 			}
 		},
 		'/ride/widget/frame': {
@@ -1840,24 +1847,85 @@ test('ride controls meet >= 4.5:1 text contrast in light and dark modes and /rid
 			`/ride/new (${colorMode}) Back to rides link contrast ${rideNewMetrics.backLinkContrast}:1 must be >= 4.5:1`
 		);
 
-		// 2. /ride/widget Reset button
+		// 2. /ride/widget Reset button, Clear organization button, retired ?wid= banner icon, and geocoding alerts
 		await renderRouteInMode(page, '/ride/widget', colorMode);
-		const resetMetrics = await page.evaluate(() => {
+		const widgetStaticMetrics = await page.evaluate(() => {
 			const { measureControlContrast } = globalThis.__wcagContrast;
-			const resetBtn = Array.from(document.querySelectorAll('button')).find(
-				(btn) => (btn.textContent || '').trim() === 'Reset'
+			const buttons = Array.from(document.querySelectorAll('button'));
+			const resetBtn = buttons.find((btn) => (btn.textContent || '').trim() === 'Reset');
+			const clearOrgBtn = buttons.find((btn) =>
+				(btn.textContent || '').includes('Clear organization')
 			);
-			return resetBtn ? measureControlContrast(resetBtn) : null;
+			const retiredBanner = Array.from(document.querySelectorAll('[role="status"]')).find((el) =>
+				(el.textContent || '').includes('?wid=')
+			);
+			const retiredIcon = retiredBanner ? retiredBanner.querySelector('svg') : null;
+			return {
+				reset: resetBtn ? measureControlContrast(resetBtn) : null,
+				clearOrg: clearOrgBtn ? measureControlContrast(clearOrgBtn) : null,
+				retiredIcon: retiredIcon ? measureControlContrast(retiredIcon) : null
+			};
 		});
-		assert.ok(resetMetrics, `Expected Reset button on /ride/widget (${colorMode})`);
+		assert.ok(widgetStaticMetrics.reset, `Expected Reset button on /ride/widget (${colorMode})`);
 		assert.ok(
-			resetMetrics.fgContrast >= 4.5,
-			`/ride/widget (${colorMode}) Reset button text contrast ${resetMetrics.fgContrast}:1 must be >= 4.5:1`
+			widgetStaticMetrics.reset.fgContrast >= 4.5,
+			`/ride/widget (${colorMode}) Reset button text contrast ${widgetStaticMetrics.reset.fgContrast}:1 must be >= 4.5:1`
 		);
 		assert.ok(
-			resetMetrics.effectiveBoundaryContrast >= 3.0,
-			`/ride/widget (${colorMode}) Reset button boundary contrast ${resetMetrics.effectiveBoundaryContrast}:1 must be >= 3.0:1`
+			widgetStaticMetrics.reset.effectiveBoundaryContrast >= 3.0,
+			`/ride/widget (${colorMode}) Reset button boundary contrast ${widgetStaticMetrics.reset.effectiveBoundaryContrast}:1 must be >= 3.0:1`
 		);
+		assert.ok(
+			widgetStaticMetrics.clearOrg,
+			`Expected Clear organization button on /ride/widget (${colorMode})`
+		);
+		assert.ok(
+			widgetStaticMetrics.clearOrg.fgContrast >= 4.5,
+			`/ride/widget (${colorMode}) Clear organization button text contrast ${widgetStaticMetrics.clearOrg.fgContrast}:1 must be >= 4.5:1`
+		);
+		assert.ok(
+			widgetStaticMetrics.retiredIcon,
+			`Expected retired ?wid= banner icon on /ride/widget (${colorMode})`
+		);
+		assert.ok(
+			widgetStaticMetrics.retiredIcon.fgContrast >= 3.0,
+			`/ride/widget (${colorMode}) retired ?wid= banner icon contrast ${widgetStaticMetrics.retiredIcon.fgContrast}:1 must be >= 3.0:1`
+		);
+
+		const locationInput = page.locator('#widget-location-input');
+		await locationInput.fill('Nowhereville 00000');
+		const geoAlert = page.locator('p[role="alert"]').filter({ hasText: 'Nowhereville 00000' });
+		await geoAlert.waitFor({ state: 'visible', timeout: 5000 });
+		const unmatchedAlertMetrics = await geoAlert.evaluate((el) =>
+			globalThis.__wcagContrast.measureControlContrast(el)
+		);
+		assert.ok(
+			unmatchedAlertMetrics.fgContrast >= 4.5,
+			`/ride/widget (${colorMode}) geocoding unmatched alert contrast ${unmatchedAlertMetrics.fgContrast}:1 must be >= 4.5:1`
+		);
+
+		const failGeocodeHandler = async (/** @type {import('playwright').Route} */ route) => {
+			await route.fulfill({
+				status: 503,
+				contentType: 'application/json',
+				body: JSON.stringify({ error: 'Geocode unavailable' })
+			});
+		};
+		await page.route('**/api/geocode*', failGeocodeHandler);
+		try {
+			await locationInput.fill('Errorville 99999');
+			const geoErrorAlert = page.locator('p[role="alert"]').filter({ hasText: 'Errorville 99999' });
+			await geoErrorAlert.waitFor({ state: 'visible', timeout: 5000 });
+			const errorAlertMetrics = await geoErrorAlert.evaluate((el) =>
+				globalThis.__wcagContrast.measureControlContrast(el)
+			);
+			assert.ok(
+				errorAlertMetrics.fgContrast >= 4.5,
+				`/ride/widget (${colorMode}) geocoding error alert contrast ${errorAlertMetrics.fgContrast}:1 must be >= 4.5:1`
+			);
+		} finally {
+			await page.unroute('**/api/geocode*', failGeocodeHandler);
+		}
 
 		// 3. RideEditor Required badges, Hosting heading/description, and inactive roster tabs
 		await renderRouteInMode(page, '/ride/sample-ride/manage', colorMode);
