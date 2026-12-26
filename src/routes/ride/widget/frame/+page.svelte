@@ -13,6 +13,7 @@
 	} from '#lib/calendar/monthGrid';
 	import DirectoryMapExplorer from '#lib/components/map/DirectoryMapExplorer.svelte';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
+	import { acquireDocumentScrollLock } from '#lib/components/ui/modalDialog.js';
 	import { focusScrollTarget, isElementVisibleAndFocusable } from '#lib/client/focusTarget.js';
 	import { isValidLatLng } from '#lib/map/leaflet';
 	import { watchImageError } from '#lib/media/optimized';
@@ -29,7 +30,7 @@
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconSearch from '@lucide/svelte/icons/search';
 	import IconX from '@lucide/svelte/icons/x';
-	import { flushSync, onMount } from 'svelte';
+	import { flushSync, onDestroy, onMount } from 'svelte';
 	import { slide } from 'svelte/transition';
 	import {
 		extractRideCity,
@@ -88,6 +89,8 @@
 	let dayDialog = $state(null);
 	/** @type {any} */
 	let dayModalTrigger = null;
+	/** @type {(() => void) | null} */
+	let releaseDayModalScrollLock = null;
 	/** @type {HTMLButtonElement | null} */
 	let dayModalCloseButton = $state(null);
 	/** @type {HTMLElement | null} */
@@ -437,6 +440,11 @@
 		calendarReference = startOfMonth(next);
 	}
 
+	function releaseDayModalLock() {
+		releaseDayModalScrollLock?.();
+		releaseDayModalScrollLock = null;
+	}
+
 	function openDayModal(day, trigger) {
 		if (!day?.items?.length) return;
 		dayModalTrigger = trigger;
@@ -453,6 +461,9 @@
 		});
 		if (dayDialog && !dayDialog.open) {
 			dayDialog.showModal();
+			if (!releaseDayModalScrollLock) {
+				releaseDayModalScrollLock = acquireDocumentScrollLock();
+			}
 		}
 		dayModalCloseButton?.focus();
 	}
@@ -463,6 +474,7 @@
 
 	function handleDayModalClose() {
 		if (dayDialog?.open || (!dayModal.open && !dayModalTrigger)) return;
+		releaseDayModalLock();
 		const trigger = dayModalTrigger;
 		dayModalTrigger = null;
 		flushSync(() => {
@@ -478,6 +490,10 @@
 				: '#main-content';
 		focusScrollTarget(fallbackTarget, { block: 'start', behavior: 'instant' });
 	}
+
+	onDestroy(() => {
+		releaseDayModalLock();
+	});
 
 	function handleBackdropClick(event) {
 		if (event.target === event.currentTarget) {

@@ -13,6 +13,7 @@
 	import IconUndo2 from '@lucide/svelte/icons/undo-2';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import { focusScrollTarget } from '#lib/client/focusTarget.js';
+	import { acquireDocumentScrollLock, restoreDialogFocus } from '#lib/components/ui/modalDialog.js';
 	import {
 		buildAssistantBaseStorageKey,
 		buildAssistantLocationStorageKey,
@@ -281,13 +282,23 @@
 		});
 	});
 
+	/** @type {(() => void) | null} */
+	let releaseScrollLock = null;
+
+	function releaseAssistantScrollLock() {
+		releaseScrollLock?.();
+		releaseScrollLock = null;
+	}
+
 	$effect(() => {
 		if (!isOpen) return;
-		const root = document.documentElement;
-		const overflow = root.style.overflow;
-		root.style.overflow = 'hidden';
+		const release = acquireDocumentScrollLock();
+		releaseScrollLock = release;
 		return () => {
-			root.style.overflow = overflow;
+			release();
+			if (releaseScrollLock === release) {
+				releaseScrollLock = null;
+			}
 		};
 	});
 
@@ -347,6 +358,7 @@
 
 	function closeAssistant({ restoreFocus = true } = {}) {
 		assistantContext.markClosed();
+		releaseAssistantScrollLock();
 		if (!isOpen) {
 			if (!restoreFocus) focusRestoreVersion += 1;
 			return;
@@ -358,8 +370,7 @@
 		if (!restoreFocus) return;
 		void tick().then(() => {
 			if (restoreVersion !== focusRestoreVersion || isOpen) return;
-			const target = restoreTarget?.isConnected ? restoreTarget : toggleButtonEl;
-			target?.focus();
+			restoreDialogFocus(restoreTarget, [toggleButtonEl, '#main-content']);
 		});
 	}
 
@@ -957,7 +968,6 @@
 		if (samePage.isSamePage && typeof document !== 'undefined') {
 			event?.preventDefault();
 			closeAssistant({ restoreFocus: false });
-			document.documentElement.style.overflow = '';
 			void tick().then(() => {
 				for (const selector of samePage.candidateSelectors) {
 					const el = document.querySelector(selector);
@@ -988,7 +998,6 @@
 		if (!cleanId || typeof document === 'undefined') return;
 
 		closeAssistant({ restoreFocus: false });
-		document.documentElement.style.overflow = '';
 
 		void tick().then(() => {
 			if (typeof pageConfig?.onCitationSelect === 'function') {
