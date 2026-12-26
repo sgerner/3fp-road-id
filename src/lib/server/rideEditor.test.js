@@ -2019,8 +2019,8 @@ test('Playwright 360x800 and 375x667 verify stacked RideEditor inputs, 44px touc
 				const cohostInput = document.querySelector('input[placeholder="cohost@example.com"]');
 				const row = cohostInput?.parentElement ?? null;
 				const addBtn = row?.querySelector('button') ?? null;
-				const removeBtn = Array.from(document.querySelectorAll('button.btn-sm')).find(
-					(btn) => (btn.textContent || '').trim() === 'Remove'
+				const removeBtn = Array.from(document.querySelectorAll('button.btn-sm')).find((btn) =>
+					/^Remove\b/.test((btn.textContent || '').trim())
 				);
 				const inputRect = cohostInput ? cohostInput.getBoundingClientRect() : null;
 				const rowRect = row ? row.getBoundingClientRect() : null;
