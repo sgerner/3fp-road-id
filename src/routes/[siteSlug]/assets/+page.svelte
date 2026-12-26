@@ -770,7 +770,7 @@
 
 	.file-badge {
 		background: color-mix(in oklab, var(--color-primary-500) 22%, transparent);
-		color: var(--color-primary-800);
+		color: var(--ms-accent-fg);
 	}
 
 	:global([data-color-mode='dark']) .link-badge {
@@ -855,7 +855,7 @@
 	}
 
 	.file-action-label {
-		color: var(--color-primary-700, var(--color-primary-600));
+		color: var(--ms-accent-fg);
 	}
 
 	.cross-panel-link {
@@ -865,13 +865,13 @@
 		min-height: 2.75rem;
 		max-width: 100%;
 		padding: 0.5rem 0.75rem;
-		color: var(--color-primary-700, var(--color-primary-600));
-		text-decoration-color: color-mix(in oklab, var(--color-primary-500) 45%, transparent);
+		color: var(--ms-accent-fg);
+		text-decoration-color: color-mix(in oklab, var(--ms-accent-fg) 45%, transparent);
 	}
 
 	.cross-panel-link:hover {
-		color: var(--color-primary-800, var(--color-primary-700));
-		text-decoration-color: var(--color-primary-600, var(--color-primary-500));
+		color: var(--ms-accent-fg-hover);
+		text-decoration-color: var(--ms-accent-fg-hover);
 	}
 
 	:global([data-color-mode='dark']) .resource-title {

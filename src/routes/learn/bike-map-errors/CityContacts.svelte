@@ -59,7 +59,7 @@
 	{#if results.length > limit}
 		<button
 			type="button"
-			class="hover:bg-primary-500 hover:text-surface-950 cursor-pointer border-2 px-4 py-2 font-bold"
+			class="hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 cursor-pointer items-center border-2 px-4 py-2 font-bold"
 			aria-expanded={expanded}
 			onclick={() => (expanded = !expanded)}
 			>{expanded ? 'Show fewer cities' : 'Show all ' + results.length + ' cities'}</button

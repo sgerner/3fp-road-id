@@ -2019,8 +2019,8 @@ test('Playwright 360x800 and 375x667 verify stacked RideEditor inputs, 44px touc
 				const cohostInput = document.querySelector('input[placeholder="cohost@example.com"]');
 				const row = cohostInput?.parentElement ?? null;
 				const addBtn = row?.querySelector('button') ?? null;
-				const removeBtn = Array.from(document.querySelectorAll('button.btn-sm')).find(
-					(btn) => (btn.textContent || '').trim() === 'Remove'
+				const removeBtn = Array.from(document.querySelectorAll('button.btn-sm')).find((btn) =>
+					/^Remove\b/.test((btn.textContent || '').trim())
 				);
 				const inputRect = cohostInput ? cohostInput.getBoundingClientRect() : null;
 				const rowRect = row ? row.getBoundingClientRect() : null;
@@ -3097,7 +3097,7 @@ test('RideEditor in headless Chromium scopes hero saves, guards unsaved tabs, pr
 		const virtualModules = {
 			'$app/navigation':
 				'export const beforeNavigate = () => {}; export const goto = async () => {}; export const invalidateAll = async () => {}; export const refreshAll = async () => {};',
-			'#lib/client/navigation': `export const guardUnsavedNavigation = () => false; export const navigateAfterMutation = async (url) => { window.__NAVIGATED_TO = url; };`,
+			'#lib/client/navigation': `export { createUnsavedNavigationGuard } from '/src/lib/client/navigationCore.js'; export const navigateAfterMutation = async (url) => { window.__NAVIGATED_TO = url; };`,
 			'#lib/ai/assistantContext.svelte.js': `export function getAssistantContext() { return { register: () => () => {}, open: () => {} }; }`,
 			'#lib/components/groups/HostOrganizationSelector.svelte': `<script>let { label = 'Host organization' } = $props();</script><div>{label}</div>`,
 			'virtual:ride-editor-scope-entry': `
@@ -3475,7 +3475,7 @@ test('RideEditor exposes live region roles on all six action feedback banners an
 		const virtualModules = {
 			'$app/navigation':
 				'export const beforeNavigate = () => {}; export const goto = async () => {}; export const invalidateAll = async () => {}; export const refreshAll = async () => {};',
-			'#lib/client/navigation': `export const guardUnsavedNavigation = () => false; export const navigateAfterMutation = async (url) => { window.__NAVIGATED_TO = url; };`,
+			'#lib/client/navigation': `export { createUnsavedNavigationGuard } from '/src/lib/client/navigationCore.js'; export const navigateAfterMutation = async (url) => { window.__NAVIGATED_TO = url; };`,
 			'#lib/ai/assistantContext.svelte.js': `export function getAssistantContext() { return { register: () => () => {}, open: () => {} }; }`,
 			'#lib/components/groups/HostOrganizationSelector.svelte': `<script>let { label = 'Host organization' } = $props();</script><div>{label}</div>`,
 			'virtual:ride-editor-a11y-entry': `

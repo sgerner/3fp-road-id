@@ -109,7 +109,25 @@ test('Playwright verifies unsaved navigation, beforeunload, local close/switch g
 				export function afterNavigate() {}
 				export function onNavigate() {}
 				export async function goto(url) {
-					window.__LAST_GOTO = String(url);
+					const target = String(url);
+					window.__LAST_GOTO = target;
+					window.__GOTO_CALLS = window.__GOTO_CALLS || [];
+					window.__GOTO_CALLS.push(target);
+					const resolvedUrl = new URL(target, 'https://3fp.org');
+					const nav = {
+						type: 'goto',
+						delta: null,
+						shallow: false,
+						willUnload: false,
+						from: { url: new URL(window.__CURRENT_URL || 'https://3fp.org/') },
+						to: { url: resolvedUrl },
+						cancel: () => {
+							window.__RESUMED_GOTO_CANCELLED = true;
+						}
+					};
+					for (const fn of window.__BEFORE_NAVIGATE_HANDLERS || []) {
+						fn(nav);
+					}
 				}
 				export async function refreshAll() {}
 				export async function invalidate() {}
@@ -183,9 +201,16 @@ test('Playwright verifies unsaved navigation, beforeunload, local close/switch g
 					window.__BEFORE_NAVIGATE_HANDLERS = [];
 				};
 
-				window.__triggerBeforeNavigate = (fromHref, toHref, { shallow = false, willUnload = false } = {}) => {
+				window.__triggerBeforeNavigate = (
+					fromHref,
+					toHref,
+					{ type = 'link', delta = null, shallow = false, willUnload = false } = {}
+				) => {
+					window.__CURRENT_URL = fromHref;
 					let cancelled = false;
 					const nav = {
+						type,
+						delta,
 						shallow,
 						willUnload,
 						from: { url: new URL(fromHref) },
@@ -345,22 +370,29 @@ test('Playwright verifies unsaved navigation, beforeunload, local close/switch g
 			() => typeof (/** @type {any} */ (window).__mountStudio) === 'function'
 		);
 
-		// Helper to install deterministic window.confirm spy
-		const installConfirmSpy = async (/** @type {boolean} */ returnValue) => {
-			await page.evaluate((nextReturn) => {
+		// Helper to install deterministic spies (native window.confirm must never be called)
+		const resetNavigationSpies = async () => {
+			await page.evaluate(() => {
 				const win = /** @type {any} */ (window);
 				win.__CONFIRM_MESSAGES = [];
+				win.__GOTO_CALLS = [];
+				win.__LAST_GOTO = null;
+				win.__RESUMED_GOTO_CANCELLED = false;
+				win.__HISTORY_GO_DELTAS = [];
 				window.confirm = (msg) => {
 					win.__CONFIRM_MESSAGES.push(String(msg ?? ''));
-					return nextReturn;
+					return false;
 				};
-			}, returnValue);
+				window.history.go = (delta) => {
+					win.__HISTORY_GO_DELTAS.push(delta);
+				};
+			});
 		};
 
 		// -------------------------------------------------------------------------
 		// 1. Membership Studio
 		// -------------------------------------------------------------------------
-		await installConfirmSpy(false);
+		await resetNavigationSpies();
 		await page.evaluate(() => {
 			const win = /** @type {any} */ (window);
 			win.__mountStudio('membership', {
@@ -396,12 +428,19 @@ test('Playwright verifies unsaved navigation, beforeunload, local close/switch g
 					'https://3fp.org/groups/tbag/manage/accounting'
 				),
 				unloadBlocked: win.__dispatchBeforeUnload(),
-				prompts: win.__CONFIRM_MESSAGES.length
+				prompts: win.__CONFIRM_MESSAGES.length,
+				dialogOpen: Boolean(document.querySelector('dialog.confirm-dialog[open]'))
 			};
 		});
-		assert.deepEqual(membershipClean, { cancelled: false, unloadBlocked: false, prompts: 0 });
+		assert.deepEqual(membershipClean, {
+			cancelled: false,
+			unloadBlocked: false,
+			prompts: 0,
+			dialogOpen: false
+		});
 
 		// Make program dirty by editing the CTA label
+		await page.locator('#setting-cta').focus();
 		await page.locator('#setting-cta').fill('Become a Member');
 
 		let membershipDirty = await page.evaluate(() => {
@@ -412,12 +451,70 @@ test('Playwright verifies unsaved navigation, beforeunload, local close/switch g
 					'https://3fp.org/groups/tbag/manage/accounting'
 				),
 				unloadBlocked: win.__dispatchBeforeUnload(),
-				prompts: [...win.__CONFIRM_MESSAGES]
+				prompts: win.__CONFIRM_MESSAGES.length
 			};
 		});
 		assert.equal(membershipDirty.cancelled, true);
 		assert.equal(membershipDirty.unloadBlocked, true);
-		assert.equal(membershipDirty.prompts.length, 1);
+		assert.equal(membershipDirty.prompts, 0, 'Must not invoke native window.confirm()');
+		await page.locator('dialog.confirm-dialog[open]').waitFor({ state: 'visible' });
+
+		// Stay button keeps user on page and restores focus to prior control
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Stay in studio' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		await page.waitForFunction(() => document.activeElement?.id === 'setting-cta');
+		assert.equal(
+			await page.evaluate(() => /** @type {any} */ (window).__GOTO_CALLS.length),
+			0,
+			'Staying must not navigate'
+		);
+
+		// Confirming leave resumes goto once without triggering a second prompt
+		await page.evaluate(() =>
+			/** @type {any} */ (window).__triggerBeforeNavigate(
+				'https://3fp.org/groups/tbag/manage/membership?view=program',
+				'https://3fp.org/groups/tbag/manage/accounting'
+			)
+		);
+		await page.locator('dialog.confirm-dialog[open]').waitFor({ state: 'visible' });
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Leave studio' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		const membershipConfirmed = await page.evaluate(() => {
+			const win = /** @type {any} */ (window);
+			return {
+				gotoCalls: [...win.__GOTO_CALLS],
+				resumedCancelled: win.__RESUMED_GOTO_CANCELLED,
+				prompts: win.__CONFIRM_MESSAGES.length
+			};
+		});
+		assert.deepEqual(membershipConfirmed, {
+			gotoCalls: ['/groups/tbag/manage/accounting'],
+			resumedCancelled: false,
+			prompts: 0
+		});
+
+		// Popstate back traversal cancels and resumes via window.history.go(delta), not goto
+		await resetNavigationSpies();
+		const popstateCancelled = await page.evaluate(() =>
+			/** @type {any} */ (window).__triggerBeforeNavigate(
+				'https://3fp.org/groups/tbag/manage/membership?view=program',
+				'https://3fp.org/groups/tbag/manage',
+				{ type: 'popstate', delta: -1 }
+			)
+		);
+		assert.equal(popstateCancelled, true);
+		await page.locator('dialog.confirm-dialog[open]').waitFor({ state: 'visible' });
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Leave studio' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		const popstateResult = await page.evaluate(() => {
+			const win = /** @type {any} */ (window);
+			return {
+				historyDeltas: [...win.__HISTORY_GO_DELTAS],
+				gotoCalls: [...win.__GOTO_CALLS],
+				prompts: win.__CONFIRM_MESSAGES.length
+			};
+		});
+		assert.deepEqual(popstateResult, { historyDeltas: [-1], gotoCalls: [], prompts: 0 });
 
 		// Unmount cleans up beforeunload listener
 		await page.evaluate(() => /** @type {any} */ (window).__unmountStudio());
@@ -430,7 +527,7 @@ test('Playwright verifies unsaved navigation, beforeunload, local close/switch g
 		// -------------------------------------------------------------------------
 		// 2. RideEditor
 		// -------------------------------------------------------------------------
-		await installConfirmSpy(false);
+		await resetNavigationSpies();
 		await page.evaluate(() => {
 			const win = /** @type {any} */ (window);
 			win.__mountStudio('ride', {
@@ -485,10 +582,16 @@ test('Playwright verifies unsaved navigation, beforeunload, local close/switch g
 					'https://3fp.org/ride'
 				),
 				unloadBlocked: win.__dispatchBeforeUnload(),
-				prompts: win.__CONFIRM_MESSAGES.length
+				prompts: win.__CONFIRM_MESSAGES.length,
+				dialogOpen: Boolean(document.querySelector('dialog.confirm-dialog[open]'))
 			};
 		});
-		assert.deepEqual(rideClean, { cancelled: false, unloadBlocked: false, prompts: 0 });
+		assert.deepEqual(rideClean, {
+			cancelled: false,
+			unloadBlocked: false,
+			prompts: 0,
+			dialogOpen: false
+		});
 
 		// Edit ride title -> dirty
 		await page.getByLabel('Ride title').fill('Saturday Espresso Spin');
@@ -500,17 +603,20 @@ test('Playwright verifies unsaved navigation, beforeunload, local close/switch g
 					'https://3fp.org/ride'
 				),
 				unloadBlocked: win.__dispatchBeforeUnload(),
-				prompts: [...win.__CONFIRM_MESSAGES]
+				prompts: win.__CONFIRM_MESSAGES.length
 			};
 		});
 		assert.equal(rideDirty.cancelled, true);
 		assert.equal(rideDirty.unloadBlocked, true);
-		assert.equal(rideDirty.prompts.length, 1);
+		assert.equal(rideDirty.prompts, 0, 'RideEditor must not invoke native window.confirm()');
+		await page.locator('dialog.confirm-dialog[open]').waitFor({ state: 'visible' });
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Stay on page' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
 
 		// Save ride -> resets savedRideFingerprint so navigation is clean again
 		await page.getByRole('button', { name: 'Save changes' }).first().click();
 		await page.waitForFunction(() => document.body.textContent?.includes('Ride updated.'));
-		await installConfirmSpy(false);
+		await resetNavigationSpies();
 		let rideAfterSave = await page.evaluate(() => {
 			const win = /** @type {any} */ (window);
 			return {
@@ -519,10 +625,16 @@ test('Playwright verifies unsaved navigation, beforeunload, local close/switch g
 					'https://3fp.org/ride'
 				),
 				unloadBlocked: win.__dispatchBeforeUnload(),
-				prompts: win.__CONFIRM_MESSAGES.length
+				prompts: win.__CONFIRM_MESSAGES.length,
+				dialogOpen: Boolean(document.querySelector('dialog.confirm-dialog[open]'))
 			};
 		});
-		assert.deepEqual(rideAfterSave, { cancelled: false, unloadBlocked: false, prompts: 0 });
+		assert.deepEqual(rideAfterSave, {
+			cancelled: false,
+			unloadBlocked: false,
+			prompts: 0,
+			dialogOpen: false
+		});
 
 		// Unmount cleans up beforeunload listener
 		await page.evaluate(() => /** @type {any} */ (window).__unmountStudio());
@@ -535,7 +647,7 @@ test('Playwright verifies unsaved navigation, beforeunload, local close/switch g
 		// -------------------------------------------------------------------------
 		// 3. Updates Studio
 		// -------------------------------------------------------------------------
-		await installConfirmSpy(false);
+		await resetNavigationSpies();
 		await page.evaluate(() => {
 			const win = /** @type {any} */ (window);
 			win.__mountStudio('news', {
@@ -578,10 +690,16 @@ test('Playwright verifies unsaved navigation, beforeunload, local close/switch g
 					'https://3fp.org/groups/tbag/manage/email'
 				),
 				unloadBlocked: win.__dispatchBeforeUnload(),
-				prompts: win.__CONFIRM_MESSAGES.length
+				prompts: win.__CONFIRM_MESSAGES.length,
+				dialogOpen: Boolean(document.querySelector('dialog.confirm-dialog[open]'))
 			};
 		});
-		assert.deepEqual(newsClean, { cancelled: false, unloadBlocked: false, prompts: 0 });
+		assert.deepEqual(newsClean, {
+			cancelled: false,
+			unloadBlocked: false,
+			prompts: 0,
+			dialogOpen: false
+		});
 
 		// Type title -> dirty
 		await page.locator('#update-title-field').fill('Draft Summer Update');
@@ -593,15 +711,18 @@ test('Playwright verifies unsaved navigation, beforeunload, local close/switch g
 					'https://3fp.org/groups/tbag/manage/email'
 				),
 				unloadBlocked: win.__dispatchBeforeUnload(),
-				prompts: [...win.__CONFIRM_MESSAGES]
+				prompts: win.__CONFIRM_MESSAGES.length
 			};
 		});
 		assert.equal(newsDirty.cancelled, true);
 		assert.equal(newsDirty.unloadBlocked, true);
-		assert.equal(newsDirty.prompts.length, 1);
+		assert.equal(newsDirty.prompts, 0, 'Updates Studio must not invoke native window.confirm()');
+		await page.locator('dialog.confirm-dialog[open]').waitFor({ state: 'visible' });
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Stay in studio' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
 
-		// Clicking archive link when confirm returns false aborts click (defaultPrevented)
-		await installConfirmSpy(false);
+		// Clicking archive post link while dirty intercepts click and opens ConfirmDialog once
+		await resetNavigationSpies();
 		const archiveDeclined = await page.evaluate(() => {
 			const win = /** @type {any} */ (window);
 			const link = document.querySelector('a.post-card-link');
@@ -613,34 +734,40 @@ test('Playwright verifies unsaved navigation, beforeunload, local close/switch g
 				prompts: win.__CONFIRM_MESSAGES.length
 			};
 		});
-		assert.deepEqual(archiveDeclined, { defaultPrevented: true, prompts: 1 });
+		assert.deepEqual(archiveDeclined, { defaultPrevented: true, prompts: 0 });
+		await page.locator('dialog.confirm-dialog[open]').waitFor({ state: 'visible' });
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Keep editing' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		assert.equal(
+			await page.evaluate(() => /** @type {any} */ (window).__GOTO_CALLS.length),
+			0,
+			'Keep editing must not switch posts'
+		);
 
-		// Clicking archive link when confirm returns true prompts ONCE and does NOT double prompt on beforeNavigate
-		await installConfirmSpy(true);
-		const archiveAccepted = await page.evaluate(() => {
-			const win = /** @type {any} */ (window);
-			let preventedByHandler = false;
-			/** @param {MouseEvent} e */
-			const stopActualNavigation = (e) => {
-				preventedByHandler = e.defaultPrevented;
-				e.preventDefault();
-			};
-			document.addEventListener('click', stopActualNavigation, { once: true });
+		// Confirming post switch invokes goto once without double-prompting on beforeNavigate
+		await page.evaluate(() => {
 			const link = document.querySelector('a.post-card-link');
 			if (!link) throw new Error('Archive post link not found');
-			const event = new MouseEvent('click', { bubbles: true, cancelable: true });
-			link.dispatchEvent(event);
-			const navCancelled = win.__triggerBeforeNavigate(
-				'https://3fp.org/groups/tbag/manage/news',
-				'https://3fp.org/groups/tbag/manage/news?edit=spring-rollout#update-title-field'
-			);
+			link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+		});
+		await page.locator('dialog.confirm-dialog[open]').waitFor({ state: 'visible' });
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Discard and switch' })
+			.click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
+		const archiveAccepted = await page.evaluate(() => {
+			const win = /** @type {any} */ (window);
 			return {
-				defaultPrevented: preventedByHandler,
-				navCancelled,
+				gotoCalls: [...win.__GOTO_CALLS],
+				resumedCancelled: win.__RESUMED_GOTO_CANCELLED,
 				prompts: win.__CONFIRM_MESSAGES.length
 			};
 		});
-		assert.deepEqual(archiveAccepted, { defaultPrevented: false, navCancelled: false, prompts: 1 });
+		assert.deepEqual(archiveAccepted, {
+			gotoCalls: ['/groups/tbag/manage/news?edit=spring-rollout#update-title-field'],
+			resumedCancelled: false,
+			prompts: 0
+		});
 
 		// Unmount cleans up beforeunload listener
 		await page.evaluate(() => /** @type {any} */ (window).__unmountStudio());
@@ -653,7 +780,7 @@ test('Playwright verifies unsaved navigation, beforeunload, local close/switch g
 		// -------------------------------------------------------------------------
 		// 4. Social Media Studio
 		// -------------------------------------------------------------------------
-		await installConfirmSpy(false);
+		await resetNavigationSpies();
 		await page.evaluate(() => {
 			const win = /** @type {any} */ (window);
 			win.__mountStudio('social', {
@@ -712,8 +839,8 @@ test('Playwright verifies unsaved navigation, beforeunload, local close/switch g
 		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Keep editing' }).click();
 		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
 
-		// Route navigation and beforeunload also warn while composer is dirty
-		await installConfirmSpy(false);
+		// Route navigation and beforeunload also warn via ConfirmDialog while composer is dirty
+		await resetNavigationSpies();
 		const socialDirtyNav = await page.evaluate(() => {
 			const win = /** @type {any} */ (window);
 			return {
@@ -725,10 +852,13 @@ test('Playwright verifies unsaved navigation, beforeunload, local close/switch g
 				prompts: win.__CONFIRM_MESSAGES.length
 			};
 		});
-		assert.deepEqual(socialDirtyNav, { cancelled: true, unloadBlocked: true, prompts: 1 });
+		assert.deepEqual(socialDirtyNav, { cancelled: true, unloadBlocked: true, prompts: 0 });
+		await page.locator('dialog.confirm-dialog[open]').waitFor({ state: 'visible' });
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Stay in studio' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
 
 		// Saving draft resets dirty state so closing no longer prompts
-		await installConfirmSpy(false);
+		await resetNavigationSpies();
 		await page
 			.locator('dialog.composer-dialog')
 			.getByRole('button', { name: /^Draft$/i })

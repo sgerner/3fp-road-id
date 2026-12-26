@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { compile } from 'svelte/compiler';
-import { guardUnsavedNavigation } from '#lib/client/navigationCore.js';
+import { createUnsavedNavigationGuard } from '#lib/client/navigationCore.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../..');
 
@@ -15,14 +15,18 @@ function readRepoFile(relPath) {
 }
 
 const STUDIO_FILES = [
+	'src/lib/components/ui/UnsavedNavigationDialog.svelte',
+	'src/routes/profile/+page.svelte',
 	'src/routes/groups/[slug]/manage/membership/+page.svelte',
+	'src/routes/groups/[slug]/manage/presence/+page.svelte',
+	'src/routes/groups/[slug]/manage/email/+page.svelte',
 	'src/lib/components/ride/RideEditor.svelte',
 	'src/lib/components/groups/GroupNewsEditorForm.svelte',
 	'src/routes/groups/[slug]/manage/news/+page.svelte',
 	'src/lib/components/groups/GroupSocialManager.svelte'
 ];
 
-test('all four guarded studio files compile cleanly for client and server targets', () => {
+test('all guarded studio, profile, and dialog files compile cleanly for client and server targets', () => {
 	for (const relPath of STUDIO_FILES) {
 		const source = readRepoFile(relPath);
 		const filename = path.basename(relPath);
@@ -33,30 +37,88 @@ test('all four guarded studio files compile cleanly for client and server target
 	}
 });
 
-test('Membership Studio wires beforeNavigate and cleaned-up beforeunload using isProgramDirty && !savingProgram && !busy', () => {
+test('Membership Studio wires createUnsavedNavigationGuard, UnsavedNavigationDialog, and cleaned-up beforeunload', () => {
 	const source = readRepoFile('src/routes/groups/[slug]/manage/membership/+page.svelte');
 
 	assert.match(source, /import\s*\{[^}]*\bonMount\b[^}]*\}\s*from\s*'svelte'/);
-	assert.match(source, /import\s*\{[^}]*\bbeforeNavigate\b[^}]*\}\s*from\s*'\$app\/navigation'/);
 	assert.match(
 		source,
-		/import\s*\{[^}]*\bguardUnsavedNavigation\b[^}]*\}\s*from\s*'#lib\/client\/navigation'/
+		/import\s*\{[^}]*\bbeforeNavigate\b[^}]*\bgoto\b[^}]*\}\s*from\s*'\$app\/navigation'/
 	);
 	assert.match(
 		source,
-		/beforeNavigate\(\(navigation\)\s*=>\s*\{\s*guardUnsavedNavigation\(navigation,\s*\{\s*shouldWarn:\s*isProgramDirty\s*&&\s*!savingProgram\s*&&\s*!busy,/s
+		/import\s*\{[^}]*\bcreateUnsavedNavigationGuard\b[^}]*\}\s*from\s*'#lib\/client\/navigation'/
 	);
+	assert.match(
+		source,
+		/import\s+UnsavedNavigationDialog\s+from\s+'#lib\/components\/ui\/UnsavedNavigationDialog\.svelte'/
+	);
+	assert.match(
+		source,
+		/createUnsavedNavigationGuard\(\{\s*isDirty:\s*\(\)\s*=>\s*isProgramDirty\s*&&\s*!savingProgram\s*&&\s*!busy,/s
+	);
+	assert.match(
+		source,
+		/beforeNavigate\(\(navigation\)\s*=>\s*\{\s*unsavedNavigationGuard\.handleBeforeNavigate\(navigation\);/s
+	);
+	assert.match(source, /<UnsavedNavigationDialog[\s\S]*open=\{leaveConfirmOpen\}/);
+	assert.doesNotMatch(source, /\b(?:window|globalThis)\.confirm\b/);
 	assert.match(source, /window\.addEventListener\('beforeunload',\s*warn\)/);
 	assert.match(source, /window\.removeEventListener\('beforeunload',\s*warn\)/);
 });
 
-test('RideEditor tracks savedRideFingerprint alongside occurrence and organizer email drafts and cleans up beforeunload', () => {
+test('Public Presence Studio and Email Studio wire createUnsavedNavigationGuard, UnsavedNavigationDialog, and beforeunload', () => {
+	const presenceSource = readRepoFile('src/routes/groups/[slug]/manage/presence/+page.svelte');
+	assert.match(
+		presenceSource,
+		/import\s*\{[^}]*\bbeforeNavigate\b[^}]*\bgoto\b[^}]*\}\s*from\s*'\$app\/navigation'/
+	);
+	assert.match(
+		presenceSource,
+		/import\s*\{[^}]*\bcreateUnsavedNavigationGuard\b[^}]*\}\s*from\s*'#lib\/client\/navigation'/
+	);
+	assert.match(
+		presenceSource,
+		/createUnsavedNavigationGuard\(\{\s*isDirty:\s*\(\)\s*=>\s*dirty\s*&&\s*!submitting,/s
+	);
+	assert.match(presenceSource, /<UnsavedNavigationDialog[\s\S]*open=\{leaveConfirmOpen\}/);
+	assert.doesNotMatch(presenceSource, /\b(?:window|globalThis)\.confirm\b/);
+	assert.match(presenceSource, /window\.addEventListener\('beforeunload',\s*warn\)/);
+	assert.match(presenceSource, /window\.removeEventListener\('beforeunload',\s*warn\)/);
+
+	const emailSource = readRepoFile('src/routes/groups/[slug]/manage/email/+page.svelte');
+	assert.match(
+		emailSource,
+		/import\s*\{[^}]*\bbeforeNavigate\b[^}]*\bgoto\b[^}]*\}\s*from\s*'\$app\/navigation'/
+	);
+	assert.match(
+		emailSource,
+		/import\s*\{[^}]*\bcreateUnsavedNavigationGuard\b[^}]*\}\s*from\s*'#lib\/client\/navigation'/
+	);
+	assert.match(
+		emailSource,
+		/createUnsavedNavigationGuard\(\{\s*isDirty:\s*\(\)\s*=>\s*dirty\s*&&\s*!busy,/s
+	);
+	assert.match(emailSource, /<UnsavedNavigationDialog[\s\S]*open=\{leaveConfirmOpen\}/);
+	assert.doesNotMatch(emailSource, /\b(?:window|globalThis)\.confirm\b/);
+	assert.match(emailSource, /window\.addEventListener\('beforeunload',\s*warn\)/);
+	assert.match(emailSource, /window\.removeEventListener\('beforeunload',\s*warn\)/);
+});
+
+test('RideEditor tracks savedRideFingerprint alongside occurrence and organizer email drafts and wires UnsavedNavigationDialog', () => {
 	const source = readRepoFile('src/lib/components/ride/RideEditor.svelte');
 
-	assert.match(source, /import\s*\{[^}]*\bbeforeNavigate\b[^}]*\}\s*from\s*'\$app\/navigation'/);
 	assert.match(
 		source,
-		/import\s*\{[^}]*\bguardUnsavedNavigation\b[^}]*\}\s*from\s*'#lib\/client\/navigation'/
+		/import\s*\{[^}]*\bbeforeNavigate\b[^}]*\bgoto\b[^}]*\}\s*from\s*'\$app\/navigation'/
+	);
+	assert.match(
+		source,
+		/import\s*\{[^}]*\bcreateUnsavedNavigationGuard\b[^}]*\}\s*from\s*'#lib\/client\/navigation'/
+	);
+	assert.match(
+		source,
+		/import\s+UnsavedNavigationDialog\s+from\s+'#lib\/components\/ui\/UnsavedNavigationDialog\.svelte'/
 	);
 	assert.match(source, /let\s+savedRideFingerprint\s*=\s*\$state\(''\)/);
 	assert.match(
@@ -77,8 +139,14 @@ test('RideEditor tracks savedRideFingerprint alongside occurrence and organizer 
 	);
 	assert.match(
 		source,
-		/beforeNavigate\(\(navigation\)\s*=>\s*\{\s*guardUnsavedNavigation\(navigation,\s*\{\s*shouldWarn:\s*hasUnsavedRideChanges\s*&&\s*!isRideSaving,/s
+		/createUnsavedNavigationGuard\(\{\s*isDirty:\s*\(\)\s*=>\s*hasUnsavedRideChanges\s*&&\s*!isRideSaving,/s
 	);
+	assert.match(
+		source,
+		/beforeNavigate\(\(navigation\)\s*=>\s*\{\s*unsavedNavigationGuard\.handleBeforeNavigate\(navigation\);/s
+	);
+	assert.match(source, /<UnsavedNavigationDialog[\s\S]*open=\{leaveConfirmOpen\}/);
+	assert.doesNotMatch(source, /\b(?:window|globalThis)\.confirm\b/);
 	// Baseline is initialized on hydration and refreshed after save
 	assert.ok(
 		(source.match(/savedRideFingerprint\s*=\s*rideDraftFingerprint\(buildPayload\(\)\)/g) || [])
@@ -89,7 +157,7 @@ test('RideEditor tracks savedRideFingerprint alongside occurrence and organizer 
 	assert.match(source, /window\.removeEventListener\('beforeunload',\s*warn\)/);
 });
 
-test('Updates Studio derives dirty state in GroupNewsEditorForm and guards navigation, unload, and post switching without double prompting', () => {
+test('Updates Studio derives dirty state in GroupNewsEditorForm and guards navigation, unload, and post switching via ConfirmDialog', () => {
 	const formSource = readRepoFile('src/lib/components/groups/GroupNewsEditorForm.svelte');
 	const pageSource = readRepoFile('src/routes/groups/[slug]/manage/news/+page.svelte');
 
@@ -109,13 +177,18 @@ test('Updates Studio derives dirty state in GroupNewsEditorForm and guards navig
 	assert.match(pageSource, /import\s*\{[^}]*\bonMount\b[^}]*\}\s*from\s*'svelte'/);
 	assert.match(
 		pageSource,
-		/import\s*\{[^}]*\bbeforeNavigate\b[^}]*\}\s*from\s*'\$app\/navigation'/
+		/import\s*\{[^}]*\bbeforeNavigate\b[^}]*\bgoto\b[^}]*\}\s*from\s*'\$app\/navigation'/
 	);
 	assert.match(
 		pageSource,
-		/import\s*\{[^}]*\bguardUnsavedNavigation\b[^}]*\}\s*from\s*'#lib\/client\/navigation\.js'/
+		/import\s*\{[^}]*\bcreateUnsavedNavigationGuard\b[^}]*\}\s*from\s*'#lib\/client\/navigation\.js'/
+	);
+	assert.match(
+		pageSource,
+		/import\s+UnsavedNavigationDialog\s+from\s+'#lib\/components\/ui\/UnsavedNavigationDialog\.svelte'/
 	);
 	assert.match(pageSource, /function\s+handlePostSwitchClick\(event\)/);
+	assert.match(pageSource, /unsavedNavigationGuard\.requestNavigation\(/);
 	assert.match(pageSource, /class="btn-new"[\s\S]*onclick=\{handlePostSwitchClick\}/);
 	assert.match(pageSource, /class="post-card-link"[\s\S]*onclick=\{handlePostSwitchClick\}/);
 	assert.match(
@@ -124,19 +197,28 @@ test('Updates Studio derives dirty state in GroupNewsEditorForm and guards navig
 	);
 	assert.match(
 		pageSource,
-		/beforeNavigate\(\(navigation\)\s*=>\s*\{[\s\S]*guardUnsavedNavigation\(/
+		/beforeNavigate\(\(navigation\)\s*=>\s*\{[\s\S]*unsavedNavigationGuard\.handleBeforeNavigate\(navigation\);/
 	);
+	assert.match(pageSource, /<UnsavedNavigationDialog[\s\S]*open=\{leaveConfirmOpen\}/);
+	assert.doesNotMatch(pageSource, /\b(?:window|globalThis)\.confirm\b/);
 	assert.match(pageSource, /window\.addEventListener\('beforeunload',\s*warn\)/);
 	assert.match(pageSource, /window\.removeEventListener\('beforeunload',\s*warn\)/);
 });
 
-test('Social Media Studio tracks composer dirty state, guards closeComposerModal and native dialog oncancel, and wires navigation/unload guards', () => {
+test('Social Media Studio tracks composer dirty state, guards closeComposerModal and native dialog oncancel, and wires UnsavedNavigationDialog', () => {
 	const source = readRepoFile('src/lib/components/groups/GroupSocialManager.svelte');
 
-	assert.match(source, /import\s*\{[^}]*\bbeforeNavigate\b[^}]*\}\s*from\s*'\$app\/navigation'/);
 	assert.match(
 		source,
-		/import\s*\{[^}]*\bguardUnsavedNavigation\b[^}]*\}\s*from\s*'#lib\/client\/navigation'/
+		/import\s*\{[^}]*\bbeforeNavigate\b[^}]*\bgoto\b[^}]*\}\s*from\s*'\$app\/navigation'/
+	);
+	assert.match(
+		source,
+		/import\s*\{[^}]*\bcreateUnsavedNavigationGuard\b[^}]*\}\s*from\s*'#lib\/client\/navigation'/
+	);
+	assert.match(
+		source,
+		/import\s+UnsavedNavigationDialog\s+from\s+'#lib\/components\/ui\/UnsavedNavigationDialog\.svelte'/
 	);
 	assert.match(source, /let\s+savedComposerSnapshot\s*=\s*\$state\(''\)/);
 	assert.match(
@@ -147,7 +229,7 @@ test('Social Media Studio tracks composer dirty state, guards closeComposerModal
 		source,
 		/function\s+closeComposerModal\(options\s*=\s*\{\}\)[\s\S]*openConfirmDialog\(/
 	);
-	assert.doesNotMatch(source, /\bwindow\.confirm\(/);
+	assert.doesNotMatch(source, /\b(?:window|globalThis)\.confirm\b/);
 	assert.match(
 		source,
 		/function\s+handleComposerDialogCancel\(event\)\s*\{\s*event\.preventDefault\(\);\s*closeComposerModal\(\);\s*\}/s
@@ -157,86 +239,107 @@ test('Social Media Studio tracks composer dirty state, guards closeComposerModal
 	assert.match(source, /closeComposerModal\(\{\s*force:\s*true\s*\}\)/);
 	assert.match(
 		source,
-		/beforeNavigate\(\(navigation\)\s*=>\s*\{\s*guardUnsavedNavigation\(navigation,\s*\{\s*shouldWarn:\s*isComposerDirty\s*&&\s*!submittingIntent,/s
+		/createUnsavedNavigationGuard\(\{\s*isDirty:\s*\(\)\s*=>\s*isComposerDirty\s*&&\s*!submittingIntent,/s
 	);
+	assert.match(
+		source,
+		/beforeNavigate\(\(navigation\)\s*=>\s*\{\s*unsavedNavigationGuard\.handleBeforeNavigate\(navigation\);/s
+	);
+	assert.match(source, /<UnsavedNavigationDialog[\s\S]*open=\{leaveConfirmOpen\}/);
 	assert.match(source, /window\.addEventListener\('beforeunload',\s*warn\)/);
 	assert.match(source, /window\.removeEventListener\('beforeunload',\s*warn\)/);
 });
 
-test('guardUnsavedNavigation cancels cross-studio navigation when dirty and allows clean or shallow transitions', () => {
+test('createUnsavedNavigationGuard cancels cross-studio navigation when dirty, resumes on confirm, and allows clean or shallow transitions', async () => {
 	const studioRoutes = [
 		{
 			from: 'https://3fp.org/groups/tbag/manage/membership?view=program',
 			to: 'https://3fp.org/groups/tbag/manage/accounting',
-			message: 'Leave Membership Studio without saving your changes?'
+			expectedTarget: '/groups/tbag/manage/accounting'
 		},
 		{
 			from: 'https://3fp.org/ride/saturday-coffee/manage',
 			to: 'https://3fp.org/ride',
-			message: 'Leave Ride Editor without saving your changes?'
+			expectedTarget: '/ride'
 		},
 		{
 			from: 'https://3fp.org/groups/tbag/manage/news?edit=spring-update',
 			to: 'https://3fp.org/groups/tbag/manage/email',
-			message: 'Leave Updates Studio without saving your changes?'
+			expectedTarget: '/groups/tbag/manage/email'
 		},
 		{
 			from: 'https://3fp.org/groups/tbag/manage/social',
 			to: 'https://3fp.org/groups/tbag/manage/presence',
-			message: 'Leave Social Media Studio without saving your post?'
+			expectedTarget: '/groups/tbag/manage/presence'
 		}
 	];
 
 	for (const route of studioRoutes) {
+		let dirty = true;
+		let dialogOpen = false;
 		let cancelled = false;
-		let promptedMessage = '';
-		const blocked = guardUnsavedNavigation(
-			{
-				shallow: false,
-				willUnload: false,
-				from: { url: new URL(route.from) },
-				to: { url: new URL(route.to) },
-				cancel: () => {
-					cancelled = true;
-				}
+		/** @type {string[]} */
+		const navigated = [];
+
+		/** @type {ReturnType<typeof createUnsavedNavigationGuard>} */
+		let guard;
+		guard = createUnsavedNavigationGuard({
+			isDirty: () => dirty,
+			navigate: async (target) => {
+				navigated.push(target);
+				const resumedCancelled = guard.handleBeforeNavigate({
+					type: 'goto',
+					shallow: false,
+					willUnload: false,
+					from: { url: new URL(route.from) },
+					to: { url: new URL(route.to) },
+					cancel: () => {
+						cancelled = true;
+					}
+				});
+				assert.equal(resumedCancelled, false);
 			},
-			{
-				shouldWarn: true,
-				message: route.message,
-				confirmFn: (msg) => {
-					promptedMessage = String(msg ?? '');
-					return false;
-				}
+			onOpenChange: (open) => {
+				dialogOpen = open;
 			}
-		);
+		});
+
+		const blocked = guard.handleBeforeNavigate({
+			type: 'link',
+			shallow: false,
+			willUnload: false,
+			from: { url: new URL(route.from) },
+			to: { url: new URL(route.to) },
+			cancel: () => {
+				cancelled = true;
+			}
+		});
 		assert.equal(blocked, true);
 		assert.equal(cancelled, true);
-		assert.equal(promptedMessage, route.message);
+		assert.equal(dialogOpen, true);
+		assert.equal(guard.getPendingTarget(), route.expectedTarget);
 
-		// Clean or saving state allows navigation without prompting
-		let cleanPrompted = false;
+		cancelled = false;
+		assert.equal(await guard.confirmLeave(), true);
+		assert.deepEqual(navigated, [route.expectedTarget]);
+		assert.equal(dialogOpen, false);
+		assert.equal(cancelled, false);
+
+		// Clean or saving state allows navigation without opening dialog
+		dirty = false;
 		let cleanCancelled = false;
-		const cleanBlocked = guardUnsavedNavigation(
-			{
-				shallow: false,
-				willUnload: false,
-				from: { url: new URL(route.from) },
-				to: { url: new URL(route.to) },
-				cancel: () => {
-					cleanCancelled = true;
-				}
-			},
-			{
-				shouldWarn: false,
-				message: route.message,
-				confirmFn: () => {
-					cleanPrompted = true;
-					return false;
-				}
+		const cleanBlocked = guard.handleBeforeNavigate({
+			type: 'link',
+			shallow: false,
+			willUnload: false,
+			from: { url: new URL(route.from) },
+			to: { url: new URL(route.to) },
+			cancel: () => {
+				cleanCancelled = true;
 			}
-		);
+		});
 		assert.equal(cleanBlocked, false);
-		assert.equal(cleanPrompted, false);
+		assert.equal(dialogOpen, false);
 		assert.equal(cleanCancelled, false);
 	}
 });

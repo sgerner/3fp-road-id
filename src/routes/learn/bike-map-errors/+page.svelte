@@ -60,7 +60,7 @@
 		<div class="flex min-w-0 flex-col gap-6 px-6 pt-8 pb-9 sm:px-10 lg:px-14 lg:pt-10 lg:pb-11">
 			<a
 				href="/learn"
-				class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 self-start px-3 py-2 text-xs font-black tracking-[0.18em] uppercase"
+				class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 items-center self-start px-3 py-2 text-xs font-black tracking-[0.18em] uppercase"
 				>← Learn library</a
 			>
 			<div class="flex flex-col gap-5">
@@ -79,7 +79,7 @@
 			>
 				<span class="flex items-center gap-2"><Clock class="size-4" />4 min read</span>
 				<span class="bg-surface-950 text-primary-500 px-2.5 py-1">Education</span>
-				<a href="#report" class="flex items-center gap-2 hover:underline sm:ml-auto"
+				<a href="#report" class="inline-flex min-h-11 items-center gap-2 hover:underline sm:ml-auto"
 					>Report template <ArrowRight class="size-4" /></a
 				>
 			</div>

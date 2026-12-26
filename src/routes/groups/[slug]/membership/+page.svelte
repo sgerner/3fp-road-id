@@ -1987,11 +1987,12 @@
 {/snippet}
 
 {#snippet billingIntervalToggle(onSelectInterval, disabled = false, lockedInterval = '')}
-	<div class="billing-toggle">
+	<div class="billing-toggle" role="group" aria-label="Billing interval">
 		<button
 			type="button"
 			class="billing-option"
 			class:active={selectedBillingInterval === 'month'}
+			aria-pressed={selectedBillingInterval === 'month'}
 			onclick={() => onSelectInterval('month')}
 			disabled={disabled || (lockedInterval !== '' && lockedInterval !== 'month')}
 		>
@@ -2002,6 +2003,7 @@
 			type="button"
 			class="billing-option relative"
 			class:active={selectedBillingInterval === 'year'}
+			aria-pressed={selectedBillingInterval === 'year'}
 			onclick={() => onSelectInterval('year')}
 			disabled={disabled || (lockedInterval !== '' && lockedInterval !== 'year')}
 		>
@@ -2091,7 +2093,7 @@
 				>
 					<div class="tier-card-header">
 						<div class="tier-icon bg-primary-500 text-surface-950">
-							<TierIcon class="h-4 w-4 text-white" />
+							<TierIcon class="text-surface-950 h-4 w-4" />
 						</div>
 						<div class="tier-info">
 							<div class="tier-name">{tier.name}</div>
@@ -2194,7 +2196,7 @@
 			<div class="card-accent-bar"></div>
 			<div class="section-header">
 				<div class="section-icon-ring small">
-					<IconClock class="h-4 w-4 text-white" />
+					<IconClock class="text-surface-950 h-4 w-4" />
 				</div>
 				<h2 class="section-title">Membership History</h2>
 			</div>
@@ -2236,7 +2238,7 @@
 			<div class="card-accent-bar"></div>
 			<div class="section-header">
 				<div class="section-icon-ring small">
-					<IconClock class="h-4 w-4 text-white" />
+					<IconClock class="text-surface-950 h-4 w-4" />
 				</div>
 				<h2 class="section-title">Application History</h2>
 			</div>
@@ -2648,7 +2650,7 @@
 
 						<div class="section-header">
 							<div class="section-icon-ring">
-								<IconSparkles class="h-5 w-5 text-white" />
+								<IconSparkles class="text-surface-950 h-5 w-5" />
 							</div>
 							<div class="section-header-text">
 								<h2 class="section-title">

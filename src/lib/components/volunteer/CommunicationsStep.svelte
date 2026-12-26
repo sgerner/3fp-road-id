@@ -872,7 +872,7 @@
 								<p class="text-surface-900-100 truncate text-sm font-semibold">
 									{truncateSubject(historySubject || historyEmail.subject || 'No subject')}
 								</p>
-								<p class="text-surface-500 text-xs">
+								<p class="text-surface-700-300 text-xs">
 									{formatSentTimestamp(historyEmail.lastSentAt ?? historyEmail.last_sent_at)}
 								</p>
 							</div>
@@ -909,11 +909,11 @@
 										{:else if historyBody?.text}
 											<p class="whitespace-pre-wrap">{historyBody.text}</p>
 										{:else}
-											<p class="text-surface-500 italic">No body content provided.</p>
+											<p class="text-surface-700-300 italic">No body content provided.</p>
 										{/if}
 									</div>
 								</div>
-								<p class="text-surface-500 text-xs">
+								<p class="text-surface-700-300 text-xs">
 									Sent {formatSentTimestamp(historyEmail.lastSentAt ?? historyEmail.last_sent_at)}
 								</p>
 							</div>
@@ -1115,7 +1115,7 @@
 									{:else if tag.exampleText}
 										<p class="text-surface-800-200">{tag.exampleText}</p>
 									{:else}
-										<p class="text-surface-500">Preview coming soon.</p>
+										<p class="text-surface-700-300">Preview coming soon.</p>
 									{/if}
 								</div>
 							{/if}
@@ -1382,7 +1382,7 @@
 						<div class="min-w-0 space-y-1">
 							<h3 class="text-lg font-bold">
 								{formatEmailType(email.emailType)}
-								<span class="text-tertiary-500 block text-sm italic sm:ml-4 sm:inline">
+								<span class="text-tertiary-800-200 block text-sm italic sm:ml-4 sm:inline">
 									{#if timingMode === 'now'}
 										Not scheduled
 									{:else}
@@ -1462,7 +1462,7 @@
 									</select>
 								</div>
 								{#if timingMode !== 'now'}
-									<p class="text-surface-500 text-xs">
+									<p class="text-surface-700-300 text-xs">
 										This email sends automatically relative to the event start.
 									</p>
 								{:else}

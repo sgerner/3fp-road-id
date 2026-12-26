@@ -252,6 +252,7 @@ before(async () => {
 				import VolunteerEditPage from '/src/routes/volunteer/[slug]/edit/+page.svelte';
 				import VolunteerEventForm from '/src/lib/components/volunteer/VolunteerEventForm.svelte';
 				import CommunicationsStep from '/src/lib/components/volunteer/CommunicationsStep.svelte';
+				import HostNotificationSettings from '/src/lib/components/volunteer/HostNotificationSettings.svelte';
 
 				let { view, props = {} } = $props();
 				setAssistantContext();
@@ -272,6 +273,10 @@ before(async () => {
 				{:else if view === 'communications-step'}
 					<div class="mx-auto max-w-5xl">
 						<CommunicationsStep {...props} />
+					</div>
+				{:else if view === 'host-notification-settings'}
+					<div class="mx-auto max-w-3xl">
+						<HostNotificationSettings {...props} />
 					</div>
 				{/if}
 			</div>
@@ -922,6 +927,230 @@ test('volunteer builder and editor headers, accordion focus rings, spinner, and 
 				'CommunicationsStep dark-mode Send timing: Now badge must preserve brand yellow accent'
 			);
 		}
+
+		// 5. VolunteerEventForm in saved state: verify IconCheck contrast beside "All changes saved"
+		await page.evaluate(
+			async ({ mode, props }) => {
+				await globalThis.__renderVolunteerView({
+					view: 'volunteer-form',
+					colorMode: mode,
+					props,
+					pathname: '/volunteer/tempe-bike-valet/edit'
+				});
+			},
+			{
+				mode: colorMode,
+				props: {
+					...buildSampleFormProps(),
+					saving: false,
+					isDirty: false
+				}
+			}
+		);
+
+		const savedCheckMetrics = await page.evaluate(() => {
+			const actionBar = document.getElementById('volunteer-form-action-bar');
+			const statusParagraph = Array.from(actionBar?.querySelectorAll('p') || []).find((p) =>
+				(p.textContent || '').includes('All changes saved')
+			);
+			const svg = statusParagraph?.querySelector('svg');
+			return svg ? globalThis.__volunteerWcag.measureElement(svg) : null;
+		});
+
+		assert.ok(savedCheckMetrics, `Expected saved IconCheck in VolunteerEventForm (${colorMode})`);
+		assert.ok(
+			savedCheckMetrics.fgContrast >= 3.0,
+			`VolunteerEventForm saved checkmark (${colorMode}) contrast ${savedCheckMetrics.fgContrast}:1 must be >= 3.0:1`
+		);
+
+		// 6. CommunicationsStep with scheduled emails and alternating odd/even sent history rows
+		await page.evaluate(
+			async ({ mode, props }) => {
+				await globalThis.__renderVolunteerView({
+					view: 'communications-step',
+					colorMode: mode,
+					props,
+					pathname: '/volunteer/tempe-bike-valet/manage'
+				});
+			},
+			{
+				mode: colorMode,
+				props: {
+					...buildSampleCommunicationsProps(),
+					showScheduledEmailsSection: true,
+					showSentHistory: true,
+					showHostNotifications: false,
+					showImmediateEmailOption: false,
+					emailTypeOptions: ['reminder', 'thank_you'],
+					eventEmails: [
+						{
+							id: 'sched-1',
+							emailType: 'reminder',
+							subject: 'Event reminder',
+							body: 'See you at Tempe Beach Park!',
+							sendOffsetMinutes: 1440,
+							requireConfirmation: false,
+							lastSentAt: null
+						},
+						{
+							id: 'sent-1',
+							emailType: 'reminder',
+							subject: 'First sent notice',
+							body: '',
+							sendOffsetMinutes: 1440,
+							lastSentAt: '2026-12-10T16:00:00.000Z'
+						},
+						{
+							id: 'sent-2',
+							emailType: 'thank_you',
+							subject: 'Second sent notice',
+							body: '',
+							sendOffsetMinutes: -1440,
+							lastSentAt: '2026-12-11T16:00:00.000Z'
+						}
+					]
+				}
+			}
+		);
+
+		// Expand both odd (1st) and even (2nd) sent history rows
+		const historyButtons = page.locator('section:has(h2:text-is("Sent History")) ul > li > button');
+		assert.equal(
+			await historyButtons.count(),
+			2,
+			`Expected 2 sent history rows in CommunicationsStep (${colorMode})`
+		);
+		await historyButtons.nth(0).click();
+		await historyButtons.nth(1).click();
+		await page.waitForTimeout(40);
+
+		const scheduledAndHistoryMetrics = await page.evaluate(() => {
+			const scheduleCard = document.getElementById('email-card-sched-1');
+			const scheduleLabel = scheduleCard?.querySelector('h3 span');
+			const autoSendHelper = Array.from(scheduleCard?.querySelectorAll('p') || []).find((p) =>
+				(p.textContent || '').includes(
+					'This email sends automatically relative to the event start.'
+				)
+			);
+
+			const historyHeading = Array.from(document.querySelectorAll('h2')).find(
+				(h) => (h.textContent || '').trim() === 'Sent History'
+			);
+			const historySection = historyHeading?.closest('section');
+			const historyItems = Array.from(historySection?.querySelectorAll('ul > li') || []);
+			const rows = historyItems.map((li, index) => {
+				const collapsedTimestamp = li.querySelector('button p.text-xs');
+				const emptyBodyFallback = Array.from(li.querySelectorAll('p')).find(
+					(p) => (p.textContent || '').trim() === 'No body content provided.'
+				);
+				const expandedTimestamp = Array.from(li.querySelectorAll('div p.text-xs')).find((p) =>
+					(p.textContent || '').trim().startsWith('Sent ')
+				);
+				return {
+					rowType: index % 2 === 0 ? 'odd' : 'even',
+					collapsedTimestamp: collapsedTimestamp
+						? globalThis.__volunteerWcag.measureElement(collapsedTimestamp)
+						: null,
+					emptyBodyFallback: emptyBodyFallback
+						? globalThis.__volunteerWcag.measureElement(emptyBodyFallback)
+						: null,
+					expandedTimestamp: expandedTimestamp
+						? globalThis.__volunteerWcag.measureElement(expandedTimestamp)
+						: null
+				};
+			});
+
+			return {
+				scheduleLabel: scheduleLabel
+					? globalThis.__volunteerWcag.measureElement(scheduleLabel)
+					: null,
+				autoSendHelper: autoSendHelper
+					? globalThis.__volunteerWcag.measureElement(autoSendHelper)
+					: null,
+				rows
+			};
+		});
+
+		assert.ok(
+			scheduledAndHistoryMetrics.scheduleLabel,
+			`Expected email schedule label in CommunicationsStep (${colorMode})`
+		);
+		assert.ok(
+			scheduledAndHistoryMetrics.scheduleLabel.fgContrast >= 4.5,
+			`CommunicationsStep schedule label (${colorMode}) contrast ${scheduledAndHistoryMetrics.scheduleLabel.fgContrast}:1 must be >= 4.5:1`
+		);
+
+		assert.ok(
+			scheduledAndHistoryMetrics.autoSendHelper,
+			`Expected auto-send helper text in CommunicationsStep (${colorMode})`
+		);
+		assert.ok(
+			scheduledAndHistoryMetrics.autoSendHelper.fgContrast >= 4.5,
+			`CommunicationsStep auto-send helper (${colorMode}) contrast ${scheduledAndHistoryMetrics.autoSendHelper.fgContrast}:1 must be >= 4.5:1`
+		);
+
+		assert.equal(scheduledAndHistoryMetrics.rows.length, 2);
+		for (const row of scheduledAndHistoryMetrics.rows) {
+			assert.ok(
+				row.collapsedTimestamp,
+				`Expected collapsed timestamp in ${row.rowType} sent-history row (${colorMode})`
+			);
+			assert.ok(
+				row.collapsedTimestamp.fgContrast >= 4.5,
+				`CommunicationsStep ${row.rowType} sent-history collapsed timestamp (${colorMode}) contrast ${row.collapsedTimestamp.fgContrast}:1 must be >= 4.5:1`
+			);
+			assert.ok(
+				row.emptyBodyFallback,
+				`Expected empty-body fallback in ${row.rowType} sent-history row (${colorMode})`
+			);
+			assert.ok(
+				row.emptyBodyFallback.fgContrast >= 4.5,
+				`CommunicationsStep ${row.rowType} sent-history empty-body fallback (${colorMode}) contrast ${row.emptyBodyFallback.fgContrast}:1 must be >= 4.5:1`
+			);
+			assert.ok(
+				row.expandedTimestamp,
+				`Expected expanded timestamp in ${row.rowType} sent-history row (${colorMode})`
+			);
+			assert.ok(
+				row.expandedTimestamp.fgContrast >= 4.5,
+				`CommunicationsStep ${row.rowType} sent-history expanded timestamp (${colorMode}) contrast ${row.expandedTimestamp.fgContrast}:1 must be >= 4.5:1`
+			);
+		}
+
+		// 7. HostNotificationSettings in saving state
+		await page.evaluate(
+			async ({ mode, props }) => {
+				await globalThis.__renderVolunteerView({
+					view: 'host-notification-settings',
+					colorMode: mode,
+					props,
+					pathname: '/volunteer/tempe-bike-valet/manage'
+				});
+			},
+			{
+				mode: colorMode,
+				props: {
+					value: { register: true, cancel: true },
+					saving: true
+				}
+			}
+		);
+
+		const hostSavingMetrics = await page.evaluate(() => {
+			const savingParagraph = Array.from(document.querySelectorAll('p')).find(
+				(p) => (p.textContent || '').trim() === 'Saving…'
+			);
+			return savingParagraph ? globalThis.__volunteerWcag.measureElement(savingParagraph) : null;
+		});
+
+		assert.ok(
+			hostSavingMetrics,
+			`Expected Saving… indicator in HostNotificationSettings (${colorMode})`
+		);
+		assert.ok(
+			hostSavingMetrics.fgContrast >= 4.5,
+			`HostNotificationSettings Saving… (${colorMode}) contrast ${hostSavingMetrics.fgContrast}:1 must be >= 4.5:1`
+		);
 	}
 
 	await context.close();

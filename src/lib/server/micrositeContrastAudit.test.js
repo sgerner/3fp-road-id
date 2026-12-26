@@ -198,7 +198,8 @@ function buildMockAssetBuckets(origin, basePath) {
  *   micrositeSlug: string,
  *   group: Record<string, any>,
  *   siteConfig: Record<string, any>,
- *   palette: Record<string, string>,
+ *   palette: Record<string, string> | null,
+ *   themeMode?: 'custom' | 'repo',
  *   donationEnabled?: boolean,
  *   hasMembership?: boolean
  * }} options
@@ -209,15 +210,20 @@ function buildSitePayload({
 	group,
 	siteConfig,
 	palette,
+	themeMode = 'custom',
 	donationEnabled = true,
 	hasMembership = true
 }) {
 	const basePath = `/${micrositeSlug}`;
-	const resolvedPalette = normalizePalette(palette, group.slug);
-	const themeStyle = buildMicrositeThemeStyle({
-		palette: resolvedPalette,
-		fontPairing: siteConfig.font_pairing
-	});
+	const resolvedPalette =
+		themeMode === 'repo' ? null : normalizePalette(palette || undefined, group.slug);
+	const themeStyle =
+		themeMode === 'repo'
+			? ''
+			: buildMicrositeThemeStyle({
+					palette: resolvedPalette || undefined,
+					fontPairing: siteConfig.font_pairing
+				});
 	const { assetBuckets, photoBucket } = buildMockAssetBuckets(origin, basePath);
 	const newsPosts = buildMockPosts(3, micrositeSlug);
 	const rides = [
@@ -707,6 +713,139 @@ function seedAllRouteFixtures(origin) {
 			});
 		}
 	}
+
+	// 4. Repo-theme microsite (data-theme="3fp" with empty inline style)
+	const repoClubGroup = {
+		id: 'group-repothemeclub',
+		slug: 'repothemeclub',
+		microsite_slug: 'repothemeclub',
+		name: 'Desert Sun Cycling Club',
+		city: 'Phoenix',
+		state_region: 'AZ',
+		country: 'US',
+		cover_photo_url: '/__test-cover.svg',
+		logo_url: '',
+		website_url: 'https://desertsun.example.org',
+		public_contact_email: 'hello@desertsun.example.org',
+		membership_email_enabled: true,
+		usual_meeting_point: 'Papago Park Trailhead',
+		specific_meeting_point_address: '625 N Galvin Pkwy, Phoenix, AZ 85008',
+		latitude: 33.4555,
+		longitude: -111.9478,
+		description:
+			'Desert Sun Cycling Club hosts weekly no-drop rides, safe-passing outreach, and local route guides.'
+	};
+	const baseRepoConfig = buildDefaultGroupSiteConfig(repoClubGroup);
+	const repoBlocks = [
+		createGroupSiteBlock('hero', {
+			overrides: {
+				eyebrow: 'Phoenix, AZ',
+				title: 'Desert Sun Cycling Club',
+				button_label: 'Ride with us',
+				button_url: '/join'
+			}
+		}),
+		createGroupSiteBlock('story', {
+			overrides: {
+				eyebrow: 'About our club',
+				title: 'Welcoming rides across the valley'
+			}
+		}),
+		createGroupSiteBlock('events', {
+			overrides: {
+				eyebrow: 'This week',
+				title: 'Upcoming rides & volunteer shifts'
+			}
+		}),
+		createGroupSiteBlock('donation', {
+			overrides: {
+				eyebrow: 'Community Bike Fund',
+				title: 'Support free bike lights and youth helmets',
+				body: 'Every gift helps riders stay visible at dusk.'
+			}
+		}),
+		createGroupSiteBlock('gallery', {
+			overrides: {
+				eyebrow: 'Club gallery',
+				title: 'Moments from the road'
+			}
+		}),
+		createGroupSiteBlock('text', {
+			overrides: {
+				eyebrow: 'Route library',
+				title: 'Explore local bikeways',
+				body: 'Check our route handbook at https://desertsun.example.org/routes before rolling out.'
+			}
+		}),
+		createGroupSiteBlock('contact', {
+			overrides: {
+				eyebrow: 'Get in touch',
+				title: 'Connect with Desert Sun Cycling Club'
+			}
+		})
+	];
+	const mergedRepoConfig = mergeGroupSiteConfig(baseRepoConfig, {
+		hero_style: 'immersive',
+		panel_style: 'glass',
+		background_style: 'cinematic',
+		theme_mode: 'repo',
+		new_rider_note:
+			'Review rider etiquette at https://desertsun.example.org/safety before joining.',
+		page_blocks: repoBlocks,
+		site_pages: [
+			{
+				...baseRepoConfig.site_pages[0],
+				is_home: true,
+				blocks: repoBlocks
+			}
+		]
+	});
+	const repoClubSite = buildSitePayload({
+		origin,
+		micrositeSlug: 'repothemeclub',
+		group: repoClubGroup,
+		siteConfig: mergedRepoConfig,
+		palette: null,
+		themeMode: 'repo',
+		donationEnabled: true,
+		hasMembership: true
+	});
+	routeFixtures.set('/repothemeclub', {
+		routeKind: 'website',
+		isMicrosite: true,
+		isHostMounted: false,
+		resolvedMicrositeSlug: null,
+		site: repoClubSite,
+		currentPage: mergedRepoConfig.site_pages[0]
+	});
+	routeFixtures.set('/repothemeclub/assets', {
+		routeKind: 'assets',
+		isMicrosite: true,
+		isHostMounted: false,
+		resolvedMicrositeSlug: null,
+		site: repoClubSite,
+		initialPanel: 'all',
+		initialQuery: ''
+	});
+	const repoAdvocacySite = buildSitePayload({
+		origin,
+		micrositeSlug: 'repotheme3fp',
+		group: { ...advocacyGroup, microsite_slug: 'repotheme3fp' },
+		siteConfig: { ...advocacyConfig, theme_mode: 'repo' },
+		palette: null,
+		themeMode: 'repo',
+		donationEnabled: true,
+		hasMembership: false
+	});
+	routeFixtures.set('/repotheme3fp/assets', {
+		routeKind: 'assets',
+		isMicrosite: true,
+		isHostMounted: false,
+		resolvedMicrositeSlug: null,
+		site: repoAdvocacySite,
+		initialPanel: 'all',
+		initialQuery: ''
+	});
 }
 
 before(async () => {
@@ -1569,5 +1708,343 @@ test('Playwright pixel-contrast audit verifies zero WCAG 2.2 SC 1.4.3 failures a
 		);
 	} finally {
 		await Promise.all([lightContext.close(), darkContext.close()]);
+	}
+});
+
+/**
+ * Measures rendered WCAG 2.2 SC 1.4.3 contrast for a single element selector against the actual
+ * rendered pixels behind it (preserving hover state and open drawers).
+ *
+ * @param {import('playwright').Page} page
+ * @param {string} selector
+ * @returns {Promise<{ ratio: number, fgHex: string, bgHex: string, text: string }>}
+ */
+async function measureRenderedSelectorContrast(page, selector) {
+	const target = await page.evaluate((sel) => {
+		const el = document.querySelector(sel);
+		if (!el) return null;
+		const colorCanvas = document.createElement('canvas');
+		colorCanvas.width = 1;
+		colorCanvas.height = 1;
+		const colorCtx = colorCanvas.getContext('2d', { willReadFrequently: true });
+		const cs = window.getComputedStyle(el);
+		let fg = { r: 0, g: 0, b: 0, a: 1 };
+		if (colorCtx && cs.color) {
+			colorCtx.clearRect(0, 0, 1, 1);
+			colorCtx.fillStyle = cs.color;
+			colorCtx.fillRect(0, 0, 1, 1);
+			const px = colorCtx.getImageData(0, 0, 1, 1).data;
+			fg = { r: px[0], g: px[1], b: px[2], a: px[3] / 255 };
+		}
+		const rect = el.getBoundingClientRect();
+		return {
+			text: (el.textContent || '').replace(/\s+/g, ' ').trim(),
+			fg,
+			rect: {
+				x: rect.left,
+				y: rect.top,
+				width: rect.width,
+				height: rect.height
+			}
+		};
+	}, selector);
+
+	assert.ok(target, `Expected element matching ${selector}`);
+	assert.ok(
+		target.rect.width >= 2 && target.rect.height >= 2,
+		`Expected visible bounding box for ${selector}`
+	);
+
+	const probeStyle = await page.addStyleTag({
+		content: `
+			.microsite-shell,
+			.microsite-shell *,
+			.microsite-shell *::before,
+			.microsite-shell *::after {
+				color: transparent !important;
+				-webkit-text-fill-color: transparent !important;
+				text-shadow: none !important;
+			}
+		`
+	});
+	const bgPngBuffer = await page.screenshot({ fullPage: false, animations: 'disabled' });
+	await probeStyle.evaluate((el) => {
+		el.parentNode?.removeChild(el);
+	});
+
+	const bgBase64 = bgPngBuffer.toString('base64');
+	return page.evaluate(
+		async ({ item, pngBase64 }) => {
+			const response = await fetch(`data:image/png;base64,${pngBase64}`);
+			const blob = await response.blob();
+			const bitmap = await createImageBitmap(blob);
+			const canvas = document.createElement('canvas');
+			canvas.width = bitmap.width;
+			canvas.height = bitmap.height;
+			const ctx = canvas.getContext('2d', { willReadFrequently: true });
+			if (!ctx) throw new Error('Unable to acquire 2d context');
+			ctx.drawImage(bitmap, 0, 0);
+			bitmap.close();
+			const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+			const dpr = window.devicePixelRatio || 1;
+
+			/** @param {number} r @param {number} g @param {number} b */
+			function relLuminance(r, g, b) {
+				const lin = [r, g, b].map((ch) => {
+					const s = ch / 255;
+					return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+				});
+				return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+			}
+
+			/** @param {{ r: number, g: number, b: number }} c1 @param {{ r: number, g: number, b: number }} c2 */
+			function g18Ratio(c1, c2) {
+				const l1 = relLuminance(c1.r, c1.g, c1.b);
+				const l2 = relLuminance(c2.r, c2.g, c2.b);
+				return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+			}
+
+			/** @param {{ r: number, g: number, b: number }} c */
+			function toHex(c) {
+				return `#${[c.r, c.g, c.b]
+					.map((v) =>
+						Math.max(0, Math.min(255, Math.round(v)))
+							.toString(16)
+							.padStart(2, '0')
+					)
+					.join('')
+					.toUpperCase()}`;
+			}
+
+			const cy = Math.max(
+				0,
+				Math.min(canvas.height - 1, Math.round((item.rect.y + item.rect.height * 0.5) * dpr))
+			);
+			const samples = [0.2, 0.35, 0.5, 0.65, 0.8].map((frac) => {
+				const cx = Math.max(
+					0,
+					Math.min(canvas.width - 1, Math.round((item.rect.x + item.rect.width * frac) * dpr))
+				);
+				const offset = (cy * canvas.width + cx) * 4;
+				const bg = {
+					r: imageData[offset],
+					g: imageData[offset + 1],
+					b: imageData[offset + 2]
+				};
+				const alpha = Math.max(0, Math.min(1, item.fg.a));
+				const compositedFg = {
+					r: item.fg.r * alpha + bg.r * (1 - alpha),
+					g: item.fg.g * alpha + bg.g * (1 - alpha),
+					b: item.fg.b * alpha + bg.b * (1 - alpha)
+				};
+				return {
+					ratio: g18Ratio(compositedFg, bg),
+					bgHex: toHex(bg),
+					fgHex: toHex(compositedFg)
+				};
+			});
+			samples.sort((a, b) => a.ratio - b.ratio);
+			const median = samples[Math.floor(samples.length / 2)];
+			return {
+				ratio: median.ratio,
+				fgHex: median.fgHex,
+				bgHex: median.bgHex,
+				text: item.text
+			};
+		},
+		{ item: target, pngBase64: bgBase64 }
+	);
+}
+
+test('repo-theme data-theme="3fp" microsites maintain >= 4.5:1 contrast for links, labels, opened mobile drawer, and hovered states in light and dark modes', async () => {
+	assert.ok(browser, 'Expected Chromium browser instance');
+	const saveScreenshots = process.env.SAVE_CONTRAST_SCREENSHOTS === '1';
+	const storageKey = '3fp-microsite-color-mode';
+
+	for (const colorMode of /** @type {const} */ (['light', 'dark'])) {
+		const desktopContext = await browser.newContext({
+			viewport: { width: 1360, height: 900 },
+			reducedMotion: 'reduce'
+		});
+		const mobileContext = await browser.newContext({
+			viewport: { width: 390, height: 844 },
+			reducedMotion: 'reduce'
+		});
+
+		try {
+			for (const ctx of [desktopContext, mobileContext]) {
+				await ctx.addInitScript(
+					({ key, mode }) => {
+						try {
+							window.localStorage.setItem(key, mode);
+						} catch {
+							// ignore
+						}
+					},
+					{ key: storageKey, mode: colorMode }
+				);
+			}
+
+			// 1. Desktop home route: verify repo theme attributes, labels, links, and hovered states
+			const homePage = await desktopContext.newPage();
+			await homePage.goto(`${httpOrigin}/repothemeclub`, { waitUntil: 'domcontentloaded' });
+			await homePage.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+			await homePage.waitForSelector(`.microsite-shell[data-color-mode="${colorMode}"]`);
+			await homePage.addStyleTag({
+				content: `
+					.microsite-shell,
+					.microsite-shell * {
+						animation: none !important;
+						transition: none !important;
+					}
+					.microsite-shell .microsite-page > section {
+						content-visibility: visible !important;
+					}
+				`
+			});
+
+			const shellAttrs = await homePage.evaluate(() => {
+				const shell = document.querySelector('.microsite-shell');
+				return {
+					dataTheme: shell?.getAttribute('data-theme') || '',
+					style: (shell?.getAttribute('style') || '').trim()
+				};
+			});
+			assert.equal(
+				shellAttrs.dataTheme,
+				'3fp',
+				'Expected repo-theme fixture to use data-theme="3fp"'
+			);
+			assert.equal(shellAttrs.style, '', 'Expected repo-theme fixture to have empty inline style');
+
+			const staticHomeSelectors = [
+				'.donate-label',
+				'.about-fact-label',
+				'.contact-label-section',
+				'.custom-content-label',
+				'.custom-content-link'
+			];
+			for (const selector of staticHomeSelectors) {
+				await homePage.locator(selector).first().scrollIntoViewIfNeeded();
+				const metric = await measureRenderedSelectorContrast(homePage, selector);
+				assert.ok(
+					metric.ratio >= 4.5,
+					`Expected /repothemeclub [${colorMode}] ${selector} ("${metric.text}") >= 4.5:1, got ${metric.ratio.toFixed(2)}:1 (${metric.fgHex} on ${metric.bgHex})`
+				);
+			}
+			if (saveScreenshots && colorMode === 'light') {
+				await homePage.locator('.custom-content-section').first().scrollIntoViewIfNeeded();
+				await homePage.screenshot({
+					path: '/tmp/repothemeclub-home-light.png',
+					fullPage: false,
+					animations: 'disabled'
+				});
+			}
+
+			const hoverHomeChecks = [
+				{ hoverSelector: '.event-card', measureSelector: '.event-card:hover .event-title' },
+				{ hoverSelector: '.about-fact-link', measureSelector: '.about-fact-link:hover' }
+			];
+			for (const { hoverSelector, measureSelector } of hoverHomeChecks) {
+				const target = homePage.locator(hoverSelector).first();
+				await target.scrollIntoViewIfNeeded();
+				await target.hover();
+				const metric = await measureRenderedSelectorContrast(homePage, measureSelector);
+				assert.ok(
+					metric.ratio >= 4.5,
+					`Expected /repothemeclub [${colorMode}] ${measureSelector} ("${metric.text}") >= 4.5:1, got ${metric.ratio.toFixed(2)}:1 (${metric.fgHex} on ${metric.bgHex})`
+				);
+			}
+
+			// 2. Desktop /assets route with cross-panel link visible and hovered
+			const assetsPage = await desktopContext.newPage();
+			await assetsPage.goto(`${httpOrigin}/repothemeclub/assets?panel=files&q=map`, {
+				waitUntil: 'domcontentloaded'
+			});
+			await assetsPage.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+			await assetsPage.waitForSelector(`.microsite-shell[data-color-mode="${colorMode}"]`);
+			await assetsPage.addStyleTag({
+				content: `
+					.microsite-shell,
+					.microsite-shell * {
+						animation: none !important;
+						transition: none !important;
+					}
+				`
+			});
+
+			for (const selector of ['.file-action-label', '.cross-panel-link']) {
+				await assetsPage.locator(selector).first().scrollIntoViewIfNeeded();
+				const metric = await measureRenderedSelectorContrast(assetsPage, selector);
+				assert.ok(
+					metric.ratio >= 4.5,
+					`Expected /repothemeclub/assets [${colorMode}] ${selector} ("${metric.text}") >= 4.5:1, got ${metric.ratio.toFixed(2)}:1 (${metric.fgHex} on ${metric.bgHex})`
+				);
+			}
+			if (saveScreenshots && colorMode === 'light') {
+				await assetsPage.screenshot({
+					path: '/tmp/repothemeclub-assets-light.png',
+					fullPage: false,
+					animations: 'disabled'
+				});
+			}
+
+			const crossPanelLink = assetsPage.locator('.cross-panel-link').first();
+			await crossPanelLink.scrollIntoViewIfNeeded();
+			await crossPanelLink.hover();
+			const hoveredCrossPanel = await measureRenderedSelectorContrast(
+				assetsPage,
+				'.cross-panel-link:hover'
+			);
+			assert.ok(
+				hoveredCrossPanel.ratio >= 4.5,
+				`Expected /repothemeclub/assets [${colorMode}] .cross-panel-link:hover >= 4.5:1, got ${hoveredCrossPanel.ratio.toFixed(2)}:1 (${hoveredCrossPanel.fgHex} on ${hoveredCrossPanel.bgHex})`
+			);
+
+			// 3. Mobile drawer: open menu and verify .microsite-mobile-community-link contrast
+			const mobilePage = await mobileContext.newPage();
+			await mobilePage.goto(`${httpOrigin}/repotheme3fp/assets`, { waitUntil: 'domcontentloaded' });
+			await mobilePage.waitForFunction(() => Boolean(/** @type {any} */ (window).__TEST_READY));
+			await mobilePage.waitForSelector(`.microsite-shell[data-color-mode="${colorMode}"]`);
+			await mobilePage.addStyleTag({
+				content: `
+					.microsite-shell,
+					.microsite-shell * {
+						animation: none !important;
+						transition: none !important;
+					}
+				`
+			});
+
+			const mobileShellAttrs = await mobilePage.evaluate(() => {
+				const shell = document.querySelector('.microsite-shell');
+				return {
+					dataTheme: shell?.getAttribute('data-theme') || '',
+					style: (shell?.getAttribute('style') || '').trim()
+				};
+			});
+			assert.equal(mobileShellAttrs.dataTheme, '3fp');
+			assert.equal(mobileShellAttrs.style, '');
+
+			await mobilePage.locator('.microsite-menu-btn').click();
+			await mobilePage.waitForSelector('.microsite-mobile-community-link');
+			if (saveScreenshots && colorMode === 'light') {
+				await mobilePage.screenshot({
+					path: '/tmp/repothemeclub-mobile-drawer-light.png',
+					fullPage: false,
+					animations: 'disabled'
+				});
+			}
+			const mobileLinkMetric = await measureRenderedSelectorContrast(
+				mobilePage,
+				'.microsite-mobile-community-link'
+			);
+			assert.ok(
+				mobileLinkMetric.ratio >= 4.5,
+				`Expected /repotheme3fp/assets mobile drawer [${colorMode}] .microsite-mobile-community-link ("${mobileLinkMetric.text}") >= 4.5:1, got ${mobileLinkMetric.ratio.toFixed(2)}:1 (${mobileLinkMetric.fgHex} on ${mobileLinkMetric.bgHex})`
+			);
+		} finally {
+			await Promise.all([desktopContext.close(), mobileContext.close()]);
+		}
 	}
 });

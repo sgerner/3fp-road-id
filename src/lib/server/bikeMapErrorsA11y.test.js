@@ -260,3 +260,53 @@ test('SSR /learn/bike-map-errors groups scenario switcher buttons and sets expli
 		assert.equal(td.attribs?.role, 'cell');
 	}
 });
+
+test('SSR /learn/bike-map-errors and CityContacts enforce 44px touch targets on primary controls', () => {
+	/** @param {string | undefined} classAttr */
+	const classSet = (classAttr) => new Set((classAttr ?? '').trim().split(/\s+/).filter(Boolean));
+	const requiredClasses = ['inline-flex', 'min-h-11', 'items-center'];
+
+	const pageDoc = parseDocument(render(BikeMapErrorsPage).body);
+
+	const learnLink = findAll(
+		(el) => el.type === 'tag' && el.name === 'a' && el.attribs?.href === '/learn',
+		pageDoc.children
+	)[0];
+	assert.ok(learnLink, 'expected Learn library link a[href="/learn"]');
+	const learnClasses = classSet(learnLink.attribs?.class);
+	for (const cls of requiredClasses) {
+		assert.ok(learnClasses.has(cls), `expected a[href="/learn"] to include class "${cls}"`);
+	}
+
+	const reportLink = findAll(
+		(el) => el.type === 'tag' && el.name === 'a' && el.attribs?.href === '#report',
+		pageDoc.children
+	)[0];
+	assert.ok(reportLink, 'expected Report template jump link a[href="#report"]');
+	const reportClasses = classSet(reportLink.attribs?.class);
+	for (const cls of requiredClasses) {
+		assert.ok(reportClasses.has(cls), `expected a[href="#report"] to include class "${cls}"`);
+	}
+
+	for (const expanded of [false, true]) {
+		const cityDoc = parseDocument(render(CityContacts, { props: { expanded } }).body);
+		const toggleButton = findAll(
+			(el) =>
+				el.type === 'tag' &&
+				el.name === 'button' &&
+				el.attribs?.['aria-expanded'] === `${expanded}`,
+			cityDoc.children
+		)[0];
+		assert.ok(
+			toggleButton,
+			`expected city toggle button[aria-expanded="${expanded}"] in CityContacts`
+		);
+		const toggleClasses = classSet(toggleButton.attribs?.class);
+		for (const cls of requiredClasses) {
+			assert.ok(
+				toggleClasses.has(cls),
+				`expected button[aria-expanded="${expanded}"] to include class "${cls}"`
+			);
+		}
+	}
+});

@@ -6,15 +6,16 @@
 	import IconTrash2 from '@lucide/svelte/icons/trash';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { enhance } from '$app/forms';
-	import { beforeNavigate } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import {
 		completeFormUpdate,
-		guardUnsavedNavigation,
+		createUnsavedNavigationGuard,
 		replaceShallowQueryParam
 	} from '#lib/client/navigation.js';
 	import AdminNotice from '#lib/components/admin/AdminNotice.svelte';
 	import GroupNewsEditorForm from '#lib/components/groups/GroupNewsEditorForm.svelte';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
+	import UnsavedNavigationDialog from '#lib/components/ui/UnsavedNavigationDialog.svelte';
 	import {
 		acquireDocumentScrollLock,
 		isDialogBackdropClick,
@@ -102,7 +103,9 @@
 	let deleteTarget = $state(null);
 	let deletingPost = $state(false);
 	let editorDirty = $state(false);
-	let bypassNextNavigationGuard = false;
+	let leaveConfirmOpen = $state(false);
+	/** @type {'leave' | 'switch'} */
+	let leaveConfirmMode = $state('leave');
 	/** @type {HTMLDialogElement | null} */
 	let deleteDialogEl = $state(null);
 	/** @type {HTMLElement | null} */
@@ -238,41 +241,47 @@
 		};
 	}
 
+	const unsavedNavigationGuard = createUnsavedNavigationGuard({
+		isDirty: () => editorDirty && !deletingPost,
+		navigate: (target) => goto(target),
+		onOpenChange: (open) => {
+			leaveConfirmOpen = open;
+			if (!open) {
+				leaveConfirmMode = 'leave';
+			}
+		}
+	});
+
 	/**
 	 * @param {MouseEvent} event
 	 */
 	function handlePostSwitchClick(event) {
-		if (editorDirty && !deletingPost) {
-			const cancelled = guardUnsavedNavigation(
-				{
-					shallow: false,
-					cancel: () => event.preventDefault()
-				},
-				{
-					shouldWarn: true,
-					message: 'Discard your unsaved update changes?'
+		if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+			return;
+		}
+		const targetHref =
+			event.currentTarget instanceof HTMLAnchorElement
+				? event.currentTarget.getAttribute('href')
+				: null;
+		if (targetHref) {
+			leaveConfirmMode = 'switch';
+			const intercepted = unsavedNavigationGuard.requestNavigation(targetHref, {
+				cancel: () => event.preventDefault(),
+				onConfirm: () => {
+					clientActionResult = null;
 				}
-			);
-			if (cancelled) {
+			});
+			if (intercepted) {
 				return;
 			}
-			bypassNextNavigationGuard = true;
-			queueMicrotask(() => {
-				bypassNextNavigationGuard = false;
-			});
+			leaveConfirmMode = 'leave';
 		}
 		clientActionResult = null;
 	}
 
 	beforeNavigate((navigation) => {
-		if (bypassNextNavigationGuard) {
-			bypassNextNavigationGuard = false;
-			return;
-		}
-		guardUnsavedNavigation(navigation, {
-			shouldWarn: editorDirty && !deletingPost,
-			message: 'Leave Updates Studio without saving your changes?'
-		});
+		leaveConfirmMode = 'leave';
+		unsavedNavigationGuard.handleBeforeNavigate(navigation);
 	});
 
 	onMount(() => {
@@ -552,6 +561,18 @@
 		</div>
 	</dialog>
 </div>
+
+<UnsavedNavigationDialog
+	open={leaveConfirmOpen}
+	title={leaveConfirmMode === 'switch' ? 'Discard unsaved update?' : 'Leave Updates Studio?'}
+	description={leaveConfirmMode === 'switch'
+		? 'You have unsaved changes in this update. If you switch posts now, your edits will be lost.'
+		: 'You have unsaved update changes. If you leave now, your edits will be lost.'}
+	confirmLabel={leaveConfirmMode === 'switch' ? 'Discard and switch' : 'Leave studio'}
+	cancelLabel={leaveConfirmMode === 'switch' ? 'Keep editing' : 'Stay in studio'}
+	onConfirm={unsavedNavigationGuard.confirmLeave}
+	onCancel={unsavedNavigationGuard.cancelLeave}
+/>
 
 <style>
 	.news-manage {

@@ -88,42 +88,211 @@ export function isSamePathnameNavigation(navigation, { ignoreSearch = false } = 
 }
 
 /**
- * @param {{
- *   shallow?: boolean,
- *   willUnload?: boolean,
- *   from?: { url?: URL | { origin?: string, pathname?: string, search?: string } | null } | null,
- *   to?: { url?: URL | { origin?: string, pathname?: string, search?: string } | null } | null,
- *   cancel?: () => void
- * } | null | undefined} navigation
- * @param {{
- *   shouldWarn?: boolean,
- *   message?: string,
- *   skipSamePathname?: boolean,
- *   confirmFn?: ((message?: string) => boolean) | undefined
- * }} [options]
+ * @typedef {{
+ *   type?: string;
+ *   delta?: number | null;
+ *   shallow?: boolean;
+ *   willUnload?: boolean;
+ *   from?: { url?: URL | { origin?: string; pathname?: string; search?: string } | null } | null;
+ *   to?: { url?: URL | { origin?: string; pathname?: string; search?: string; hash?: string } | null } | null;
+ *   cancel?: () => void;
+ * }} UnsavedBeforeNavigation
  */
-export function guardUnsavedNavigation(
-	navigation,
-	{
-		shouldWarn = false,
-		message = 'Leave without saving your changes?',
-		skipSamePathname = false,
-		confirmFn = globalThis.confirm
-	} = {}
-) {
-	if (
-		!isNonShallowNavigation(navigation) ||
-		navigation?.willUnload ||
-		isSamePathnameNavigation(navigation, { ignoreSearch: skipSamePathname }) ||
-		!shouldWarn
-	) {
-		return false;
+
+/**
+ * @param {string | URL | { pathname?: string; search?: string; hash?: string } | null | undefined} target
+ * @returns {string | null}
+ */
+export function resolveNavigationTarget(target) {
+	if (typeof target === 'string') {
+		const trimmed = target.trim();
+		if (!trimmed) return null;
+		if (trimmed.startsWith('/') || trimmed.startsWith('?') || trimmed.startsWith('#')) {
+			return trimmed;
+		}
+		try {
+			const parsed = new URL(trimmed);
+			return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+		} catch {
+			return null;
+		}
 	}
-	if (typeof confirmFn === 'function' && !confirmFn(message)) {
+	if (!target || typeof target.pathname !== 'string' || !target.pathname) return null;
+	return `${target.pathname}${target.search ?? ''}${target.hash ?? ''}`;
+}
+
+/**
+ * Creates a stateful cancel-and-resume navigation guard so dirty client navigations
+ * (links, programmatic `goto`, `popstate` history traversals, and explicit in-route
+ * link/query switches) are confirmed through `ConfirmDialog` instead of native browser prompts.
+ *
+ * @param {{
+ *   isDirty: boolean | (() => boolean);
+ *   navigate: (target: string) => unknown | Promise<unknown>;
+ *   traverseHistory?: (delta: number) => unknown | Promise<unknown>;
+ *   onOpenChange?: (open: boolean) => void;
+ *   skipSamePathname?: boolean;
+ * }} options
+ */
+export function createUnsavedNavigationGuard({
+	isDirty,
+	navigate,
+	traverseHistory = typeof window === 'undefined' ? undefined : (delta) => window.history.go(delta),
+	onOpenChange,
+	skipSamePathname = false
+}) {
+	/**
+	 * @type {
+	 *   | { kind: 'goto'; target: string; delta: null; onConfirm?: (() => void) | null }
+	 *   | { kind: 'history'; target: string | null; delta: number; onConfirm?: (() => void) | null }
+	 *   | null
+	 * }
+	 */
+	let pendingNavigation = null;
+	/** @type {'goto' | 'history' | null} */
+	let bypassMode = null;
+	/** @type {number | null} */
+	let bypassDelta = null;
+
+	/**
+	 * @param {boolean} nextOpen
+	 */
+	function setOpen(nextOpen) {
+		onOpenChange?.(nextOpen);
+	}
+
+	function checkDirty() {
+		return typeof isDirty === 'function' ? Boolean(isDirty()) : Boolean(isDirty);
+	}
+
+	/**
+	 * @param {UnsavedBeforeNavigation | null | undefined} navigation
+	 * @returns {boolean} True when navigation was intercepted and cancelled.
+	 */
+	function handleBeforeNavigate(navigation) {
+		if (bypassMode === 'goto') {
+			bypassMode = null;
+			bypassDelta = null;
+			return false;
+		}
+		if (bypassMode === 'history') {
+			const expectedDelta = bypassDelta;
+			bypassMode = null;
+			bypassDelta = null;
+			if (
+				navigation?.type === 'popstate' &&
+				(navigation.delta == null || navigation.delta === expectedDelta)
+			) {
+				return false;
+			}
+		}
+		if (!checkDirty()) return false;
+		if (
+			!isNonShallowNavigation(navigation) ||
+			navigation?.willUnload ||
+			isSamePathnameNavigation(navigation, { ignoreSearch: skipSamePathname })
+		) {
+			return false;
+		}
+		const target = resolveNavigationTarget(navigation?.to?.url);
+		const isHistoryTraversal =
+			navigation?.type === 'popstate' &&
+			typeof navigation.delta === 'number' &&
+			Number.isInteger(navigation.delta) &&
+			navigation.delta !== 0;
+		if (!isHistoryTraversal && !target) return false;
 		navigation?.cancel?.();
+		pendingNavigation = isHistoryTraversal
+			? {
+					kind: 'history',
+					delta: /** @type {number} */ (navigation.delta),
+					target,
+					onConfirm: null
+				}
+			: {
+					kind: 'goto',
+					delta: null,
+					target: /** @type {string} */ (target),
+					onConfirm: null
+				};
+		setOpen(true);
 		return true;
 	}
-	return false;
+
+	/**
+	 * Intercepts an explicit link or same-pathname query transition (such as switching drafts)
+	 * so confirmation happens once through `ConfirmDialog` and resumes via `navigate(target)`.
+	 *
+	 * @param {string | URL | { pathname?: string; search?: string; hash?: string } | null | undefined} target
+	 * @param {{ cancel?: () => void; onConfirm?: (() => void) | null }} [options]
+	 * @returns {boolean} True when the transition was intercepted and cancelled.
+	 */
+	function requestNavigation(target, { cancel, onConfirm = null } = {}) {
+		if (!checkDirty()) return false;
+		const resolvedTarget = resolveNavigationTarget(target);
+		if (!resolvedTarget) return false;
+		cancel?.();
+		pendingNavigation = {
+			kind: 'goto',
+			delta: null,
+			target: resolvedTarget,
+			onConfirm
+		};
+		setOpen(true);
+		return true;
+	}
+
+	function cancelLeave() {
+		pendingNavigation = null;
+		setOpen(false);
+	}
+
+	async function confirmLeave() {
+		const pending = pendingNavigation;
+		pendingNavigation = null;
+		if (!pending) {
+			setOpen(false);
+			return false;
+		}
+		if (pending.kind === 'history' && typeof traverseHistory === 'function') {
+			bypassMode = 'history';
+			bypassDelta = pending.delta;
+			try {
+				pending.onConfirm?.();
+				await traverseHistory(pending.delta);
+				return true;
+			} catch (error) {
+				bypassMode = null;
+				bypassDelta = null;
+				throw error;
+			} finally {
+				setOpen(false);
+			}
+		}
+		if (!pending.target) {
+			setOpen(false);
+			return false;
+		}
+		bypassMode = 'goto';
+		bypassDelta = null;
+		try {
+			pending.onConfirm?.();
+			await navigate(pending.target);
+			return true;
+		} finally {
+			bypassMode = null;
+			bypassDelta = null;
+			setOpen(false);
+		}
+	}
+
+	return {
+		handleBeforeNavigate,
+		requestNavigation,
+		cancelLeave,
+		confirmLeave,
+		getPendingTarget: () => pendingNavigation?.target ?? null
+	};
 }
 
 /**

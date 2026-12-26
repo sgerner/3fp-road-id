@@ -4,6 +4,7 @@
 	import IconLoader from '@lucide/svelte/icons/loader-circle';
 	import IconSearch from '@lucide/svelte/icons/search';
 	import IconX from '@lucide/svelte/icons/x';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import {
 		HOST_GROUP_STATUS,
 		filterHostGroups,
@@ -54,6 +55,12 @@
 	let sponsorshipCancelInFlight = $state(false);
 	let sponsorshipActionError = $state('');
 	let sponsorshipActionSuccess = $state('');
+	let cancelSponsorshipConfirmOpen = $state(false);
+	let pendingCancelSponsorshipGroupName = $state('');
+	/** @type {HTMLElement | null} */
+	let cancelSponsorshipReturnFocusEl = $state(null);
+	/** @type {HTMLInputElement | null} */
+	let searchInputEl = $state(null);
 	/** @type {HTMLDivElement | null} */
 	let containerEl = $state(null);
 	/** @type {HTMLDivElement | null} */
@@ -423,8 +430,35 @@
 		});
 	}
 
-	async function cancelActiveSponsorship() {
+	/** @param {MouseEvent} [event] */
+	function openCancelSponsorshipConfirm(event) {
 		if (!activeSponsorshipRequest?.id || sponsorshipCancelInFlight) return;
+		pendingCancelSponsorshipGroupName =
+			activeSponsorshipRequest.groupName || 'Requested organization';
+		cancelSponsorshipReturnFocusEl =
+			event?.currentTarget instanceof HTMLElement
+				? event.currentTarget
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
+		cancelSponsorshipConfirmOpen = true;
+	}
+
+	function closeCancelSponsorshipConfirm() {
+		cancelSponsorshipConfirmOpen = false;
+		pendingCancelSponsorshipGroupName = '';
+	}
+
+	async function confirmCancelSponsorship() {
+		const cancelled = await cancelActiveSponsorship();
+		if (cancelled && searchInputEl) {
+			cancelSponsorshipReturnFocusEl = searchInputEl;
+		}
+		pendingCancelSponsorshipGroupName = '';
+	}
+
+	async function cancelActiveSponsorship() {
+		if (!activeSponsorshipRequest?.id || sponsorshipCancelInFlight) return false;
 
 		sponsorshipCancelInFlight = true;
 		sponsorshipActionError = '';
@@ -443,9 +477,11 @@
 
 			onActiveSponsorshipRequestChange(null);
 			sponsorshipActionSuccess = 'Pending sponsorship request cancelled.';
+			return true;
 		} catch (error) {
 			sponsorshipActionError =
 				error instanceof Error ? error.message : 'Unable to cancel sponsorship request.';
+			return false;
 		} finally {
 			sponsorshipCancelInFlight = false;
 		}
@@ -487,6 +523,7 @@
 			</div>
 			<input
 				id={inputId}
+				bind:this={searchInputEl}
 				type="text"
 				role="combobox"
 				autocomplete="off"
@@ -663,7 +700,7 @@
 				type="button"
 				class="border-surface-500 text-surface-100 hover:border-error-500 hover:text-error-400 inline-flex min-h-11 shrink-0 items-center gap-1.5 border-2 px-3.5 py-2 text-xs font-bold uppercase transition-colors disabled:opacity-60"
 				disabled={sponsorshipCancelInFlight}
-				onclick={cancelActiveSponsorship}
+				onclick={openCancelSponsorshipConfirm}
 			>
 				{#if sponsorshipCancelInFlight}
 					<IconLoader class="h-3.5 w-3.5 motion-safe:animate-spin" />
@@ -825,3 +862,21 @@
 		<p class="text-surface-700-300 m-0 text-xs">{helperText}</p>
 	{/if}
 </div>
+
+<ConfirmDialog
+	bind:open={cancelSponsorshipConfirmOpen}
+	title="Cancel sponsorship request?"
+	description="This withdraws your pending sponsorship request so the organization's managers will no longer see it for approval."
+	details={pendingCancelSponsorshipGroupName
+		? [{ label: 'Organization', value: pendingCancelSponsorshipGroupName }]
+		: []}
+	warning="You can submit a new sponsorship request later if needed."
+	confirmLabel="Cancel request"
+	busyLabel="Cancelling…"
+	cancelLabel="Keep request"
+	tone="danger"
+	busy={sponsorshipCancelInFlight}
+	returnFocusEl={cancelSponsorshipReturnFocusEl}
+	onCancel={closeCancelSponsorshipConfirm}
+	onConfirm={confirmCancelSponsorship}
+/>
