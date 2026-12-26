@@ -108,9 +108,9 @@
 		<section
 			class="card border-error-500/30 bg-error-500/10 flex items-center gap-3 rounded-xl p-6"
 		>
-			<IconAlertCircle class="text-error-500 h-6 w-6 shrink-0" />
+			<IconAlertCircle class="text-error-800 dark:text-error-400 h-6 w-6 shrink-0" />
 			<div>
-				<h3 class="text-error-500 text-lg font-bold">Report Unavailable</h3>
+				<h3 class="text-error-800 dark:text-error-400 text-lg font-bold">Report Unavailable</h3>
 				<p class="mt-1 text-sm opacity-85">{data.error}</p>
 			</div>
 		</section>
@@ -118,7 +118,7 @@
 		{#if data.group?.is_published !== false}
 			<BreadcrumbNav class="flex items-center gap-2 text-sm">
 				<a
-					class="btn preset-tonal-surface btn-sm flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all"
+					class="btn preset-tonal-surface btn-sm flex min-h-11 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all"
 					href="/groups/{data.group.slug}"
 				>
 					<IconArrowLeft class="h-3.5 w-3.5" />
@@ -271,7 +271,7 @@
 							class="card preset-tonal-surface border-surface-200-800/40 rounded-xl border p-5 shadow-sm"
 						>
 							<h2
-								class="text-primary-500 border-surface-200-800/20 mb-4 flex items-center gap-2 border-b pb-2 text-base font-bold"
+								class="text-surface-950 dark:text-primary-500 border-surface-200-800/20 mb-4 flex items-center gap-2 border-b pb-2 text-base font-bold"
 							>
 								<IconWallet class="h-5 w-5" />
 								<span>{card.title}</span>
@@ -316,7 +316,7 @@
 						class="card preset-tonal-surface border-surface-200-800/40 rounded-xl border p-5 shadow-sm"
 					>
 						<h2
-							class="text-error-500 border-surface-200-800/20 mb-4 flex items-center gap-2 border-b pb-2 text-base font-bold"
+							class="text-error-800 dark:text-error-400 border-surface-200-800/20 mb-4 flex items-center gap-2 border-b pb-2 text-base font-bold"
 						>
 							<IconTrendingDown class="h-5 w-5" />
 							<span>Spending by Category</span>

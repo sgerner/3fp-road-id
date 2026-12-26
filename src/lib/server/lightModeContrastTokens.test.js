@@ -192,6 +192,18 @@ test('src/3fp.css theme tokens meet WCAG 2.1 AA contrast for all light/dark repl
 			bg: darkSurfaceCard,
 			min: 3.0
 		},
+		{
+			label: 'Report Unavailable alert heading & icon (light)',
+			fg: color('error-800'),
+			bg: compositeOver(color('error-500'), color('surface-50'), 0.1),
+			min: 4.5
+		},
+		{
+			label: 'Report Unavailable alert heading & icon (dark)',
+			fg: color('error-400'),
+			bg: compositeOver(color('error-500'), color('surface-950'), 0.1),
+			min: 4.5
+		},
 
 		// Accounting links, bank feed amounts, and summary/empty-state icons
 		{
@@ -370,6 +382,25 @@ test('public financial report page uses light-safe contrast pairs on summary car
 	const notesHeader = sliceAround(reportPage, "Publisher's Notes", 220, 120);
 	assert.match(notesHeader, /text-primary-950\b[^"]*dark:text-primary-500/);
 	assert.doesNotMatch(notesHeader, /(?<!dark:)text-primary-500\b/);
+
+	const reportUnavailable = sliceAround(reportPage, 'Report Unavailable', 180, 120);
+	assert.match(reportUnavailable, /<IconAlertCircle[^>]*text-error-800\b[^"]*dark:text-error-400/);
+	assert.match(
+		reportUnavailable,
+		/<h3[^>]*text-error-800\b[^"]*dark:text-error-400[^>]*>Report Unavailable<\/h3>/
+	);
+	assert.doesNotMatch(reportUnavailable, /(?<!dark:)text-error-500\b/);
+
+	const backLink = sliceAround(reportPage, 'Back to {data.group.name}', 260, 40);
+	assert.match(backLink, /<a\b[^>]*class="[^"]*\bmin-h-11\b[^"]*"/);
+
+	const positionHeadings = sliceAround(reportPage, 'each positionCards as card', 40, 320);
+	assert.match(positionHeadings, /<h2[^>]*text-surface-950\b[^"]*dark:text-primary-500/);
+	assert.doesNotMatch(positionHeadings, /(?<!dark:)text-primary-500\b/);
+
+	const spendingHeading = sliceAround(reportPage, 'Spending by Category', 220, 60);
+	assert.match(spendingHeading, /<h2[^>]*text-error-800\b[^"]*dark:text-error-400/);
+	assert.doesNotMatch(spendingHeading, /(?<!dark:)text-error-500\b/);
 });
 
 test('accounting page and ManageCardHeader use light-safe contrast tokens for links, amounts, and icons', () => {
