@@ -23,6 +23,7 @@
 	import IconUserCircle2 from '@lucide/svelte/icons/circle-user-round';
 	import IconX from '@lucide/svelte/icons/x';
 	import RoadIdResponderCard from '#lib/components/RoadIdResponderCard.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import { formatPhoneNumber } from '#lib/utils/phone';
 	import {
 		buildProfileServerSeed,
@@ -144,6 +145,11 @@
 	let avatarStatus = $state('');
 	/** @type {any} */
 	let fileInputEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let uploadAvatarBtnEl = $state(null);
+	let removeAvatarConfirmOpen = $state(false);
+	/** @type {HTMLElement | null} */
+	let removeAvatarReturnFocusEl = $state(null);
 
 	// ---------------------------
 	// Emergency ID / Safety & Ride Tag State
@@ -985,8 +991,31 @@
 		}
 	}
 
-	async function handleRemoveAvatar() {
+	/** @param {MouseEvent} [event] */
+	function openRemoveAvatarConfirm(event) {
 		if (!avatarUrl || removingAvatar || uploadingAvatar) return;
+		removeAvatarReturnFocusEl =
+			event?.currentTarget instanceof HTMLElement
+				? event.currentTarget
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
+		removeAvatarConfirmOpen = true;
+	}
+
+	function closeRemoveAvatarConfirm() {
+		removeAvatarConfirmOpen = false;
+	}
+
+	async function confirmRemoveAvatar() {
+		const removed = await handleRemoveAvatar();
+		if (removed && uploadAvatarBtnEl) {
+			removeAvatarReturnFocusEl = uploadAvatarBtnEl;
+		}
+	}
+
+	async function handleRemoveAvatar() {
+		if (!avatarUrl || removingAvatar || uploadingAvatar) return false;
 
 		removingAvatar = true;
 		avatarError = '';
@@ -1010,8 +1039,10 @@
 					avatar_url: null
 				}
 			);
+			return true;
 		} catch (error) {
 			avatarError = error?.message || 'Unable to remove profile picture.';
+			return false;
 		} finally {
 			removingAvatar = false;
 		}
@@ -1742,6 +1773,7 @@
 										onchange={handleAvatarInput}
 									/>
 									<button
+										bind:this={uploadAvatarBtnEl}
 										type="button"
 										class="border-primary-500 text-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition"
 										onclick={() => fileInputEl?.click()}
@@ -1754,7 +1786,7 @@
 										<button
 											type="button"
 											class="border-surface-50 text-surface-50 hover:bg-tertiary-500 hover:border-tertiary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-5 py-3 text-sm font-black tracking-wide uppercase transition"
-											onclick={handleRemoveAvatar}
+											onclick={openRemoveAvatarConfirm}
 											disabled={uploadingAvatar || removingAvatar}
 										>
 											{removingAvatar ? 'Removing…' : 'Remove photo'}
@@ -3246,6 +3278,21 @@
 		</section>
 	{/if}
 </div>
+
+<ConfirmDialog
+	bind:open={removeAvatarConfirmOpen}
+	title="Remove profile photo?"
+	description="Your profile photo will be permanently removed from your account."
+	warning="This deletes your photo immediately across 3 Feet Please and cannot be undone."
+	confirmLabel="Remove photo"
+	busyLabel="Removing…"
+	cancelLabel="Cancel"
+	tone="danger"
+	busy={removingAvatar}
+	returnFocusEl={removeAvatarReturnFocusEl}
+	onCancel={closeRemoveAvatarConfirm}
+	onConfirm={confirmRemoveAvatar}
+/>
 
 <style>
 	.roadid-screen-workspace {

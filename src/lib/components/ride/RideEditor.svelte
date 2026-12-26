@@ -1250,6 +1250,42 @@
 		}
 	}
 
+	/** @param {any} host */
+	function getHostLabel(host) {
+		return safeTrim(host?.profile?.fullName) || safeTrim(host?.profile?.email) || 'co-host';
+	}
+
+	/**
+	 * @param {any} host
+	 * @param {MouseEvent} [event]
+	 */
+	function openRemoveHostConfirm(host, event) {
+		if (!host?.userId || hostSaving) return;
+		pendingRemoveHost = host;
+		removeHostReturnFocusEl =
+			event?.currentTarget instanceof HTMLElement
+				? event.currentTarget
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
+		removeHostConfirmOpen = true;
+	}
+
+	function cancelRemoveHostConfirm() {
+		removeHostConfirmOpen = false;
+		pendingRemoveHost = null;
+	}
+
+	async function confirmRemoveHost() {
+		const target = pendingRemoveHost;
+		if (!target?.userId) return;
+		const removed = await removeHost(target.userId);
+		if (removed && newHostEmailInputEl) {
+			removeHostReturnFocusEl = newHostEmailInputEl;
+		}
+		pendingRemoveHost = null;
+	}
+
 	async function removeHost(userId) {
 		hostError = '';
 		hostSaving = true;
@@ -1262,8 +1298,10 @@
 			const result = await response.json().catch(() => ({}));
 			if (!response.ok) throw new Error(result?.error || 'Unable to remove co-host.');
 			hostEntries = hostEntries.filter((entry) => entry.userId !== userId);
+			return true;
 		} catch (error) {
 			hostError = error.message || 'Unable to remove co-host.';
+			return false;
 		} finally {
 			hostSaving = false;
 		}
@@ -1368,9 +1406,16 @@
 	let occurrenceGeocodeError = $state('');
 	let rosterStatusFilter = $state('going');
 	let newHostEmail = $state('');
+	/** @type {HTMLInputElement | null} */
+	let newHostEmailInputEl = $state(null);
 	let hostSaving = $state(false);
 	let hostError = $state('');
 	let hostEntries = $state([]);
+	let removeHostConfirmOpen = $state(false);
+	/** @type {any} */
+	let pendingRemoveHost = $state(null);
+	/** @type {HTMLElement | null} */
+	let removeHostReturnFocusEl = $state(null);
 	let organizerEmailSubject = $state('');
 	let organizerEmailBody = $state('');
 	let organizerEmailSending = $state(false);
@@ -2770,6 +2815,7 @@
 								<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
 									<input
 										id="ride-cohost-email"
+										bind:this={newHostEmailInputEl}
 										type="email"
 										class="input min-h-11 w-full min-w-0 sm:flex-1"
 										bind:value={newHostEmail}
@@ -2804,7 +2850,8 @@
 										<button
 											type="button"
 											class="btn btn-sm preset-outlined-error-500 min-h-11 shrink-0"
-											onclick={() => removeHost(host.userId)}
+											aria-label={`Remove ${getHostLabel(host)}`}
+											onclick={(event) => openRemoveHostConfirm(host, event)}
 											disabled={hostSaving}
 										>
 											Remove
@@ -3213,6 +3260,30 @@
 	returnFocusEl={pendingManageTabTriggerEl}
 	onCancel={cancelSelectManageTab}
 	onConfirm={confirmSelectManageTab}
+/>
+
+<ConfirmDialog
+	bind:open={removeHostConfirmOpen}
+	title="Remove ride co-host?"
+	description="This person will lose access to manage this ride."
+	details={pendingRemoveHost
+		? [
+				{ label: 'Co-host', value: getHostLabel(pendingRemoveHost) },
+				...(safeTrim(pendingRemoveHost.profile?.fullName) &&
+				safeTrim(pendingRemoveHost.profile?.email)
+					? [{ label: 'Email', value: safeTrim(pendingRemoveHost.profile.email) }]
+					: [])
+			]
+		: []}
+	warning="You can add them back by email later if needed."
+	confirmLabel="Remove co-host"
+	busyLabel="Removing co-host…"
+	cancelLabel="Cancel"
+	tone="danger"
+	busy={hostSaving}
+	returnFocusEl={removeHostReturnFocusEl}
+	onCancel={cancelRemoveHostConfirm}
+	onConfirm={confirmRemoveHost}
 />
 
 <ConfirmDialog
