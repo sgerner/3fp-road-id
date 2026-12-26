@@ -77,6 +77,6 @@
 	</div>
 
 	{#if saving}
-		<p class="text-surface-500 text-xs italic">Saving…</p>
+		<p class="text-surface-700-300 text-xs italic">Saving…</p>
 	{/if}
 </div>

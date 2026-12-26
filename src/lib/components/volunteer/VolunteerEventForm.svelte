@@ -497,7 +497,7 @@
 				{:else if isDirty}
 					<span>Unsaved changes — save explicitly when ready</span>
 				{:else}
-					<IconCheck class="text-success-600-400 h-4 w-4 shrink-0" />
+					<IconCheck class="text-success-900 dark:text-success-400 h-4 w-4 shrink-0" />
 					<span>All changes saved</span>
 				{/if}
 			</p>
