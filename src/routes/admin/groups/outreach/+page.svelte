@@ -1021,7 +1021,7 @@
 			</div>
 			<button
 				type="button"
-				class="text-surface-300 hover:text-primary-500 focus-visible:outline-primary-500 inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center px-2 text-xs font-black tracking-[0.14em] uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2"
+				class="text-surface-300 hover:text-primary-500 focus-visible:outline-primary-500 inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center px-2 text-xs font-black tracking-[0.14em] uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 				aria-label="Edit logo"
 				onclick={(event) => openImageModal(group, 'logo', event.currentTarget)}
 			>
@@ -1040,7 +1040,7 @@
 			</div>
 			<button
 				type="button"
-				class="text-surface-300 hover:text-primary-500 focus-visible:outline-primary-500 inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center px-2 text-xs font-black tracking-[0.14em] uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2"
+				class="text-surface-300 hover:text-primary-500 focus-visible:outline-primary-500 inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center px-2 text-xs font-black tracking-[0.14em] uppercase transition focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 				aria-label="Edit cover"
 				onclick={(event) => openImageModal(group, 'cover', event.currentTarget)}
 			>
