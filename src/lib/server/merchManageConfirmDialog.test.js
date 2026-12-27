@@ -122,9 +122,39 @@ function buildFixtureData(overrides = {}) {
 				]
 			}
 		],
-		orders: [],
-		orderItemsEntries: [],
-		refundIdempotencyKeys: {},
+		orders: [
+			{
+				id: 'order-paid-1',
+				order_number: '3FP-2026-0042',
+				customer_email: 'cyclist@example.com',
+				status: 'paid',
+				payment_status: 'paid',
+				fulfillment_status: 'unfulfilled',
+				total_cents: 6800,
+				refunded_cents: 0,
+				pending_refund_cents: 0,
+				stripe_payment_intent_id: 'pi_test_0042',
+				stripe_connected_account_id: 'acct_test_main',
+				created_at: '2026-12-07T19:00:00Z',
+				paid_at: '2026-12-07T19:01:00Z'
+			}
+		],
+		orderItemsEntries: [
+			[
+				'order-paid-1',
+				[
+					{
+						id: 'oi-1',
+						quantity: 1,
+						product_name: 'Hi-Vis Cycling Jersey',
+						variant_name: 'Medium / Lemon'
+					}
+				]
+			]
+		],
+		refundIdempotencyKeys: {
+			'order-paid-1': 'idem-order-paid-1'
+		},
 		recoveredRefunds: {},
 		printfulAccount: {
 			connected_at: '2026-11-01T12:00:00Z',
@@ -390,6 +420,37 @@ before(async () => {
 						)
 					}));
 					reactiveProps.form = { success: true, updated: 'variants' };
+					return { type: 'success', status: 200, data: reactiveProps.form };
+				}
+				if (actionName === '?/refundOrder') {
+					const orderId = payload.order_id;
+					const rawAmount = String(payload.amount_dollars || '').trim();
+					data.orders = data.orders.map((order) => {
+						if (order.id !== orderId) return order;
+						const remaining = Math.max(
+							0,
+							Number(order.total_cents || 0) - Number(order.refunded_cents || 0)
+						);
+						const refundCents = rawAmount ? Math.round(Number(rawAmount) * 100) : remaining;
+						const nextRefunded = Math.min(
+							Number(order.total_cents || 0),
+							Number(order.refunded_cents || 0) + refundCents
+						);
+						const fullyRefunded = nextRefunded >= Number(order.total_cents || 0);
+						return {
+							...order,
+							refunded_cents: nextRefunded,
+							pending_refund_cents: 0,
+							payment_status: fullyRefunded ? 'refunded' : order.payment_status,
+							status: fullyRefunded ? 'refunded' : order.status
+						};
+					});
+					if (data.recoveredRefunds && data.recoveredRefunds[orderId]) {
+						const nextRecovered = { ...data.recoveredRefunds };
+						delete nextRecovered[orderId];
+						data.recoveredRefunds = nextRecovered;
+					}
+					reactiveProps.form = { success: true, updated: 'refund' };
 					return { type: 'success', status: 200, data: reactiveProps.form };
 				}
 				return { type: 'success', status: 200, data: { success: true } };
@@ -987,6 +1048,282 @@ test('All six destructive merch admin actions gate behind ConfirmDialog with Can
 			focusAfterLastProductDelete.id,
 			'create-product-toggle',
 			'Focus after deleting the last product should land on the surviving Create Product toggle'
+		);
+
+		assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('\n')}`);
+	} finally {
+		await context.close();
+	}
+});
+
+test('Orders Danger Zone ?/refundOrder gates behind ConfirmDialog for click and Enter submits, blank full-balance, partial amounts, pending retries, dismissal, busy guards, and focus restoration', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+	const saveScreenshots = process.env.SAVE_SCREENSHOTS === '1';
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 840 } });
+	try {
+		const page = await context.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		page.on('pageerror', (err) => pageErrors.push(String(err)));
+
+		await page.goto(`${sharedHarness.origin}/merch/manage?tab=orders`, {
+			waitUntil: 'load'
+		});
+		await page.waitForFunction(
+			() => Reflect.get(globalThis, '__MERCH_CONFIRM_HARNESS_READY') === true,
+			null,
+			{ timeout: 30_000 }
+		);
+
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountManagePage');
+				await fn(payload);
+			},
+			{
+				pathname: '/merch/manage?tab=orders',
+				data: buildFixtureData({ tab: 'orders', section: '', status: 'paid' })
+			}
+		);
+
+		const confirmDialog = page.locator('dialog.confirm-dialog[open]');
+		const refundToggle = page.locator('#order-refund-toggle-order-paid-1');
+		assert.equal(await refundToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(
+			await refundToggle.getAttribute('aria-controls'),
+			'order-refund-panel-order-paid-1'
+		);
+
+		// Expand Danger Zone refund panel
+		await refundToggle.click();
+		assert.equal(await refundToggle.getAttribute('aria-expanded'), 'true');
+		const refundForm = page.locator('#order-refund-panel-order-paid-1');
+		await refundForm.waitFor();
+
+		const amountInput = refundForm.locator('input[name="amount_dollars"]');
+		const reasonSelect = refundForm.locator('select[name="reason"]');
+		const refundSubmitBtn = refundForm.locator('button[type="submit"]');
+
+		// 1. Click submit with blank amount -> opens ConfirmDialog showing full remaining balance, zero POSTs
+		await refundSubmitBtn.click();
+		await confirmDialog.waitFor();
+		assert.equal((await getPostLog(page)).length, 0, 'refundOrder must not POST on initial click');
+		await assertCancelFocused(page, 'refundOrder full balance');
+
+		const fullDialogText = (await confirmDialog.textContent()) || '';
+		assert.match(fullDialogText, /Issue Stripe refund\?/);
+		assert.match(fullDialogText, /3FP-2026-0042/);
+		assert.match(fullDialogText, /cyclist@example\.com/);
+		assert.match(fullDialogText, /\$68\.00 \(full remaining balance\)/);
+		assert.match(fullDialogText, /Stripe refunds cannot be undone/i);
+		assert.equal(
+			await confirmDialog.locator('.confirm-dialog__warning--danger').count(),
+			1,
+			'refundOrder dialog should use danger tone'
+		);
+
+		if (saveScreenshots) {
+			await page.screenshot({ path: '/tmp/merch-confirm-refund-full.png' });
+		}
+
+		// Dismiss via Cancel -> zero POSTs, focus restored to Refund button
+		await confirmDialog.locator('button', { hasText: 'Cancel' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal((await getPostLog(page)).length, 0);
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.textContent?.trim()),
+			'Refund',
+			'Cancel should restore focus to Refund button'
+		);
+
+		// Dismiss via Escape -> zero POSTs, focus restored to Refund button
+		await refundSubmitBtn.click();
+		await confirmDialog.waitFor();
+		await page.keyboard.press('Escape');
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal((await getPostLog(page)).length, 0);
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.textContent?.trim()),
+			'Refund',
+			'Escape should restore focus to Refund button'
+		);
+
+		// 2. Enter submit in amount_dollars with partial amount + reason -> opens ConfirmDialog with exact amount and reason
+		await amountInput.fill('20.50');
+		await reasonSelect.selectOption('requested_by_customer');
+		await amountInput.focus();
+		await page.keyboard.press('Enter');
+		await confirmDialog.waitFor();
+		assert.equal(
+			(await getPostLog(page)).length,
+			0,
+			'refundOrder must not POST on Enter key submit'
+		);
+		await assertCancelFocused(page, 'refundOrder partial Enter');
+
+		const partialDialogText = (await confirmDialog.textContent()) || '';
+		assert.match(partialDialogText, /Issue Stripe refund\?/);
+		assert.match(partialDialogText, /3FP-2026-0042/);
+		assert.match(partialDialogText, /cyclist@example\.com/);
+		assert.match(partialDialogText, /\$20\.50/);
+		assert.doesNotMatch(partialDialogText, /full remaining balance/);
+		assert.match(partialDialogText, /Requested by customer/);
+
+		if (saveScreenshots) {
+			await page.screenshot({ path: '/tmp/merch-confirm-refund-partial.png' });
+		}
+
+		// 3. In-flight busy guard + confirm partial refund -> closes panel, restores focus to order disclosure button
+		await page.evaluate(() => {
+			Reflect.set(globalThis, '__DEFER_NEXT_POST', true);
+		});
+		await confirmDialog.locator('button', { hasText: 'Issue Refund' }).click();
+
+		const busyBtn = confirmDialog.locator('button[aria-busy="true"]');
+		await busyBtn.waitFor();
+		assert.equal(await busyBtn.isDisabled(), true);
+		assert.match((await busyBtn.textContent()) || '', /Refunding…/);
+		assert.equal(await confirmDialog.locator('button', { hasText: 'Cancel' }).isDisabled(), true);
+		assert.equal(
+			await confirmDialog.locator('button[aria-label="Close confirmation dialog"]').isDisabled(),
+			true
+		);
+
+		// Escape and backdrop clicks are ignored while refund POST is in flight
+		await page.keyboard.press('Escape');
+		await page.mouse.click(8, 8);
+		assert.equal(
+			await confirmDialog.count(),
+			1,
+			'Refund ConfirmDialog must remain open while submission is in flight'
+		);
+
+		await page.evaluate(() => {
+			const resolvePost = Reflect.get(globalThis, '__RESOLVE_DEFERRED_POST');
+			resolvePost?.();
+		});
+		await confirmDialog.waitFor({ state: 'hidden' });
+
+		const postLogAfterPartial = await getPostLog(page);
+		assert.equal(postLogAfterPartial.length, 1);
+		assert.equal(postLogAfterPartial[0].action, '?/refundOrder');
+		assert.equal(postLogAfterPartial[0].payload.order_id, 'order-paid-1');
+		assert.equal(postLogAfterPartial[0].payload.amount_dollars, '20.50');
+		assert.equal(postLogAfterPartial[0].payload.reason, 'requested_by_customer');
+
+		assert.equal(await refundToggle.getAttribute('aria-expanded'), 'false');
+		await page.waitForFunction(
+			() => document.activeElement?.id === 'order-refund-toggle-order-paid-1',
+			null,
+			{ timeout: 5_000 }
+		);
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.id || ''),
+			'order-refund-toggle-order-paid-1',
+			'Focus after partial refund closes panel must fall back to order disclosure button'
+		);
+
+		// 4. Blank amount after partial refund displays updated remaining balance ($47.50) and confirms full refund
+		await refundToggle.click();
+		await refundForm.waitFor();
+		await refundSubmitBtn.click();
+		await confirmDialog.waitFor();
+
+		const remainingDialogText = (await confirmDialog.textContent()) || '';
+		assert.match(remainingDialogText, /\$47\.50 \(full remaining balance\)/);
+
+		await confirmDialog.locator('button', { hasText: 'Issue Refund' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+
+		const postLogAfterFull = await getPostLog(page);
+		assert.equal(postLogAfterFull.length, 2);
+		assert.equal(postLogAfterFull[1].action, '?/refundOrder');
+		assert.equal(postLogAfterFull[1].payload.amount_dollars, '');
+
+		await page.waitForFunction(
+			() => document.activeElement && document.activeElement !== document.body,
+			null,
+			{ timeout: 5_000 }
+		);
+		const focusAfterFullRefund = await page.evaluate(() => ({
+			tag: document.activeElement?.tagName,
+			isBody: document.activeElement === document.body
+		}));
+		assert.equal(focusAfterFullRefund.isBody, false);
+		assert.equal(focusAfterFullRefund.tag, 'BUTTON');
+
+		// 5. Pending retry state (recoveredRefund.pending) -> locked pending amount + Retry Refund label
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountManagePage');
+				await fn(payload);
+			},
+			{
+				pathname: '/merch/manage?tab=orders',
+				data: buildFixtureData({
+					tab: 'orders',
+					section: '',
+					status: 'paid',
+					recoveredRefunds: {
+						'order-paid-1': {
+							idempotencyKey: 'idem-pending-retry-1',
+							amountCents: 2500,
+							amountDollars: '25.00',
+							reason: 'duplicate',
+							pending: true,
+							completed: false,
+							status: 'pending'
+						}
+					}
+				})
+			}
+		);
+
+		const retryForm = page.locator('#order-refund-panel-order-paid-1');
+		await retryForm.waitFor();
+		const retrySubmitBtn = retryForm.locator('button[type="submit"]');
+		assert.equal((await retrySubmitBtn.textContent())?.trim(), 'Retry Refund');
+
+		await retrySubmitBtn.click();
+		await confirmDialog.waitFor();
+		assert.equal(
+			(await getPostLog(page)).length,
+			0,
+			'Pending retry refundOrder must not POST on initial click'
+		);
+		await assertCancelFocused(page, 'refundOrder pending retry');
+
+		const retryDialogText = (await confirmDialog.textContent()) || '';
+		assert.match(retryDialogText, /Retry Stripe refund\?/);
+		assert.match(retryDialogText, /3FP-2026-0042/);
+		assert.match(retryDialogText, /\$25\.00 \(pending retry\)/);
+		assert.match(retryDialogText, /Duplicate/);
+
+		if (saveScreenshots) {
+			await page.screenshot({ path: '/tmp/merch-confirm-refund-retry.png' });
+		}
+
+		await confirmDialog.locator('button', { hasText: 'Retry Refund' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+
+		const postLogAfterRetry = await getPostLog(page);
+		assert.equal(postLogAfterRetry.length, 1);
+		assert.equal(postLogAfterRetry[0].action, '?/refundOrder');
+		assert.equal(postLogAfterRetry[0].payload.idempotency_key, 'idem-pending-retry-1');
+		assert.equal(postLogAfterRetry[0].payload.amount_dollars, '25.00');
+		assert.equal(postLogAfterRetry[0].payload.reason, 'duplicate');
+
+		await page.waitForFunction(
+			() => document.activeElement?.id === 'order-refund-toggle-order-paid-1',
+			null,
+			{ timeout: 5_000 }
+		);
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.id || ''),
+			'order-refund-toggle-order-paid-1',
+			'Focus after pending retry refund closes panel must fall back to order disclosure button'
 		);
 
 		assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('\n')}`);

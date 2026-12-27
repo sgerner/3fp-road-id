@@ -233,7 +233,7 @@
 	 * `ConfirmDialog`, and replays `requestSubmit()` on the original form once confirmed
 	 * so its existing `use:enhance` handler runs while keeping the dialog in its busy state.
 	 *
-	 * @param {() => DestructiveConfirmSpec} getSpec
+	 * @param {(input?: any) => DestructiveConfirmSpec} getSpec
 	 * @param {(input: any) => any} innerEnhance
 	 */
 	function createConfirmedEnhance(getSpec, innerEnhance) {
@@ -242,7 +242,7 @@
 			if (confirmedSubmitFormEl !== formElement) {
 				cancel();
 				if (confirmDialogOpen || destructiveSubmitting) return;
-				const spec = getSpec();
+				const spec = getSpec(input);
 				const triggerEl =
 					submitter instanceof HTMLElement
 						? submitter
@@ -453,6 +453,75 @@
 				'[data-modal-delete-variant-btn]',
 				`#modal-new-variant-name-${product?.id ?? ''}`,
 				'[data-product-modal-close]'
+			]
+		};
+	}
+
+	/** @type {Record<string, string>} */
+	const REFUND_REASON_LABELS = {
+		requested_by_customer: 'Requested by customer',
+		duplicate: 'Duplicate',
+		fraudulent: 'Fraudulent'
+	};
+
+	/**
+	 * @param {any} order
+	 * @param {any} recoveredRefund
+	 * @param {any} [input]
+	 * @returns {DestructiveConfirmSpec}
+	 */
+	function getRefundOrderConfirmSpec(order, recoveredRefund, input) {
+		const isRetry = Boolean(recoveredRefund?.pending);
+		const refundableCents = remainingRefundableCents(order);
+		const rawAmount = cleanText(input?.formData?.get('amount_dollars'));
+		let amountDisplay = '';
+		if (isRetry) {
+			const pendingCents =
+				Number(recoveredRefund?.amountCents || 0) > 0
+					? Number(recoveredRefund.amountCents)
+					: refundableCents;
+			amountDisplay = `${formatCurrency(pendingCents)} (pending retry)`;
+		} else if (!rawAmount) {
+			amountDisplay = `${formatCurrency(refundableCents)} (full remaining balance)`;
+		} else {
+			const numeric = Number(rawAmount);
+			if (Number.isFinite(numeric) && numeric > 0) {
+				amountDisplay = formatCurrency(Math.round(numeric * 100));
+			} else {
+				amountDisplay = rawAmount;
+			}
+		}
+
+		const rawReason = isRetry
+			? cleanText(recoveredRefund?.reason)
+			: cleanText(input?.formData?.get('reason'));
+		const reasonLabel = rawReason ? REFUND_REASON_LABELS[rawReason] || rawReason : '';
+
+		/** @type {Array<{ label: string; value: string }>} */
+		const details = [{ label: 'Order', value: cleanText(order?.order_number) || 'Merch order' }];
+		if (cleanText(order?.customer_email)) {
+			details.push({ label: 'Customer', value: cleanText(order.customer_email) });
+		}
+		details.push({ label: 'Refund amount', value: amountDisplay });
+		if (reasonLabel) {
+			details.push({ label: 'Reason', value: reasonLabel });
+		}
+
+		return {
+			title: isRetry ? 'Retry Stripe refund?' : 'Issue Stripe refund?',
+			description: isRetry
+				? 'Retry the pending Stripe refund for this order?'
+				: 'Issue a Stripe refund for this order?',
+			details,
+			warning: isRetry
+				? 'This retries the pending Stripe refund to the customer’s original payment method using the locked amount and idempotency key. Stripe refunds cannot be undone.'
+				: 'This immediately executes a Stripe refund to the customer’s original payment method. Stripe refunds cannot be undone.',
+			confirmLabel: isRetry ? 'Retry Refund' : 'Issue Refund',
+			busyLabel: 'Refunding…',
+			focusFallback: [
+				`#order-refund-toggle-${order?.id ?? ''}`,
+				'[data-order-refund-toggle]',
+				'button[aria-pressed="true"]'
 			]
 		};
 	}
@@ -2648,8 +2717,11 @@
 											class="bg-surface-950 border-surface-800 border-t-error-500 border-2 border-t-4"
 										>
 											<button
+												id={`order-refund-toggle-${order.id}`}
+												data-order-refund-toggle={order.id}
 												type="button"
 												aria-expanded={isRefundExpanded}
+												aria-controls={`order-refund-panel-${order.id}`}
 												onclick={() => toggleOrderRefund(order.id)}
 												class="hover:bg-surface-900 flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left text-xs font-black tracking-[0.16em] uppercase"
 											>
@@ -2672,9 +2744,13 @@
 												{@const refundableCents = remainingRefundableCents(order)}
 												{@const isRefundSubmitting = Boolean(refundSubmittingByOrderId[order.id])}
 												<form
+													id={`order-refund-panel-${order.id}`}
 													method="POST"
 													action="?/refundOrder"
-													use:enhance={() => enhanceRefundOrder(order.id)}
+													use:enhance={createConfirmedEnhance(
+														(input) => getRefundOrderConfirmSpec(order, recoveredRefund, input),
+														() => enhanceRefundOrder(order.id)
+													)}
 													class="border-surface-800 flex flex-wrap items-end gap-3 border-t p-4"
 												>
 													<input type="hidden" name="order_id" value={order.id} />
