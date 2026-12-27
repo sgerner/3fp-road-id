@@ -3537,7 +3537,7 @@
 									</p>
 									<button
 										type="button"
-										class="btn btn-sm preset-outlined-primary-500"
+										class="btn btn-sm preset-outlined-primary-500 text-surface-50"
 										onclick={() => selectView('profile')}
 									>
 										Edit Core Profile
@@ -3669,7 +3669,7 @@
 									</p>
 								</div>
 								<button
-									class="btn btn-sm preset-outlined-primary-500 hover:preset-filled-primary-500 w-full"
+									class="btn btn-sm preset-outlined-primary-500 text-surface-50 hover:preset-filled-primary-500 hover:text-surface-950 w-full"
 									type="button"
 									onclick={(event) => applySiteTemplate(template, event.currentTarget)}
 								>
@@ -3789,7 +3789,7 @@
 							</p>
 						</div>
 						<button
-							class="btn btn-sm preset-outlined-primary-500"
+							class="btn btn-sm preset-outlined-primary-500 text-surface-50"
 							type="button"
 							onclick={addFaq}
 							disabled={faqItems.length >= 2}
@@ -3802,7 +3802,7 @@
 							<div class="flex items-center justify-between">
 								<p class="text-surface-100 text-sm font-semibold">Question {index + 1}</p>
 								<button
-									class="btn btn-icon btn-sm preset-outlined-error-500"
+									class="btn btn-icon btn-sm preset-outlined-error-500 text-surface-50"
 									type="button"
 									onclick={() => removeFaq(index)}
 									aria-label={`Remove question ${index + 1}`}
@@ -4290,7 +4290,7 @@
 								</p>
 							</div>
 							<button
-								class="btn btn-sm preset-outlined-primary-500"
+								class="btn btn-sm preset-outlined-primary-500 text-surface-50"
 								type="button"
 								onclick={() => selectView('builder')}
 							>

@@ -166,7 +166,7 @@
 			</button>
 			{#if isSurfacePublished}
 				<a
-					class="btn btn-sm preset-outlined-primary-500 hover:preset-filled-primary-500"
+					class="btn btn-sm preset-outlined-primary-500 text-surface-50 hover:preset-filled-primary-500 hover:text-surface-950"
 					href={activeLiveUrl}
 					target="_blank"
 					rel="noreferrer"

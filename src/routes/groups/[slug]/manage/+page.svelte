@@ -340,7 +340,7 @@
 		</div>
 		<a
 			href="mailto:hi@3fp.org"
-			class="btn btn-sm preset-outlined-primary-500 w-full font-semibold sm:w-auto"
+			class="btn btn-sm preset-outlined-primary-500 text-surface-50 w-full font-semibold sm:w-auto"
 		>
 			Contact
 		</a>
