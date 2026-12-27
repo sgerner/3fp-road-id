@@ -1776,7 +1776,7 @@
 					</button>
 				{:else}
 					<a
-						class="btn preset-outlined-surface-500 min-h-11 justify-center hover:no-underline"
+						class="btn preset-outlined-surface-500 border-surface-400 text-surface-50 min-h-11 justify-center border-2 hover:no-underline"
 						href={publicRideHref}
 					>
 						View public ride
@@ -2148,7 +2148,7 @@
 											multiple
 											disabled={!currentUser || imageUploading || form.imageUrls.length >= 6}
 											resetOnSelect={true}
-											class="btn btn-sm preset-outlined-primary-500 min-h-11 gap-2"
+											class="btn btn-sm preset-tonal-surface min-h-11 gap-2"
 											onSelectFiles={uploadImages}
 										>
 											{imageUploading ? 'Uploading…' : 'Add gallery photos'}
@@ -3325,6 +3325,7 @@
 	/* ── Hero ── */
 	.editor-hero {
 		background: var(--color-surface-900);
+		color: var(--color-surface-50);
 	}
 
 	.editor-eyebrow {

@@ -307,7 +307,7 @@
 	}
 </script>
 
-<div class="space-y-3">
+<div class="flex flex-col gap-3">
 	<div class="flex flex-wrap items-center gap-2">
 		<button
 			bind:this={openBtnEl}
@@ -332,115 +332,111 @@
 		<p class="text-error-400 text-sm" role="alert">{altAuditError}</p>
 	{/if}
 
-	{#if altAuditMessage || altAuditProposals.length || undoConflictMessage}
-		<div
-			class="border-surface-500/25 bg-surface-950 space-y-4 border p-4"
-			aria-live="polite"
-			role="status"
-		>
-			{#if altAuditMessage || (appliedPrevious !== null && !undoConflictMessage)}
-				<div class="flex flex-wrap items-center justify-between gap-3">
-					{#if altAuditMessage}
-						<p class="m-0 text-sm font-medium">{altAuditMessage}</p>
-					{/if}
-					{#if appliedPrevious !== null && !undoConflictMessage}
-						<button
-							type="button"
-							class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-9 items-center gap-1.5 rounded-none border-2 px-3 py-1.5 text-xs font-black tracking-wide uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-							onclick={handleInlineUndoDraft}
-						>
-							<IconUndo2 class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-							<span>Undo draft</span>
-						</button>
-					{/if}
-				</div>
-			{/if}
-			{#if undoConflictMessage}
-				<p class="text-error-400 m-0 text-xs font-medium" role="alert">{undoConflictMessage}</p>
-			{/if}
-			{#if altAuditProposals.length}
-				<div class="space-y-3">
-					{#each altAuditProposals as item (item.index)}
-						<div class="border-surface-500/20 bg-surface-900 space-y-2 border p-3">
-							<div class="flex flex-wrap items-center justify-between gap-2">
-								<label class="flex items-center gap-2 text-xs font-semibold">
-									<input
-										type="checkbox"
-										class="checkbox accent-secondary-500"
-										bind:checked={item.selected}
-									/>
-									<span>
-										Current alt: <code>{item.currentAlt || '(empty)'}</code>
-									</span>
-								</label>
-								<div class="flex flex-wrap gap-1">
-									{#if item.isCanvaLink}
-										<span class="chip preset-tonal-tertiary text-[10px]">Canva template link</span>
-									{:else if item.isSoleLinkContent}
-										<span class="chip preset-tonal-secondary text-[10px]">Image-only link</span>
-									{/if}
-									{#if item.sectionHeading}
-										<span class="chip preset-tonal-surface text-[10px]">{item.sectionHeading}</span>
-									{/if}
-								</div>
-							</div>
-							<p class="truncate text-xs opacity-60">{item.imageUrl}</p>
-							<div class="space-y-1">
-								<div class="flex items-center justify-between gap-2">
-									<label
-										class="text-xs font-medium opacity-80"
-										for={`audit-alt-input-${item.index}`}
-									>
-										Replacement alt text
-									</label>
-									<span class="text-[11px] tabular-nums opacity-65">
-										{item.isDecorative ? 0 : item.proposedAlt.length}/{LEARN_ALT_TEXT_MAX_LENGTH}
-									</span>
-								</div>
-								<input
-									id={`audit-alt-input-${item.index}`}
-									class="input text-sm"
-									type="text"
-									maxlength={LEARN_ALT_TEXT_MAX_LENGTH}
-									disabled={item.isDecorative}
-									bind:value={item.proposedAlt}
-									oninput={() => {
-										if (item.proposedAlt.trim()) item.selected = true;
-									}}
-									placeholder={item.isCanvaLink
-										? 'Describe the Canva template link purpose and poster subject…'
-										: 'Describe the image content in 150 characters or fewer…'}
-								/>
-							</div>
-							{#if !item.isSoleLinkContent}
-								<label class="flex items-center gap-2 text-xs opacity-80">
-									<input
-										type="checkbox"
-										class="checkbox accent-secondary-500"
-										bind:checked={item.isDecorative}
-										onchange={() => {
-											if (item.isDecorative) item.selected = true;
-										}}
-									/>
-									<span>Decorative image (use empty <code>alt=""</code>)</span>
-								</label>
-							{/if}
-						</div>
-					{/each}
-				</div>
-				<div class="flex flex-wrap items-center justify-between gap-2">
-					<button
-						type="button"
-						class="btn btn-sm preset-filled-primary-500"
-						onclick={applyAltAuditReplacements}
-					>
-						Apply alt text updates
-					</button>
-					<p class="text-xs opacity-65">
-						Replaces only checked <code>![...](...)</code> tags. You can undo right after applying.
-					</p>
-				</div>
+	<!-- Always mounted so the role="status" live region exists before its first message. -->
+	<div
+		class={altAuditMessage || altAuditProposals.length || undoConflictMessage
+			? 'border-surface-500/25 bg-surface-950 flex flex-col gap-4 border p-4 [color-scheme:dark]'
+			: 'sr-only'}
+	>
+		<div class={altAuditMessage ? 'flex flex-wrap items-center justify-between gap-3' : 'sr-only'}>
+			<div class="min-w-0" role="status" aria-live="polite">
+				{#if altAuditMessage}
+					<p class="m-0 text-sm font-medium">{altAuditMessage}</p>
+				{/if}
+			</div>
+			{#if altAuditMessage && appliedPrevious !== null && !undoConflictMessage}
+				<button
+					type="button"
+					class="border-surface-500 bg-surface-900 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-9 items-center gap-1.5 rounded-none border-2 px-3 py-1.5 text-xs font-black tracking-wide uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+					onclick={handleInlineUndoDraft}
+				>
+					<IconUndo2 class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+					<span>Undo draft</span>
+				</button>
 			{/if}
 		</div>
-	{/if}
+		{#if undoConflictMessage}
+			<p class="text-error-400 m-0 text-xs font-medium" role="alert">{undoConflictMessage}</p>
+		{/if}
+		{#if altAuditProposals.length}
+			<div class="space-y-3">
+				{#each altAuditProposals as item (item.index)}
+					<div class="border-surface-500/20 bg-surface-900 space-y-2 border p-3">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<label class="flex items-center gap-2 text-xs font-semibold">
+								<input
+									type="checkbox"
+									class="checkbox accent-secondary-500 border-surface-400 bg-surface-950 checked:border-primary-500 focus:border-primary-500 focus-visible:border-primary-500"
+									bind:checked={item.selected}
+								/>
+								<span>
+									Current alt: <code>{item.currentAlt || '(empty)'}</code>
+								</span>
+							</label>
+							<div class="flex flex-wrap gap-1">
+								{#if item.isCanvaLink}
+									<span class="chip preset-tonal-tertiary text-[10px]">Canva template link</span>
+								{:else if item.isSoleLinkContent}
+									<span class="chip preset-tonal-secondary text-[10px]">Image-only link</span>
+								{/if}
+								{#if item.sectionHeading}
+									<span class="chip preset-tonal-surface text-[10px]">{item.sectionHeading}</span>
+								{/if}
+							</div>
+						</div>
+						<p class="truncate text-xs opacity-60">{item.imageUrl}</p>
+						<div class="space-y-1">
+							<div class="flex items-center justify-between gap-2">
+								<label class="text-xs font-medium opacity-80" for={`audit-alt-input-${item.index}`}>
+									Replacement alt text
+								</label>
+								<span class="text-[11px] tabular-nums opacity-65">
+									{item.isDecorative ? 0 : item.proposedAlt.length}/{LEARN_ALT_TEXT_MAX_LENGTH}
+								</span>
+							</div>
+							<input
+								id={`audit-alt-input-${item.index}`}
+								class="input bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-400 focus:border-primary-500 focus-visible:border-primary-500 border-2 text-sm disabled:opacity-50"
+								type="text"
+								maxlength={LEARN_ALT_TEXT_MAX_LENGTH}
+								disabled={item.isDecorative}
+								bind:value={item.proposedAlt}
+								oninput={() => {
+									if (item.proposedAlt.trim()) item.selected = true;
+								}}
+								placeholder={item.isCanvaLink
+									? 'Describe the Canva template link purpose and poster subject…'
+									: 'Describe the image content in 150 characters or fewer…'}
+							/>
+						</div>
+						{#if !item.isSoleLinkContent}
+							<label class="flex items-center gap-2 text-xs opacity-80">
+								<input
+									type="checkbox"
+									class="checkbox accent-secondary-500 border-surface-400 bg-surface-950 checked:border-primary-500 focus:border-primary-500 focus-visible:border-primary-500"
+									bind:checked={item.isDecorative}
+									onchange={() => {
+										if (item.isDecorative) item.selected = true;
+									}}
+								/>
+								<span>Decorative image (use empty <code>alt=""</code>)</span>
+							</label>
+						{/if}
+					</div>
+				{/each}
+			</div>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<button
+					type="button"
+					class="btn btn-sm preset-filled-primary-500"
+					onclick={applyAltAuditReplacements}
+				>
+					Apply alt text updates
+				</button>
+				<p class="text-xs opacity-65">
+					Replaces only checked <code>![...](...)</code> tags. You can undo right after applying.
+				</p>
+			</div>
+		{/if}
+	</div>
 </div>

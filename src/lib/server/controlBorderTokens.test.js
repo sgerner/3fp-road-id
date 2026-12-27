@@ -178,3 +178,25 @@ test('ride widget configurator, iframe widget, and microsites define dedicated >
 		/@media\s*\(max-width:\s*639px\)\s*\{[\s\S]*?\.unified-save-bar\s+:global\(\.btn\)\s*\{\s*padding-block:\s*calc\(0\.75rem - 2px\);\s*padding-inline:\s*calc\(1rem - 2px\);/
 	);
 });
+
+test('RideEditor hero sets light foreground color and gallery trigger uses preset-tonal-surface', () => {
+	const rideEditor = readRepoFile('src/lib/components/ride/RideEditor.svelte');
+
+	assert.match(
+		rideEditor,
+		/\.editor-hero\s*\{[^}]*background:\s*var\(--color-surface-900\);[^}]*color:\s*var\(--color-surface-50\);/s
+	);
+
+	const publicRideIdx = rideEditor.indexOf('View public ride');
+	assert.ok(publicRideIdx >= 0, 'RideEditor must contain View public ride link');
+	const publicRideSnippet = rideEditor.slice(Math.max(0, publicRideIdx - 260), publicRideIdx + 60);
+	assert.match(publicRideSnippet, /border-surface-400/);
+	assert.match(publicRideSnippet, /text-surface-50/);
+	assert.match(publicRideSnippet, /border-2/);
+
+	const galleryIdx = rideEditor.indexOf('Add gallery photos');
+	assert.ok(galleryIdx >= 0, 'RideEditor must contain Add gallery photos trigger');
+	const gallerySnippet = rideEditor.slice(Math.max(0, galleryIdx - 320), galleryIdx + 60);
+	assert.match(gallerySnippet, /preset-tonal-surface/);
+	assert.doesNotMatch(gallerySnippet, /preset-outlined-primary-500/);
+});

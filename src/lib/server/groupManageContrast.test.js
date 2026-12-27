@@ -901,3 +901,183 @@ test('Presence Studio headings and dark form controls keep >=4.5:1 contrast acro
 		await context.close();
 	}
 });
+
+test('dark-panel outlined buttons and links keep >=4.5:1 contrast in dark, light, and hover states', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const group = buildGroupFixture();
+	const layoutData = buildManageLayoutData(group);
+	const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+	const page = await context.newPage();
+
+	/**
+	 * Assert >= 4.5:1 contrast in resting and hover states for both dark and light modes.
+	 *
+	 * @param {string} selector
+	 * @param {string} label
+	 * @param {{ expectedCount?: number, minCount?: number }} [options]
+	 */
+	async function assertOutlinedControlContrast(selector, label, options = {}) {
+		const expectedCount = options.expectedCount;
+		const minCount = options.minCount ?? 1;
+
+		for (const isDark of [true, false]) {
+			await setColorMode(page, isDark);
+			const mode = isDark ? 'dark' : 'light';
+
+			const restingEntries = await auditElements(page, selector);
+			if (expectedCount !== undefined) {
+				assert.equal(
+					restingEntries.length,
+					expectedCount,
+					`expected ${expectedCount} "${label}" control(s) in ${mode} mode, found ${restingEntries.length}`
+				);
+			} else {
+				assert.ok(
+					restingEntries.length >= minCount,
+					`expected at least ${minCount} "${label}" control(s) in ${mode} mode, found ${restingEntries.length}`
+				);
+			}
+
+			for (const entry of restingEntries) {
+				assert.ok(
+					entry.contrastRatio >= 4.5,
+					`expected "${label}" resting contrast >= 4.5 in ${mode} mode, got ${entry.contrastRatio.toFixed(2)} (${entry.color} on ${entry.backgroundColor})`
+				);
+			}
+
+			const target = page.locator(selector).first();
+			await target.scrollIntoViewIfNeeded();
+			await target.hover();
+			const hoveredEntries = await auditElements(page, selector);
+			assert.ok(hoveredEntries.length >= 1, `expected hovered "${label}" control in ${mode} mode`);
+			const hovered = hoveredEntries[0];
+			assert.ok(
+				hovered.contrastRatio >= 4.5,
+				`expected "${label}" hover contrast >= 4.5 in ${mode} mode, got ${hovered.contrastRatio.toFixed(2)} (${hovered.color} on ${hovered.backgroundColor})`
+			);
+			await page.mouse.move(0, 0);
+		}
+	}
+
+	try {
+		// 1-2. Group management layout header "Directory Page" link and overview "Contact" link
+		await page.goto(`${sharedHarness.origin}/groups/${group.slug}/manage`, {
+			waitUntil: 'domcontentloaded'
+		});
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (window).__GROUP_MANAGE_CONTRAST_READY)
+		);
+		await page.evaluate(
+			async (payload) => {
+				await /** @type {any} */ (window).__mountOverview(payload);
+			},
+			{ pathname: `/groups/${group.slug}/manage`, data: layoutData }
+		);
+
+		await assertOutlinedControlContrast(
+			`section.bg-surface-900 a[href="/groups/${group.slug}"].preset-outlined-primary-500`,
+			'Layout header Directory Page link',
+			{ expectedCount: 1 }
+		);
+		await assertOutlinedControlContrast(
+			'section.bg-surface-900 a[href="mailto:hi@3fp.org"].preset-outlined-primary-500',
+			'Overview banner Contact link',
+			{ expectedCount: 1 }
+		);
+
+		// 3-6. Presence Studio builder view: homepage Edit Core Profile, Use this template,
+		//      GroupSiteBlockEditor Hero Edit Core Profile, and Story Edit Core Profile
+		const builderData = buildPresencePageData(group, 'builder');
+		await page.evaluate(
+			async (payload) => {
+				await /** @type {any} */ (window).__mountPresence(payload);
+			},
+			{ pathname: `/groups/${group.slug}/manage/presence?view=builder`, data: builderData }
+		);
+
+		await assertOutlinedControlContrast(
+			'#presence-panel-builder [id^="presence-site-page-panel-"] .bg-surface-950 button.preset-outlined-primary-500',
+			'Presence Studio homepage Edit Core Profile button',
+			{ expectedCount: 1 }
+		);
+		await assertOutlinedControlContrast(
+			'#presence-panel-builder article.bg-surface-950 button.preset-outlined-primary-500',
+			'Presence Studio Use this template button',
+			{ minCount: 3 }
+		);
+		await assertOutlinedControlContrast(
+			'aside[aria-label="Section settings"] .bg-surface-950 button.preset-outlined-primary-500',
+			'GroupSiteBlockEditor Hero Edit Core Profile button',
+			{ expectedCount: 1 }
+		);
+
+		// Switch block editor selection to the Story ("About us") section to verify its Edit Core Profile button
+		await page.getByRole('button', { name: /^Edit About us, section/i }).click();
+		await page.getByText('Story text comes from Core Profile').waitFor({ state: 'visible' });
+		await assertOutlinedControlContrast(
+			'aside[aria-label="Section settings"] .bg-surface-950 button.preset-outlined-primary-500',
+			'GroupSiteBlockEditor Story Edit Core Profile button',
+			{ expectedCount: 1 }
+		);
+
+		// 7-9. Presence Studio quick view: Add question, Remove question, and GroupSitePreview Open link
+		const quickData = buildPresencePageData(group, 'quick');
+		await page.evaluate(
+			async (payload) => {
+				await /** @type {any} */ (window).__mountPresence(payload);
+			},
+			{ pathname: `/groups/${group.slug}/manage/presence?view=quick`, data: quickData }
+		);
+
+		await assertOutlinedControlContrast(
+			'#presence-panel-quick section.bg-surface-900 button.preset-outlined-primary-500',
+			'Presence Studio Add question button',
+			{ expectedCount: 1 }
+		);
+		await assertOutlinedControlContrast(
+			'#presence-panel-quick button[aria-label="Remove question 1"].preset-outlined-error-500',
+			'Presence Studio Remove question button',
+			{ expectedCount: 1 }
+		);
+
+		await page.getByRole('button', { name: 'Show Live Preview' }).click();
+		await page.locator('#presence-live-preview').waitFor({ state: 'visible' });
+		await assertOutlinedControlContrast(
+			'#presence-live-preview a.preset-outlined-primary-500',
+			'GroupSitePreview Open link',
+			{ expectedCount: 1 }
+		);
+
+		// 10. Presence Studio rides view without a ride_calendar block: Open Sections & Pages button
+		const ridesData = buildPresencePageData(group, 'rides');
+		const ridesSiteConfig = {
+			...ridesData.siteConfig,
+			page_blocks: (ridesData.siteConfig.page_blocks || []).filter(
+				(block) => block !== null && block.type !== 'ride_calendar'
+			),
+			site_pages: (ridesData.siteConfig.site_pages || []).map((sitePage) => ({
+				...sitePage,
+				blocks: (sitePage.blocks || []).filter((block) => block.type !== 'ride_calendar')
+			}))
+		};
+		await page.evaluate(
+			async (payload) => {
+				await /** @type {any} */ (window).__mountPresence(payload);
+			},
+			{
+				pathname: `/groups/${group.slug}/manage/presence?view=rides`,
+				data: { ...ridesData, siteConfig: ridesSiteConfig }
+			}
+		);
+
+		await assertOutlinedControlContrast(
+			'#presence-panel-rides .bg-surface-950 button.preset-outlined-primary-500',
+			'Presence Studio Open Sections & Pages button',
+			{ expectedCount: 1 }
+		);
+	} finally {
+		await context.close();
+	}
+});

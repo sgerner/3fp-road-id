@@ -216,7 +216,7 @@
 					{#if isPublished}
 						<a
 							href="/groups/{slug}"
-							class="btn preset-outlined-primary-500 hover:preset-filled-primary-500 flex items-center justify-center gap-2 text-sm font-semibold transition-all duration-150"
+							class="btn preset-outlined-primary-500 text-surface-50 hover:preset-filled-primary-500 hover:text-surface-950 flex items-center justify-center gap-2 text-sm font-semibold transition-all duration-150"
 							target="_blank"
 							rel="noreferrer"
 						>

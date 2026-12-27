@@ -962,8 +962,8 @@
 	 */
 	function postTargetClass(value) {
 		return normalizePostTarget(value) === 'story'
-			? 'inline-flex items-center rounded-full border border-warning-400/60 bg-warning-500/15 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-warning-300'
-			: 'inline-flex items-center rounded-full border border-surface-500/50 bg-surface-700/35 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-surface-200';
+			? 'inline-flex items-center rounded-full border border-warning-400/60 bg-warning-500/15 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-surface-950 dark:text-warning-200'
+			: 'inline-flex items-center rounded-full border border-surface-500/50 bg-surface-500/15 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-surface-900-100';
 	}
 
 	function composerAspectRatio() {
@@ -1164,7 +1164,7 @@
 			return 'border-l-4 border-error-500 bg-error-500/10 text-error-700-300';
 		}
 		if (status === 'publishing') {
-			return 'bg-warning-500/10 text-warning-700-300';
+			return 'bg-warning-500/10 text-surface-950 dark:text-warning-200';
 		}
 		return 'bg-secondary-500/10 text-secondary-800-200';
 	}
@@ -2826,11 +2826,14 @@
 				</div>
 
 				<div
+					role="group"
+					aria-label="Calendar view"
 					class="bg-surface-200-800/70 border-surface-500/40 inline-flex max-w-full min-w-0 flex-wrap items-center overflow-hidden rounded-lg border"
 				>
 					<button
 						type="button"
 						class={`social-segmented-btn px-3 py-1.5 text-sm transition-colors ${calendarView === 'month' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+						aria-pressed={calendarView === 'month'}
 						onclick={() => (calendarView = 'month')}
 					>
 						Month
@@ -2838,6 +2841,7 @@
 					<button
 						type="button"
 						class={`social-segmented-btn px-3 py-1.5 text-sm transition-colors ${calendarView === 'week' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+						aria-pressed={calendarView === 'week'}
 						onclick={() => (calendarView = 'week')}
 					>
 						Week
@@ -2845,6 +2849,7 @@
 					<button
 						type="button"
 						class={`social-segmented-btn px-3 py-1.5 text-sm transition-colors ${calendarView === 'day' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+						aria-pressed={calendarView === 'day'}
 						onclick={() => (calendarView = 'day')}
 					>
 						Day
@@ -2852,6 +2857,7 @@
 					<button
 						type="button"
 						class={`social-segmented-btn px-3 py-1.5 text-sm transition-colors ${calendarView === 'upcoming' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+						aria-pressed={calendarView === 'upcoming'}
 						onclick={() => (calendarView = 'upcoming')}
 					>
 						Upcoming
@@ -3358,7 +3364,7 @@
 						if (isDialogBackdropClick(event)) closeComposerModal();
 					}}
 				>
-					<div class="composer-panel">
+					<div class="composer-panel dark">
 						<!-- Header -->
 						<div class="composer-header">
 							<div class="flex min-w-0 items-center gap-3">
@@ -3453,7 +3459,7 @@
 											{@const active = normalizePostTarget(composerPostTarget) === target}
 											<button
 												type="button"
-												class={`social-segmented-btn w-full px-3 py-1.5 text-sm transition-colors ${active ? 'bg-primary-500/20 text-primary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+												class={`social-segmented-btn w-full px-3 py-1.5 text-sm transition-colors ${active ? 'bg-primary-500 text-surface-950 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
 												aria-pressed={active}
 												onclick={() => (composerPostTarget = target)}
 												disabled={composerReadOnly}
@@ -4054,11 +4060,14 @@
 					</div>
 					<div class="flex max-w-full min-w-0 flex-wrap items-center gap-2">
 						<div
+							role="group"
+							aria-label="Content library filter"
 							class="bg-surface-200-800/70 border-surface-500/40 inline-flex max-w-full min-w-0 flex-wrap items-center overflow-hidden rounded-lg border"
 						>
 							<button
 								type="button"
 								class={`social-segmented-btn px-3 py-1.5 text-sm transition-colors ${contentLibraryFilter === 'all' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+								aria-pressed={contentLibraryFilter === 'all'}
 								onclick={() => {
 									contentLibraryFilter = 'all';
 									void loadContentLibrary('all');
@@ -4069,6 +4078,7 @@
 							<button
 								type="button"
 								class={`social-segmented-btn px-3 py-1.5 text-sm transition-colors ${contentLibraryFilter === 'unused' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+								aria-pressed={contentLibraryFilter === 'unused'}
 								onclick={() => {
 									contentLibraryFilter = 'unused';
 									void loadContentLibrary('unused');
@@ -4079,6 +4089,7 @@
 							<button
 								type="button"
 								class={`social-segmented-btn px-3 py-1.5 text-sm transition-colors ${contentLibraryFilter === 'scheduled' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+								aria-pressed={contentLibraryFilter === 'scheduled'}
 								onclick={() => {
 									contentLibraryFilter = 'scheduled';
 									void loadContentLibrary('scheduled');
@@ -4089,6 +4100,7 @@
 							<button
 								type="button"
 								class={`social-segmented-btn px-3 py-1.5 text-sm transition-colors ${contentLibraryFilter === 'posted' ? 'bg-secondary-500/20 text-secondary-800-200 font-medium' : 'text-surface-700-300 hover:bg-surface-300-700/50'}`}
+								aria-pressed={contentLibraryFilter === 'posted'}
 								onclick={() => {
 									contentLibraryFilter = 'posted';
 									void loadContentLibrary('posted');
@@ -4186,17 +4198,17 @@
 								<span class="comments-count">{commentsTotal}</span>
 							{/if}
 						</div>
-						<p class="text-surface-400 text-sm">
+						<p class="text-surface-700-300 text-sm">
 							{#if loadingComments}
 								<span class="flex items-center gap-2">
 									<IconLoader class="h-3.5 w-3.5 animate-spin" />
 									Loading comments...
 								</span>
 							{:else if commentsTotal > 0}
-								Showing <span class="text-surface-200 font-medium"
+								Showing <span class="text-surface-950-50 font-medium"
 									>{commentsPageStart}-{commentsPageEnd}</span
 								>
-								of <span class="text-surface-200 font-medium">{commentsTotal}</span> comments
+								of <span class="text-surface-950-50 font-medium">{commentsTotal}</span> comments
 							{:else}
 								Sync to view and reply to comments from your connected accounts
 							{/if}
@@ -4239,7 +4251,7 @@
 						<div class="loading-orb" aria-hidden="true"></div>
 						<div class="relative z-10 flex flex-col items-center gap-3">
 							<div class="loading-spinner"></div>
-							<p class="text-surface-400 text-sm">Loading comments...</p>
+							<p class="text-surface-300 text-sm">Loading comments...</p>
 						</div>
 					</div>
 				{:else if !comments.length}
@@ -4247,10 +4259,10 @@
 					<div class="comments-empty">
 						<div class="empty-orb" aria-hidden="true"></div>
 						<div class="empty-icon">
-							<IconMessageCircle class="text-surface-500 h-8 w-8" />
+							<IconMessageCircle class="text-surface-300 h-8 w-8" />
 						</div>
 						<h4 class="text-surface-200 mt-4 text-base font-medium">No comments yet</h4>
-						<p class="text-surface-500 mt-1 max-w-xs text-center text-sm">
+						<p class="text-surface-300 mt-1 max-w-xs text-center text-sm">
 							Comments from your Facebook and Instagram posts will appear here after syncing.
 						</p>
 						<button
@@ -5965,6 +5977,7 @@
 		min-height: 16rem;
 		border-radius: 1rem;
 		background: var(--comment-card-bg);
+		color-scheme: dark;
 		border: 1px solid var(--comment-card-border);
 		overflow: hidden;
 	}
@@ -6016,6 +6029,7 @@
 		padding: 2rem;
 		border-radius: 1rem;
 		background: var(--comment-card-bg);
+		color-scheme: dark;
 		border: 1px solid var(--comment-card-border);
 		overflow: hidden;
 	}
@@ -7167,8 +7181,11 @@
 		}
 	}
 	.saved-items-disclosure {
-		border: 1px solid var(--color-surface-700);
-		background: color-mix(in oklab, var(--color-surface-900) 75%, transparent);
+		border: 1px solid light-dark(var(--color-surface-300), var(--color-surface-700));
+		background: light-dark(
+			var(--color-surface-100),
+			color-mix(in oklab, var(--color-surface-900) 75%, transparent)
+		);
 		overflow: hidden;
 	}
 
@@ -7191,11 +7208,14 @@
 	}
 
 	.saved-items-disclosure__summary:hover {
-		background: color-mix(in oklab, var(--color-surface-800) 65%, transparent);
+		background: light-dark(
+			var(--color-surface-200),
+			color-mix(in oklab, var(--color-surface-800) 65%, transparent)
+		);
 	}
 
 	.saved-items-disclosure[open] .saved-items-disclosure__summary {
-		border-bottom: 1px solid var(--color-surface-700);
+		border-bottom: 1px solid light-dark(var(--color-surface-300), var(--color-surface-700));
 	}
 
 	.saved-items-disclosure__title {
@@ -7211,7 +7231,7 @@
 		align-items: center;
 		gap: 0.5rem;
 		font-size: 0.75rem;
-		color: var(--color-surface-400);
+		color: light-dark(var(--color-surface-700), var(--color-surface-400));
 	}
 
 	.saved-items-disclosure__chevron {

@@ -838,7 +838,7 @@
 						</p>
 						{#if oneditcore}
 							<button
-								class="btn btn-sm preset-outlined-primary-500 mt-1 w-fit"
+								class="btn btn-sm preset-outlined-primary-500 text-surface-50 mt-1 w-fit"
 								type="button"
 								onclick={() => oneditcore()}
 							>
@@ -879,7 +879,7 @@
 						</p>
 						{#if oneditcore}
 							<button
-								class="btn btn-sm preset-outlined-primary-500 mt-1 w-fit"
+								class="btn btn-sm preset-outlined-primary-500 text-surface-50 mt-1 w-fit"
 								type="button"
 								onclick={() => oneditcore()}
 							>

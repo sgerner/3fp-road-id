@@ -728,12 +728,12 @@
 		if (Number(sourceLine.credit_cents || 0) > 0) {
 			return {
 				sign: '-',
-				className: 'text-warning-700-300'
+				className: 'text-amber-900 dark:text-warning-300'
 			};
 		}
 		return {
 			sign: '+',
-			className: 'text-success-700-300'
+			className: 'text-success-900 dark:text-success-300'
 		};
 	}
 
@@ -1645,7 +1645,7 @@
 	<label class="label">
 		<span class="text-surface-700-300 text-xs font-semibold">{label}</span>
 		<div class="relative">
-			<span class="text-surface-500 absolute top-1/2 left-3.5 -translate-y-1/2 font-semibold"
+			<span class="text-surface-700-300 absolute top-1/2 left-3.5 -translate-y-1/2 font-semibold"
 				>{currencySymbol()}</span
 			>
 			<input
@@ -1702,7 +1702,7 @@
 {#snippet receiptLinks(items, linkClass = '')}
 	{#each items as receipt (receipt.id)}
 		<a
-			class={`text-primary-600-300 inline-flex max-w-full items-center gap-1 text-xs font-semibold underline-offset-2 hover:underline ${linkClass}`.trim()}
+			class={`text-secondary-700 dark:text-primary-500 inline-flex max-w-full items-center gap-1 text-xs font-semibold underline-offset-2 hover:underline ${linkClass}`.trim()}
 			href={receiptViewHref(receipt.id)}
 			target="_blank"
 			rel="noreferrer"
@@ -1752,14 +1752,14 @@
 		</div>
 	{:else if form?.accounting_success}
 		<div
-			class="card border-success-500/30 bg-success-500/10 text-success-700-300 rounded-xl p-4 text-sm font-semibold"
+			class="card border-success-500/30 bg-success-500/10 text-success-900 dark:text-success-300 rounded-xl p-4 text-sm font-semibold"
 			role="status"
 			aria-live="polite"
 		>
 			<p>Saved successfully.</p>
 			{#if form.accounting_warning}
 				<p
-					class="card border-warning-500/30 bg-warning-500/10 text-warning-700-300 mt-3 p-3 text-sm font-semibold"
+					class="card border-warning-500/30 bg-warning-500/10 dark:text-warning-300 mt-3 p-3 text-sm font-semibold text-amber-900"
 					role="alert"
 					aria-live="assertive"
 				>
@@ -1808,7 +1808,7 @@
 						Money in · {reportPeriodLabel}
 					</p>
 					<p
-						class="text-success-700-300 text-2xl font-bold tracking-tight [overflow-wrap:anywhere]"
+						class="text-success-900 dark:text-success-300 text-2xl font-bold tracking-tight [overflow-wrap:anywhere]"
 					>
 						{formatCents(report.totals?.income_cents)}
 					</p>
@@ -1830,7 +1830,7 @@
 						Money out · {reportPeriodLabel}
 					</p>
 					<p
-						class="text-warning-700-300 text-2xl font-bold tracking-tight [overflow-wrap:anywhere]"
+						class="dark:text-warning-300 text-2xl font-bold tracking-tight [overflow-wrap:anywhere] text-amber-900"
 					>
 						{formatCents(report.totals?.expense_cents)}
 					</p>
@@ -1919,7 +1919,11 @@
 						class="bg-surface-500/5 border-surface-500/10 flex min-w-0 flex-col gap-3 rounded-xl border p-3"
 					>
 						<div class="flex items-start gap-2">
-							<span class="{step.done ? 'text-success-600' : 'text-surface-500'} mt-0.5 shrink-0">
+							<span
+								class="{step.done
+									? 'text-success-900 dark:text-success-300'
+									: 'text-surface-700-300'} mt-0.5 shrink-0"
+							>
 								{#if step.done}<IconCheckCircle2 class="h-4 w-4" />{:else}<span
 										class="inline-flex h-4 w-4 items-center justify-center rounded-full border text-[10px] font-bold"
 										>{index + 1}</span
@@ -1971,8 +1975,16 @@
 										class="text-surface-700-300 border-surface-500/15 border-b text-xs font-bold tracking-wider uppercase"
 									>
 										<th scope="col" class="px-4 py-2.5 text-left">Month</th>
-										<th scope="col" class="text-success-700-300 px-4 py-2.5 text-left">Income</th>
-										<th scope="col" class="text-warning-700-300 px-4 py-2.5 text-left">Expenses</th>
+										<th
+											scope="col"
+											class="text-success-900 dark:text-success-300 px-4 py-2.5 text-left"
+											>Income</th
+										>
+										<th
+											scope="col"
+											class="dark:text-warning-300 px-4 py-2.5 text-left text-amber-900"
+											>Expenses</th
+										>
 										<th scope="col" class="px-4 py-2.5 text-right">Net</th>
 									</tr>
 								</thead>
@@ -1987,10 +1999,14 @@
 											>
 												{monthLabel(month.month)}
 											</th>
-											<td class="text-success-700-300 px-4 py-3 whitespace-nowrap tabular-nums">
+											<td
+												class="text-success-900 dark:text-success-300 px-4 py-3 whitespace-nowrap tabular-nums"
+											>
 												{formatCents(month.income_cents)}
 											</td>
-											<td class="text-warning-700-300 px-4 py-3 whitespace-nowrap tabular-nums">
+											<td
+												class="dark:text-warning-300 px-4 py-3 whitespace-nowrap text-amber-900 tabular-nums"
+											>
 												{formatCents(month.expense_cents)}
 											</td>
 											<td
@@ -2011,7 +2027,7 @@
 							class="bg-surface-500/5 border-surface-500/20 flex flex-col items-center justify-center rounded-xl border border-dashed p-8 text-center"
 						>
 							<IconChartColumn class="text-surface-400 mb-2 h-8 w-8 opacity-50" />
-							<p class="text-surface-500 text-sm font-medium">No activity recorded yet.</p>
+							<p class="text-surface-700-300 text-sm font-medium">No activity recorded yet.</p>
 						</div>
 					{/if}
 				</div>
@@ -2041,8 +2057,9 @@
 
 					{#if bankReviewTotal > 0}
 						<p class="text-surface-700-300 text-sm leading-relaxed">
-							You have <span class="text-warning-700-300 font-semibold">{bankReviewTotal}</span> imported
-							bank transactions awaiting review. Some may have a suggested match to confirm.
+							You have <span class="dark:text-warning-300 font-semibold text-amber-900"
+								>{bankReviewTotal}</span
+							> imported bank transactions awaiting review. Some may have a suggested match to confirm.
 						</p>
 						<button
 							class="btn btn-sm preset-filled-warning-500 flex w-full items-center justify-center gap-2 font-bold"
@@ -2059,8 +2076,10 @@
 							>
 								<IconCheckCircle2 class="h-6 w-6" />
 							</div>
-							<p class="text-success-700-300 text-sm font-semibold">All caught up!</p>
-							<p class="text-surface-500 mt-1 text-xs">No transaction items need review.</p>
+							<p class="text-success-900 dark:text-success-300 text-sm font-semibold">
+								All caught up!
+							</p>
+							<p class="text-surface-700-300 mt-1 text-xs">No transaction items need review.</p>
 						</div>
 					{/if}
 				</div>
@@ -2094,7 +2113,7 @@
 									<p class="text-surface-900-100 truncate font-semibold">
 										{entry.description}
 									</p>
-									<div class="text-surface-500 flex flex-wrap items-center gap-2 text-xs">
+									<div class="text-surface-700-300 flex flex-wrap items-center gap-2 text-xs">
 										<span>{formatDate(entry.entry_date)}</span>
 										<span class="opacity-30">•</span>
 										<span
@@ -2133,7 +2152,7 @@
 								class="bg-surface-500/5 border-surface-500/20 flex flex-col items-center justify-center rounded-xl border border-dashed p-6 text-center"
 							>
 								<IconBanknote class="text-surface-400 mb-2 h-8 w-8 opacity-50" />
-								<p class="text-surface-500 text-sm font-medium">No activity recorded yet.</p>
+								<p class="text-surface-700-300 text-sm font-medium">No activity recorded yet.</p>
 								<button
 									class="btn btn-sm preset-filled-primary-500 mt-3"
 									type="button"
@@ -2171,12 +2190,17 @@
 					divider={true}
 				>
 					{#snippet actions()}
-						<div class="card bg-surface-500/10 flex flex-wrap gap-1 rounded-lg p-1">
+						<div
+							role="group"
+							aria-label="Transaction direction"
+							class="card bg-surface-500/10 flex flex-wrap gap-1 rounded-lg p-1"
+						>
 							<button
 								type="button"
+								aria-pressed={moneyFlow === 'income'}
 								class="btn btn-sm rounded px-3 py-1.5 font-semibold transition-all {moneyFlow ===
 								'income'
-									? 'preset-filled-success-500 text-white shadow-sm'
+									? 'preset-filled-success-500 text-surface-950 shadow-sm'
 									: 'text-surface-700-300'}"
 								onclick={() => (moneyFlow = 'income')}
 							>
@@ -2184,9 +2208,10 @@
 							</button>
 							<button
 								type="button"
+								aria-pressed={moneyFlow === 'expense'}
 								class="btn btn-sm rounded px-3 py-1.5 font-semibold transition-all {moneyFlow ===
 								'expense'
-									? 'preset-filled-warning-500 text-white shadow-sm'
+									? 'preset-filled-warning-500 text-surface-950 shadow-sm'
 									: 'text-surface-700-300'}"
 								onclick={() => (moneyFlow = 'expense')}
 							>
@@ -2398,7 +2423,7 @@
 														{group.displayGroup}
 													</div>
 													<button
-														class="border-surface-500 bg-surface-950 text-surface-300 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-9 min-h-9 w-9 min-w-9 shrink-0 items-center justify-center border-2 transition focus-visible:outline-2 focus-visible:outline-offset-2"
+														class="btn-icon border-surface-500 bg-surface-950 text-surface-300 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex h-9 w-9 shrink-0 items-center justify-center border-2 transition focus-visible:outline-2 focus-visible:outline-offset-2"
 														type="button"
 														onclick={() => startGroupEdit(kind, group.displayGroup)}
 														aria-label={`Edit ${group.displayGroup} label`}
@@ -2643,7 +2668,7 @@
 										>{budget.account?.name}</span
 									>
 									{#if budget.notes}
-										<p class="text-surface-500 truncate text-xs italic">{budget.notes}</p>
+										<p class="text-surface-700-300 truncate text-xs italic">{budget.notes}</p>
 									{/if}
 								</div>
 								<span
@@ -2658,7 +2683,7 @@
 								<span class="text-surface-700 dark:text-surface-300 font-medium"
 									>Actual: {formatCents(budget.actual_cents)}</span
 								>
-								<span class="text-surface-500">Limit: {formatCents(budget.amount_cents)}</span>
+								<span class="text-surface-700-300">Limit: {formatCents(budget.amount_cents)}</span>
 							</div>
 
 							<div class="bg-surface-500/20 mt-1.5 h-2.5 overflow-hidden rounded-full">
@@ -2673,7 +2698,7 @@
 							class="bg-surface-500/5 border-surface-500/20 flex flex-col items-center justify-center rounded-xl border border-dashed p-8 text-center sm:col-span-2"
 						>
 							<IconBadgeDollarSign class="text-surface-400 mb-2 h-8 w-8 opacity-50" />
-							<p class="text-surface-500 text-sm font-medium">No budgets created yet.</p>
+							<p class="text-surface-700-300 text-sm font-medium">No budgets created yet.</p>
 						</div>
 					{/each}
 				</div>
@@ -2690,9 +2715,9 @@
 				titleClass="text-surface-900-100 text-sm font-bold"
 			>
 				{#snippet badges()}
-					<span class="text-surface-500 text-xs font-medium">{reportPeriodLabel}</span>
+					<span class="text-surface-700-300 text-xs font-medium">{reportPeriodLabel}</span>
 					{#if report.from && report.to}
-						<span class="text-surface-400 text-xs"
+						<span class="text-surface-700-300 text-xs"
 							>{formatDate(report.from)} – {formatDate(report.to)}</span
 						>
 					{/if}
@@ -2741,7 +2766,10 @@
 							Apply
 						</button>
 						{#if reportDateRangeInvalid}
-							<p class="text-error-500 w-full text-xs font-semibold" role="alert">
+							<p
+								class="text-error-800 dark:text-error-300 w-full text-xs font-semibold"
+								role="alert"
+							>
 								Start date must be on or before the end date.
 							</p>
 						{/if}
@@ -2791,12 +2819,12 @@
 					<div class="p-5">
 						<div class="mb-3 flex items-center justify-between">
 							<h3
-								class="text-success-700-300 flex items-center gap-1.5 text-xs font-bold tracking-wider uppercase"
+								class="text-success-900 dark:text-success-300 flex items-center gap-1.5 text-xs font-bold tracking-wider uppercase"
 							>
 								<IconArrowDownLeft class="h-3.5 w-3.5" />
 								Money In
 							</h3>
-							<span class="text-success-700-300 text-xs font-bold tabular-nums">
+							<span class="text-success-900 dark:text-success-300 text-xs font-bold tabular-nums">
 								{formatCents(report.totals?.income_cents)}
 							</span>
 						</div>
@@ -2806,24 +2834,26 @@
 									<span class="text-surface-700-300 truncate pr-4"
 										>{account.code} · {account.name}</span
 									>
-									<span class="text-success-700-300 shrink-0 font-semibold tabular-nums">
+									<span
+										class="text-success-900 dark:text-success-300 shrink-0 font-semibold tabular-nums"
+									>
 										{formatCents(account.period_balance_cents)}
 									</span>
 								</div>
 							{:else}
-								<p class="text-surface-500 py-2 text-xs italic">No income recorded.</p>
+								<p class="text-surface-700-300 py-2 text-xs italic">No income recorded.</p>
 							{/each}
 						</div>
 					</div>
 					<div class="p-5">
 						<div class="mb-3 flex items-center justify-between">
 							<h3
-								class="text-warning-700-300 flex items-center gap-1.5 text-xs font-bold tracking-wider uppercase"
+								class="dark:text-warning-300 flex items-center gap-1.5 text-xs font-bold tracking-wider text-amber-900 uppercase"
 							>
 								<IconArrowUpRight class="h-3.5 w-3.5" />
 								Money Out
 							</h3>
-							<span class="text-warning-700-300 text-xs font-bold tabular-nums">
+							<span class="dark:text-warning-300 text-xs font-bold text-amber-900 tabular-nums">
 								{formatCents(report.totals?.expense_cents)}
 							</span>
 						</div>
@@ -2833,12 +2863,14 @@
 									<span class="text-surface-700-300 truncate pr-4"
 										>{account.code} · {account.name}</span
 									>
-									<span class="text-warning-700-300 shrink-0 font-semibold tabular-nums">
+									<span
+										class="dark:text-warning-300 shrink-0 font-semibold text-amber-900 tabular-nums"
+									>
 										{formatCents(account.period_balance_cents)}
 									</span>
 								</div>
 							{:else}
-								<p class="text-surface-500 py-2 text-xs italic">No expenses recorded.</p>
+								<p class="text-surface-700-300 py-2 text-xs italic">No expenses recorded.</p>
 							{/each}
 						</div>
 					</div>
@@ -2849,7 +2881,7 @@
 					<span class="text-surface-900-100 text-sm font-bold">Net Activity</span>
 					<span
 						class="text-sm font-bold tabular-nums {report.totals?.net_cents >= 0
-							? 'text-success-700-300'
+							? 'text-success-900 dark:text-success-300'
 							: 'text-error-700-300'}"
 					>
 						{formatCents(report.totals?.net_cents)}
@@ -2917,7 +2949,7 @@
 									</span>
 								</div>
 							{:else}
-								<p class="text-surface-500 py-2 text-xs italic">No assets recorded.</p>
+								<p class="text-surface-700-300 py-2 text-xs italic">No assets recorded.</p>
 							{/each}
 						</div>
 					</div>
@@ -2944,7 +2976,7 @@
 									</span>
 								</div>
 							{:else}
-								<p class="text-surface-500 py-2 text-xs italic">No liabilities recorded.</p>
+								<p class="text-surface-700-300 py-2 text-xs italic">No liabilities recorded.</p>
 							{/each}
 						</div>
 					</div>
@@ -2968,7 +3000,7 @@
 									</span>
 								</div>
 							{:else}
-								<p class="text-surface-500 py-2 text-xs italic">No equity accounts recorded.</p>
+								<p class="text-surface-700-300 py-2 text-xs italic">No equity accounts recorded.</p>
 							{/each}
 							{#if retainedActivityCents(report) !== 0}
 								<div class="flex items-center justify-between py-2 text-sm">
@@ -3121,7 +3153,7 @@
 						>
 						<div class="relative">
 							<span
-								class="text-surface-500 pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3"
+								class="text-surface-700-300 pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3"
 							>
 								<IconSearch class="h-4 w-4" />
 							</span>
@@ -3250,7 +3282,7 @@
 					</div>
 				{/if}
 				{#if transactionDateRangeInvalid}
-					<p class="text-error-500 text-xs font-semibold" role="alert">
+					<p class="text-error-800 dark:text-error-300 text-xs font-semibold" role="alert">
 						Start date must be on or before the end date.
 					</p>
 				{/if}
@@ -3428,7 +3460,7 @@
 										>
 											{#if entryDateObj && !Number.isNaN(entryDateObj.getTime())}
 												<span
-													class="text-surface-500 text-[10px] leading-tight font-extrabold tracking-wider uppercase"
+													class="text-surface-700-300 text-[10px] leading-tight font-extrabold tracking-wider uppercase"
 												>
 													{entryDateObj.toLocaleString(undefined, { month: 'short' })}
 												</span>
@@ -3436,7 +3468,7 @@
 													{entryDateObj.getDate()}
 												</span>
 											{:else}
-												<span class="text-surface-500">—</span>
+												<span class="text-surface-700-300">—</span>
 											{/if}
 										</div>
 
@@ -3495,9 +3527,9 @@
 													{/each}
 												</div>
 												{#if entry.memo}
-													<span class="text-surface-500 text-xs opacity-60">•</span>
+													<span class="text-surface-700-300 text-xs opacity-60">•</span>
 													<span
-														class="text-surface-500 max-w-full truncate text-xs italic sm:max-w-[200px] md:max-w-[300px]"
+														class="text-surface-700-300 max-w-full truncate text-xs italic sm:max-w-[200px] md:max-w-[300px]"
 														title={entry.memo}
 													>
 														"{entry.memo}"
@@ -3512,7 +3544,7 @@
 											{#if entry.status === 'posted'}
 												<div class="flex flex-wrap items-center gap-2">
 													<button
-														class="text-primary-600-300 text-xs font-semibold underline-offset-2 hover:underline"
+														class="btn btn-sm text-secondary-700 dark:text-primary-500 px-2 py-1 text-xs font-semibold underline-offset-2 hover:underline"
 														type="button"
 														disabled={isReceiptUploading('entry', entry.id)}
 														aria-expanded={receiptUploadEntryId === entry.id}
@@ -3545,7 +3577,7 @@
 									>
 										<!-- Source Badge for Mobile -->
 										<span
-											class="text-surface-500 text-[9px] font-bold tracking-wider uppercase sm:hidden"
+											class="text-surface-700-300 text-[9px] font-bold tracking-wider uppercase sm:hidden"
 										>
 											{entry.source || 'manual'}
 										</span>
@@ -3563,7 +3595,7 @@
 
 											{#if entry.status !== 'void' && !entry.locked_at}
 												<button
-													class="text-surface-400 hover:text-surface-900-100 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg transition-colors"
+													class="text-surface-700-300 hover:text-surface-900-100 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg transition-colors"
 													type="button"
 													disabled={isReceiptUploading('entry', entry.id)}
 													onclick={() => startTransactionEdit(entry)}
@@ -3594,7 +3626,7 @@
 						<div
 							class="border-surface-500/20 bg-surface-500/5 rounded-2xl border border-dashed p-10 text-center"
 						>
-							<p class="text-surface-500 text-sm font-medium">
+							<p class="text-surface-700-300 text-sm font-medium">
 								No transactions match the current filters.
 							</p>
 						</div>
@@ -3614,7 +3646,7 @@
 						disabled={ledgerPage <= 1}
 						onclick={() => void applyLedgerFilters(ledgerPage - 1)}>Previous</button
 					>
-					<span class="text-surface-500 text-xs font-semibold"
+					<span class="text-surface-700-300 text-xs font-semibold"
 						>Page {ledgerPage} of {ledgerTotalPages}</span
 					>
 					<button
@@ -3719,21 +3751,21 @@
 											<p class="text-sm font-semibold">{syncStatusLabel(connection)}</p>
 											<div class="grid gap-x-3 gap-y-1 text-xs sm:grid-cols-2">
 												<p>
-													<span class="text-surface-500">Last attempt:</span>
+													<span class="text-surface-700-300">Last attempt:</span>
 													{formatTimestamp(connection.last_sync_attempt_at)}
 												</p>
 												<p>
-													<span class="text-surface-500">Last success:</span>
+													<span class="text-surface-700-300">Last success:</span>
 													{formatTimestamp(
 														connection.last_sync_success_at || connection.last_synced_at
 													)}
 												</p>
 												<p class="sm:col-span-2">
-													<span class="text-surface-500">Data freshness:</span>
+													<span class="text-surface-700-300">Data freshness:</span>
 													{connectionFreshness(connection)}
 												</p>
 												{#if connection.next_sync_at}<p class="sm:col-span-2">
-														<span class="text-surface-500">Next scheduled sync:</span>
+														<span class="text-surface-700-300">Next scheduled sync:</span>
 														{formatTimestamp(connection.next_sync_at)}
 													</p>{/if}
 											</div>
@@ -3763,22 +3795,22 @@
 											<p class="text-sm font-semibold">{syncStatusLabel(mercuryConnection)}</p>
 											<div class="grid gap-x-3 gap-y-1 text-xs sm:grid-cols-2">
 												<p>
-													<span class="text-surface-500">Last attempt:</span>
+													<span class="text-surface-700-300">Last attempt:</span>
 													{formatTimestamp(mercuryConnection?.last_sync_attempt_at)}
 												</p>
 												<p>
-													<span class="text-surface-500">Last success:</span>
+													<span class="text-surface-700-300">Last success:</span>
 													{formatTimestamp(
 														mercuryConnection?.last_sync_success_at ||
 															mercuryConnection?.last_synced_at
 													)}
 												</p>
 												<p class="sm:col-span-2">
-													<span class="text-surface-500">Data freshness:</span>
+													<span class="text-surface-700-300">Data freshness:</span>
 													{connectionFreshness(mercuryConnection)}
 												</p>
 												{#if mercuryConnection?.next_sync_at}<p class="sm:col-span-2">
-														<span class="text-surface-500">Next scheduled sync:</span>
+														<span class="text-surface-700-300">Next scheduled sync:</span>
 														{formatTimestamp(mercuryConnection.next_sync_at)}
 													</p>{/if}
 											</div>
@@ -3823,7 +3855,7 @@
 													>
 												</form>
 											</ManageActionRow>
-											<p class="text-surface-500 text-xs leading-relaxed">
+											<p class="text-surface-700-300 text-xs leading-relaxed">
 												Confirmed transfers between two separately mapped Mercury accounts post as
 												one ledger transfer. Ambiguous or unmatched activity stays in Bank Review.
 											</p>
@@ -3925,7 +3957,9 @@
 																</span>
 															</div>
 															{#if !providerAccount.account_id}
-																<p class="text-warning-700-300 mt-1 text-xs font-semibold">
+																<p
+																	class="dark:text-warning-300 mt-1 text-xs font-semibold text-amber-900"
+																>
 																	Map this feed before reviewing its transactions.
 																</p>
 															{/if}
@@ -4049,7 +4083,7 @@
 									{#snippet lead()}
 										<div class="min-w-0">
 											<p class="text-xs font-semibold">Latest provider sync</p>
-											<p class="text-surface-500 mt-0.5 truncate text-xs">
+											<p class="text-surface-700-300 mt-0.5 truncate text-xs">
 												{latestSync.provider.replaceAll('_', ' ')} · {latestSync.status} · {formatTimestamp(
 													latestSync.started_at
 												)}
@@ -4082,7 +4116,7 @@
 													<h3 id="provider-sync-dialog-title" class="text-lg font-bold capitalize">
 														{selectedSyncRun.provider.replaceAll('_', ' ')} sync details
 													</h3>
-													<p class="text-surface-500 mt-1 text-xs">
+													<p class="text-surface-700-300 mt-1 text-xs">
 														{selectedSyncRun.trigger} · {formatTimestamp(
 															selectedSyncRun.started_at
 														)}
@@ -4100,27 +4134,29 @@
 											</div>
 											<dl class="grid grid-cols-2 gap-3 text-sm">
 												<div>
-													<dt class="text-surface-500 text-xs">Finished</dt>
+													<dt class="text-surface-700-300 text-xs">Finished</dt>
 													<dd class="mt-1">{formatTimestamp(selectedSyncRun.completed_at)}</dd>
 												</div>
 												<div>
-													<dt class="text-surface-500 text-xs">New</dt>
+													<dt class="text-surface-700-300 text-xs">New</dt>
 													<dd class="mt-1">{Number(selectedSyncRun.inserted_count || 0)}</dd>
 												</div>
 												<div>
-													<dt class="text-surface-500 text-xs">Updated</dt>
+													<dt class="text-surface-700-300 text-xs">Updated</dt>
 													<dd class="mt-1">{Number(selectedSyncRun.updated_count || 0)}</dd>
 												</div>
 												<div>
-													<dt class="text-surface-500 text-xs">Corrections</dt>
+													<dt class="text-surface-700-300 text-xs">Corrections</dt>
 													<dd class="mt-1">{Number(selectedSyncRun.correction_count || 0)}</dd>
 												</div>
 												<div>
-													<dt class="text-surface-500 text-xs">Skipped</dt>
+													<dt class="text-surface-700-300 text-xs">Skipped</dt>
 													<dd class="mt-1">{Number(selectedSyncRun.skipped_count || 0)}</dd>
 												</div>
 												<div>
-													<dt class="text-surface-500 text-xs">Internal transfers auto-posted</dt>
+													<dt class="text-surface-700-300 text-xs">
+														Internal transfers auto-posted
+													</dt>
 													<dd class="mt-1">
 														{Number(selectedSyncRun.metadata?.auto_posted_internal_transfers || 0)}
 													</dd>
@@ -4165,10 +4201,11 @@
 							<div class="min-w-0 flex-1">
 								<p class="text-sm font-semibold [overflow-wrap:anywhere]">
 									{item.description || 'Provider activity'}
-									<span class="text-surface-500 font-normal">· {item.provider} · {item.status}</span
+									<span class="text-surface-700-300 font-normal"
+										>· {item.provider} · {item.status}</span
 									>
 								</p>
-								<p class="text-surface-500 mt-1 text-xs">
+								<p class="text-surface-700-300 mt-1 text-xs">
 									Observed {formatTimestamp(item.provider_correction?.observed_at)}
 								</p>
 								<div class="mt-2 space-y-1 text-xs">
@@ -4178,7 +4215,7 @@
 											recorded {change.recorded}
 										</p>
 									{:else}
-										<p class="text-surface-500">
+										<p class="text-surface-700-300">
 											Provider facts changed; review the sync record before deciding.
 										</p>
 									{/each}
@@ -4236,7 +4273,7 @@
 					>
 						Previous
 					</button>
-					<span class="text-surface-500 text-xs font-semibold tracking-wider uppercase">
+					<span class="text-surface-700-300 text-xs font-semibold tracking-wider uppercase">
 						Page {bankReviewPage} of {bankReviewTotalPages}
 					</span>
 					<button
@@ -4526,7 +4563,7 @@
 				<div class="mt-4 space-y-3">
 					<!-- Table Headers on desktop -->
 					<div
-						class="text-surface-500 hidden grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.5fr)_auto] gap-2 px-2 text-xs font-bold tracking-wider uppercase md:grid"
+						class="text-surface-700-300 hidden grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.5fr)_auto] gap-2 px-2 text-xs font-bold tracking-wider uppercase md:grid"
 					>
 						<div>Account</div>
 						<div>Debit ($)</div>
@@ -4542,7 +4579,7 @@
 							<div class="flex min-w-0 flex-col gap-1">
 								<label
 									for={`journal-line-account-${index + 1}`}
-									class="text-surface-500 text-[10px] font-bold tracking-wider uppercase md:sr-only"
+									class="text-surface-700-300 text-[10px] font-bold tracking-wider uppercase md:sr-only"
 								>
 									Account<span class="sr-only"> for row {index + 1}</span>
 								</label>
@@ -4564,7 +4601,7 @@
 							<div class="flex min-w-0 flex-col gap-1">
 								<label
 									for={`journal-line-debit-${index + 1}`}
-									class="text-surface-500 text-[10px] font-bold tracking-wider uppercase md:sr-only"
+									class="text-surface-700-300 text-[10px] font-bold tracking-wider uppercase md:sr-only"
 								>
 									Debit<span class="sr-only"> for row {index + 1}</span>
 								</label>
@@ -4582,7 +4619,7 @@
 							<div class="flex min-w-0 flex-col gap-1">
 								<label
 									for={`journal-line-credit-${index + 1}`}
-									class="text-surface-500 text-[10px] font-bold tracking-wider uppercase md:sr-only"
+									class="text-surface-700-300 text-[10px] font-bold tracking-wider uppercase md:sr-only"
 								>
 									Credit<span class="sr-only"> for row {index + 1}</span>
 								</label>
@@ -4600,7 +4637,7 @@
 							<div class="flex min-w-0 flex-col gap-1">
 								<label
 									for={`journal-line-note-${index + 1}`}
-									class="text-surface-500 text-[10px] font-bold tracking-wider uppercase md:sr-only"
+									class="text-surface-700-300 text-[10px] font-bold tracking-wider uppercase md:sr-only"
 								>
 									Line Note<span class="sr-only"> for row {index + 1}</span>
 								</label>
@@ -4633,7 +4670,7 @@
 					{#snippet lead()}
 						<div class="flex flex-wrap gap-x-4 gap-y-1">
 							<div>
-								Debits: <span class="text-success-700-300 font-bold"
+								Debits: <span class="text-success-900 dark:text-success-300 font-bold"
 									>{formatCents(journalDebitTotal)}</span
 								>
 							</div>
@@ -4664,7 +4701,7 @@
 						<span>Post Journal</span>
 					</button>
 					{#if journalDebitTotal !== journalCreditTotal}
-						<span class="text-error-500 animate-pulse text-xs font-semibold"
+						<span class="text-error-800 dark:text-error-300 animate-pulse text-xs font-semibold"
 							>Debits and credits must balance.</span
 						>
 					{/if}
@@ -4762,7 +4799,7 @@
 								<p class="text-surface-900-100 truncate font-bold">
 									{snapshot.title}
 								</p>
-								<p class="text-surface-500 text-xs">
+								<p class="text-surface-700-300 text-xs">
 									{formatDate(snapshot.report_period_start)} to {formatDate(
 										snapshot.report_period_end
 									)}
@@ -4793,7 +4830,9 @@
 							class="bg-surface-500/5 border-surface-500/20 flex flex-col items-center justify-center rounded-xl border border-dashed p-8 text-center"
 						>
 							<IconUpload class="text-surface-400 mb-2 h-8 w-8 opacity-50" />
-							<p class="text-surface-500 text-sm font-medium">No public snapshots published yet.</p>
+							<p class="text-surface-700-300 text-sm font-medium">
+								No public snapshots published yet.
+							</p>
 						</div>
 					{/each}
 				</div>
@@ -4968,7 +5007,7 @@
 							class="bg-surface-500/5 border-surface-500/20 flex flex-col items-center justify-center rounded-xl border border-dashed p-8 text-center"
 						>
 							<IconReceipt class="text-surface-400 mb-2 h-8 w-8 opacity-50" />
-							<p class="text-surface-500 text-sm font-medium">No receipts uploaded yet.</p>
+							<p class="text-surface-700-300 text-sm font-medium">No receipts uploaded yet.</p>
 						</div>
 					{/each}
 					{#if receiptsTotalPages > 1}
@@ -4987,7 +5026,7 @@
 								disabled={receiptsPage <= 1}
 								onclick={() => setHistoryPage('receipt_page', receiptsPage - 1)}>Previous</button
 							>
-							<span class="text-surface-500 text-xs"
+							<span class="text-surface-700-300 text-xs"
 								>Page {receiptsPage} of {receiptsTotalPages}</span
 							>
 							<button
@@ -5036,11 +5075,11 @@
 								<span class="text-surface-900-100 text-xs font-bold [overflow-wrap:anywhere]"
 									>{event.event_type}</span
 								>
-								<span class="text-surface-500 text-[9px] font-medium"
+								<span class="text-surface-700-300 text-[9px] font-medium"
 									>{formatDate(event.created_at)}</span
 								>
 							</div>
-							<p class="text-surface-500 text-[10px] font-semibold tracking-wider uppercase">
+							<p class="text-surface-700-300 text-[10px] font-semibold tracking-wider uppercase">
 								{event.entity_type}
 							</p>
 						</div>
@@ -5048,7 +5087,7 @@
 						<div
 							class="bg-surface-500/5 border-surface-500/20 col-span-full flex flex-col items-center justify-center rounded-xl border border-dashed p-8 text-center"
 						>
-							<p class="text-surface-500 text-sm font-medium">No audit events logged yet.</p>
+							<p class="text-surface-700-300 text-sm font-medium">No audit events logged yet.</p>
 						</div>
 					{/each}
 				</div>
@@ -5068,7 +5107,7 @@
 							disabled={auditPage <= 1}
 							onclick={() => setHistoryPage('audit_page', auditPage - 1)}>Previous</button
 						>
-						<span class="text-surface-500 text-xs">Page {auditPage} of {auditTotalPages}</span>
+						<span class="text-surface-700-300 text-xs">Page {auditPage} of {auditTotalPages}</span>
 						<button
 							class="btn btn-sm preset-tonal-surface"
 							type="button"
