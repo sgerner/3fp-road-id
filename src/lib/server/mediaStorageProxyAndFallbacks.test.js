@@ -1592,7 +1592,7 @@ test("/learn/volunteers renders kid's_bikes_donation_drive.jpg with collapsed he
 			}
 		);
 
-		await page.waitForSelector('[role="status"]');
+		await page.locator('[role="status"]', { hasText: 'Media uploads paused' }).waitFor();
 
 		const editPausedSnapshot = await page.evaluate(() => {
 			const buttons = Array.from(document.querySelectorAll('button, label')).map((el) =>
