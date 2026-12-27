@@ -159,7 +159,9 @@
 			>
 		</div>
 		<div class="border-surface-500/20 bg-surface-500/5 my-6 rounded-2xl border p-4">
-			<p class="text-xs font-semibold tracking-widest uppercase opacity-50">3 Feet Please</p>
+			<p class="text-surface-700-300 text-xs font-semibold tracking-widest uppercase">
+				3 Feet Please
+			</p>
 			<p class="mt-2 line-clamp-3 leading-snug font-semibold">{title}</p>
 		</div>
 		<div class="grid grid-cols-3 gap-2">
@@ -246,7 +248,8 @@
 		transform: translateY(-2px);
 	}
 	.share-destination:focus-visible {
-		outline: 2px solid var(--color-primary-500);
+		outline: 2px solid
+			var(--control-border-focus, light-dark(var(--color-surface-950), var(--color-primary-500)));
 		outline-offset: 2px;
 	}
 	@media (prefers-reduced-motion: reduce) {
