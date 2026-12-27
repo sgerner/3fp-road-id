@@ -893,7 +893,7 @@
 							>
 								Image alt text
 							</label>
-							<span class="text-surface-400 text-xs tabular-nums">
+							<span class="text-surface-300 text-xs tabular-nums">
 								{previewAsset.isDecorative
 									? 0
 									: previewAsset.altText.length}/{LEARN_ALT_TEXT_MAX_LENGTH}

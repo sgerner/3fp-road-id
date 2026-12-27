@@ -991,7 +991,7 @@
 			{/if}
 		</div>
 		{#if hasSearchFilter}
-			<p class="text-tertiary-500 m-0 text-xs font-black tracking-wider uppercase">
+			<p class="text-tertiary-300 m-0 text-xs font-black tracking-wider uppercase">
 				{searchStatusText}
 			</p>
 		{/if}

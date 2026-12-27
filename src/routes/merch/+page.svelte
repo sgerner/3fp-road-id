@@ -1053,7 +1053,7 @@
 				<section
 					class="bg-surface-900 text-surface-50 border-t-tertiary-500 flex flex-col gap-5 border-t-4 p-7"
 				>
-					<p class="text-tertiary-500 m-0 text-xs font-black tracking-[0.22em] uppercase">
+					<p class="text-tertiary-300 m-0 text-xs font-black tracking-[0.22em] uppercase">
 						Every order counts
 					</p>
 					<div class="flex flex-col gap-4">
