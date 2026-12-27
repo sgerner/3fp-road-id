@@ -212,11 +212,11 @@
 				aria-label="Search groups"
 				bind:value={searchTerm}
 				placeholder="Search groups..."
-				class="input h-10 pr-10 pl-10 text-sm"
+				class="input h-10 pr-10 pl-10 text-sm pointer-coarse:min-h-11 pointer-coarse:pr-11"
 			/>
 			{#if searchTerm}
 				<button
-					class="text-surface-300 hover:text-primary-500 absolute top-1/2 right-3 -translate-y-1/2"
+					class="text-surface-300 hover:text-primary-500 absolute top-1/2 right-0 inline-flex size-10 -translate-y-1/2 items-center justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					type="button"
 					aria-label="Clear group search"
 					onclick={() => (searchTerm = '')}
@@ -336,7 +336,7 @@
 							<a
 								href="/groups/{g.group.slug}"
 								target="_blank"
-								class="bg-surface-950 text-surface-50 hover:bg-surface-800 flex size-9 shrink-0 items-center justify-center transition"
+								class="bg-surface-950 text-surface-50 hover:bg-surface-800 flex size-9 shrink-0 items-center justify-center transition pointer-coarse:size-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 								aria-label="Open {g.group.name} group page"
 							>
 								<IconExternalLink class="size-4" />
@@ -367,7 +367,10 @@
 						</div>
 
 						{#if g.health.reasons?.length}
-							<ul class="m-0 flex list-none flex-col gap-1.5 p-0">
+							<ul
+								id="group-health-issues-{g.group.id}"
+								class="m-0 flex list-none flex-col gap-1.5 p-0"
+							>
 								{#each g.health.reasons.slice(0, 2) as reason}
 									<li class="text-surface-300 flex items-start gap-2 text-sm">
 										<span class="bg-surface-500 mt-1.5 h-1.5 w-1.5 shrink-0" aria-hidden="true"
@@ -395,9 +398,10 @@
 
 							{#if g.health.reasons.length > 2}
 								<button
-									class="text-primary-500 cursor-pointer self-start text-xs font-black tracking-[0.14em] uppercase hover:underline"
+									class="text-primary-500 inline-flex cursor-pointer items-center self-start text-xs font-black tracking-[0.14em] uppercase hover:underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 									type="button"
 									aria-expanded={isExpanded}
+									aria-controls="group-health-issues-{g.group.id}"
 									onclick={() => toggleExpand(g.group.id)}
 								>
 									{isExpanded ? 'Show fewer issues' : `+${g.health.reasons.length - 2} more issues`}
