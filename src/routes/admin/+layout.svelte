@@ -56,6 +56,7 @@
 
 	/* Filled error buttons need dark text to reach AA, like the other saturated fields. */
 	.admin-shell {
+		color-scheme: dark;
 		--color-error-contrast-500: var(--color-surface-950);
 	}
 </style>
