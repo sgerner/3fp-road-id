@@ -4627,7 +4627,8 @@ test('Root layout header wires aria-controls and mobile drawer uses reference-co
 		await page.waitForSelector('#mobile-navigation-dialog');
 		await page.setViewportSize({ width: 1024, height: 800 });
 		await page.waitForSelector('#mobile-navigation-dialog', { state: 'hidden' });
-		assert.equal(await page.evaluate(() => document.documentElement.style.overflow), 'clip');
+		// md:hidden hides the dialog before the resize handler releases the scroll lock
+		await page.waitForFunction(() => document.documentElement.style.overflow === 'clip');
 		await page.waitForFunction(() => document.activeElement?.id === 'main-content');
 	} finally {
 		await context.close();

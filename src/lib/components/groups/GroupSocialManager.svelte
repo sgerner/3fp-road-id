@@ -7208,11 +7208,14 @@
 	}
 
 	.saved-items-disclosure__summary:hover {
-		background: color-mix(in oklab, var(--color-surface-800) 65%, transparent);
+		background: light-dark(
+			var(--color-surface-200),
+			color-mix(in oklab, var(--color-surface-800) 65%, transparent)
+		);
 	}
 
 	.saved-items-disclosure[open] .saved-items-disclosure__summary {
-		border-bottom: 1px solid var(--color-surface-700);
+		border-bottom: 1px solid light-dark(var(--color-surface-300), var(--color-surface-700));
 	}
 
 	.saved-items-disclosure__title {
@@ -7228,7 +7231,7 @@
 		align-items: center;
 		gap: 0.5rem;
 		font-size: 0.75rem;
-		color: var(--color-surface-400);
+		color: light-dark(var(--color-surface-700), var(--color-surface-400));
 	}
 
 	.saved-items-disclosure__chevron {

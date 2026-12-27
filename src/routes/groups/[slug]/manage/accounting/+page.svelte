@@ -2717,7 +2717,7 @@
 				{#snippet badges()}
 					<span class="text-surface-700-300 text-xs font-medium">{reportPeriodLabel}</span>
 					{#if report.from && report.to}
-						<span class="text-surface-400 text-xs"
+						<span class="text-surface-700-300 text-xs"
 							>{formatDate(report.from)} – {formatDate(report.to)}</span
 						>
 					{/if}
@@ -3595,7 +3595,7 @@
 
 											{#if entry.status !== 'void' && !entry.locked_at}
 												<button
-													class="text-surface-400 hover:text-surface-900-100 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg transition-colors"
+													class="text-surface-700-300 hover:text-surface-900-100 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg transition-colors"
 													type="button"
 													disabled={isReceiptUploading('entry', entry.id)}
 													onclick={() => startTransactionEdit(entry)}

@@ -3804,3 +3804,23 @@ test('Playwright verifies segmented toggle aria-pressed states and >= 4.5:1 cont
 		await browser.close();
 	}
 });
+
+test('saved-items disclosure summary styles adapt to light mode and keep dark values', () => {
+	const declarations = (selector) => mergedDeclarations(findTopLevelRules(selector));
+	const flat = (value) => value?.replace(/\s+/g, ' ');
+
+	assert.equal(
+		flat(declarations('.saved-items-disclosure__summary:hover').get('background')),
+		'light-dark( var(--color-surface-200), color-mix(in oklab, var(--color-surface-800) 65%, transparent) )'
+	);
+	assert.equal(
+		declarations('.saved-items-disclosure[open] .saved-items-disclosure__summary').get(
+			'border-bottom'
+		),
+		'1px solid light-dark(var(--color-surface-300), var(--color-surface-700))'
+	);
+	assert.equal(
+		declarations('.saved-items-disclosure__meta').get('color'),
+		'light-dark(var(--color-surface-700), var(--color-surface-400))'
+	);
+});

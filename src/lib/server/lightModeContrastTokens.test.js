@@ -740,6 +740,11 @@ test('accounting page uses WCAG AA tokens, toggle ARIA semantics, and coarse-poi
 	assert.doesNotMatch(accounting, /\btext-error-500\b/);
 	assert.doesNotMatch(accounting, /\btext-surface-500\b/);
 
+	// surface-400 is reserved for decorative empty-state icons
+	for (const line of accounting.split('\n').filter((l) => /\btext-surface-400\b/.test(l))) {
+		assert.match(line, /<Icon\w+\b/);
+	}
+
 	// Replacement tokens present
 	assert.match(accounting, /\btext-secondary-700 dark:text-primary-500\b/);
 	assert.match(accounting, /\btext-success-900 dark:text-success-300\b/);

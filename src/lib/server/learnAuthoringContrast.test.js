@@ -994,6 +994,28 @@ test('LearnWritingAssistant alt-text audit isolates role="status" and maintains 
 
 		// Start in light mode to verify forced-dark audit panel behavior
 		await setColorMode(page, false);
+
+		// The status region is mounted before any message and takes up no layout space
+		const idleStatus = await page.evaluate(() => {
+			const status = /** @type {any} */ (window);
+			status.__AUDIT_STATUS = document.querySelector(
+				'section[aria-label="Article metadata and draft"] [role="status"]'
+			);
+			const panel = status.__AUDIT_STATUS?.parentElement?.parentElement;
+			return {
+				text: status.__AUDIT_STATUS?.textContent?.trim(),
+				panelPosition: panel ? getComputedStyle(panel).position : null,
+				panelWidth: panel?.getBoundingClientRect().width,
+				controls: panel?.querySelectorAll('input, button, select, textarea, [role="alert"]').length
+			};
+		});
+		assert.deepEqual(idleStatus, {
+			text: '',
+			panelPosition: 'absolute',
+			panelWidth: 1,
+			controls: 0
+		});
+
 		await page.getByRole('button', { name: 'Audit image alt text' }).click();
 		await page.locator('#audit-alt-input-0').waitFor({ state: 'visible', timeout: 5_000 });
 
@@ -1042,6 +1064,29 @@ test('LearnWritingAssistant alt-text audit isolates role="status" and maintains 
 			'dedicated role="status" container must exist'
 		);
 		assert.equal(liveRegionAudit.statusAriaLive, 'polite');
+		assert.equal(
+			await page.evaluate(
+				() =>
+					/** @type {any} */ (window).__AUDIT_STATUS?.isConnected &&
+					/** @type {any} */ (window).__AUDIT_STATUS.textContent.includes('Flagged 1 image(s)')
+			),
+			true,
+			'the first message must land in the already-mounted status region'
+		);
+
+		// Inherited text on the forced-dark section stays readable in light mode
+		const inheritedText = await auditSelectors(page, [
+			'section[aria-label="Article metadata and draft"] > label > span',
+			'section[aria-label="Article metadata and draft"] [role="status"] p',
+			'label[for="audit-alt-input-0"]'
+		]);
+		for (const [selector, sample] of Object.entries(inheritedText.samples)) {
+			assert.ok(sample, `expected ${selector}`);
+			assert.ok(
+				sample.contrastRatio >= 4.5,
+				`${selector} contrast ${sample.contrastRatio.toFixed(2)}:1 is below 4.5:1`
+			);
+		}
 		assert.match(liveRegionAudit.statusText, /Flagged 1 image\(s\)/);
 		assert.equal(
 			liveRegionAudit.interactiveInStatus,
