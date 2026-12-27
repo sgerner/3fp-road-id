@@ -603,10 +603,10 @@ test('club and admin views expose scoped table headers with zero headerless tabl
 		'utf8'
 	);
 	assert.match(accountingSource, /<ResponsiveTableScroll label="Monthly performance summary">/);
-	assert.match(accountingSource, /<th scope="col"[^>]*>Month<\/th>/);
-	assert.match(accountingSource, /<th scope="col"[^>]*>Income<\/th>/);
-	assert.match(accountingSource, /<th scope="col"[^>]*>Expenses<\/th>/);
-	assert.match(accountingSource, /<th scope="col"[^>]*>Net<\/th>/);
+	assert.match(accountingSource, /<th\s+scope="col"[^>]*>\s*Month\s*<\/th\s*>/);
+	assert.match(accountingSource, /<th\s+scope="col"[^>]*>\s*Income\s*<\/th\s*>/);
+	assert.match(accountingSource, /<th\s+scope="col"[^>]*>\s*Expenses\s*<\/th\s*>/);
+	assert.match(accountingSource, /<th\s+scope="col"[^>]*>\s*Net\s*<\/th\s*>/);
 	assert.match(accountingSource, /<th\s+scope="row"/);
 
 	const signupSource = readFileSync(
