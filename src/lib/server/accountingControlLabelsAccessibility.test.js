@@ -280,7 +280,7 @@ before(async () => {
 		<link rel="stylesheet" href="/accounting-a11y-client.css" />
 	</head>
 	<body>
-		<div id="app"></div>
+		<div id="app" class="app-shell"></div>
 		<script type="module" src="/accounting-a11y-client.js"></script>
 	</body>
 </html>`;
@@ -944,5 +944,200 @@ test('accounting errors use role="alert", receipt disclosures wire aria-controls
 		assert.equal(await page.locator('#feed-receipt-uploader-feed-item-1').count(), 0);
 	} finally {
 		await context.close();
+	}
+});
+
+test('accounting toggle exposes role="group", aria-pressed, and >=4.5:1 active contrast in light and dark modes, and touch targets meet 44px on coarse pointers', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const fixtureData = {
+		...buildAccountingFixtureData(),
+		entries: [
+			{
+				id: 'entry-posted-1',
+				entry_date: '2026-04-01',
+				entry_type: 'expense',
+				description: 'Ride hydration supplies',
+				memo: 'Spring metric century',
+				source: 'manual',
+				status: 'posted',
+				amount_cents: 4500,
+				receipts: [],
+				lines: [
+					{
+						id: 'line-1',
+						account_id: 'acct-events',
+						debit_cents: 4500,
+						credit_cents: 0,
+						account: { code: '5100', name: 'Ride Supplies', kind: 'expense' }
+					},
+					{
+						id: 'line-2',
+						account_id: 'acct-checking',
+						debit_cents: 0,
+						credit_cents: 4500,
+						account: { code: '1000', name: 'Operating Checking', kind: 'asset' }
+					}
+				]
+			}
+		]
+	};
+
+	/**
+	 * Measure rendered WCAG contrast ratio of an element's computed color against its backgroundColor.
+	 * @param {import('playwright').Locator} locator
+	 */
+	async function measureComputedContrast(locator) {
+		return locator.evaluate((el) => {
+			for (const animation of el.getAnimations()) {
+				animation.finish();
+			}
+			const style = getComputedStyle(el);
+			const canvas = document.createElement('canvas');
+			canvas.width = 1;
+			canvas.height = 1;
+			const ctx = canvas.getContext('2d', { willReadFrequently: true });
+			if (!ctx) throw new Error('Failed to create 2D canvas context');
+
+			/** @param {string} cssColor */
+			const toLinearRgb = (cssColor) => {
+				ctx.clearRect(0, 0, 1, 1);
+				ctx.fillStyle = cssColor;
+				ctx.fillRect(0, 0, 1, 1);
+				const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+				return [r, g, b].map((channel) => {
+					const s = channel / 255;
+					return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+				});
+			};
+
+			/** @param {number[]} rgb */
+			const luminance = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+			const fgLum = luminance(toLinearRgb(style.color));
+			const bgLum = luminance(toLinearRgb(style.backgroundColor));
+			const ratio = (Math.max(fgLum, bgLum) + 0.05) / (Math.min(fgLum, bgLum) + 0.05);
+			return { ratio, color: style.color, backgroundColor: style.backgroundColor };
+		});
+	}
+
+	// 1. Verify toggle semantics, computed contrast in both light and dark modes, and compact desktop edit button
+	const desktopContext = await browser.newContext({
+		viewport: { width: 1280, height: 900 },
+		hasTouch: false
+	});
+	const desktopPage = await desktopContext.newPage();
+
+	try {
+		await desktopPage.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await desktopPage.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await desktopPage.evaluate(
+			async ({ pathname, data }) => {
+				await /** @type {any} */ (globalThis).__mountRoute({ pathname, data });
+			},
+			{
+				pathname: '/groups/tempe-bicycle-action-group/manage/accounting',
+				data: fixtureData
+			}
+		);
+
+		await desktopPage.getByRole('button', { name: 'Add Activity', exact: true }).click();
+		const toggleGroup = desktopPage.getByRole('group', { name: 'Transaction direction' });
+		await toggleGroup.waitFor({ state: 'visible' });
+
+		const moneyInButton = toggleGroup.getByRole('button', { name: 'Money in', exact: true });
+		const moneyOutButton = toggleGroup.getByRole('button', { name: 'Money out', exact: true });
+
+		for (const theme of ['dark', 'light']) {
+			await desktopPage.evaluate((mode) => {
+				document.documentElement.classList.toggle('dark', mode === 'dark');
+			}, theme);
+
+			await moneyInButton.click();
+			assert.equal(await moneyInButton.getAttribute('aria-pressed'), 'true');
+			assert.equal(await moneyOutButton.getAttribute('aria-pressed'), 'false');
+			const moneyInContrast = await measureComputedContrast(moneyInButton);
+			assert.ok(
+				moneyInContrast.ratio >= 4.5,
+				`Expected Money in active toggle contrast >= 4.5:1 in ${theme} mode, got ${moneyInContrast.ratio.toFixed(2)}:1 (${moneyInContrast.color} on ${moneyInContrast.backgroundColor})`
+			);
+
+			await moneyOutButton.click();
+			assert.equal(await moneyInButton.getAttribute('aria-pressed'), 'false');
+			assert.equal(await moneyOutButton.getAttribute('aria-pressed'), 'true');
+			const moneyOutContrast = await measureComputedContrast(moneyOutButton);
+			assert.ok(
+				moneyOutContrast.ratio >= 4.5,
+				`Expected Money out active toggle contrast >= 4.5:1 in ${theme} mode, got ${moneyOutContrast.ratio.toFixed(2)}:1 (${moneyOutContrast.color} on ${moneyOutContrast.backgroundColor})`
+			);
+		}
+
+		// Desktop fine-pointer edit button remains compact (36x36)
+		await desktopPage.getByRole('button', { name: 'Buckets', exact: true }).click();
+		const desktopEditBtn = desktopPage.getByRole('button', { name: 'Edit Operating Cash label' });
+		await desktopEditBtn.waitFor({ state: 'visible' });
+		const desktopEditBox = await desktopEditBtn.boundingBox();
+		assert.ok(desktopEditBox, 'Expected bounding box for desktop edit button');
+		assert.ok(
+			desktopEditBox.width <= 38 && desktopEditBox.height <= 38,
+			`Expected compact desktop edit button (~36x36), got ${desktopEditBox.width}x${desktopEditBox.height}`
+		);
+	} finally {
+		await desktopContext.close();
+	}
+
+	// 2. Verify coarse-pointer 44x44px touch target floor on mobile viewport
+	const mobileContext = await browser.newContext({
+		viewport: { width: 390, height: 844 },
+		hasTouch: true,
+		isMobile: true
+	});
+	const mobilePage = await mobileContext.newPage();
+
+	try {
+		await mobilePage.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await mobilePage.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await mobilePage.evaluate(
+			async ({ pathname, data }) => {
+				await /** @type {any} */ (globalThis).__mountRoute({ pathname, data });
+			},
+			{
+				pathname: '/groups/tempe-bicycle-action-group/manage/accounting',
+				data: fixtureData
+			}
+		);
+
+		const isCoarse = await mobilePage.evaluate(
+			() => window.matchMedia('(pointer: coarse)').matches
+		);
+		assert.equal(isCoarse, true, 'Expected mobile touch context to match (pointer: coarse)');
+
+		// Account group edit button on Buckets tab
+		await mobilePage.getByRole('button', { name: 'Buckets', exact: true }).click();
+		const mobileEditBtn = mobilePage.getByRole('button', { name: 'Edit Operating Cash label' });
+		await mobileEditBtn.waitFor({ state: 'visible' });
+		const mobileEditBox = await mobileEditBtn.boundingBox();
+		assert.ok(mobileEditBox, 'Expected bounding box for mobile edit button');
+		assert.ok(
+			Math.round(mobileEditBox.width) >= 44 && Math.round(mobileEditBox.height) >= 44,
+			`Expected mobile edit button >= 44x44px on coarse pointer, got ${mobileEditBox.width}x${mobileEditBox.height}`
+		);
+
+		// Add receipt button on Transactions tab
+		await mobilePage.getByRole('button', { name: 'Transactions', exact: true }).click();
+		const mobileReceiptBtn = mobilePage.getByRole('button', { name: 'Add receipt' });
+		await mobileReceiptBtn.waitFor({ state: 'visible' });
+		const mobileReceiptBox = await mobileReceiptBtn.boundingBox();
+		assert.ok(mobileReceiptBox, 'Expected bounding box for mobile Add receipt button');
+		assert.ok(
+			Math.round(mobileReceiptBox.width) >= 44 && Math.round(mobileReceiptBox.height) >= 44,
+			`Expected mobile Add receipt button >= 44x44px on coarse pointer, got ${mobileReceiptBox.width}x${mobileReceiptBox.height}`
+		);
+	} finally {
+		await mobileContext.close();
 	}
 });

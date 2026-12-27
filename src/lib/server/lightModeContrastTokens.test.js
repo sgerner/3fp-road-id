@@ -21,7 +21,7 @@ function parseThemeLinearRgb(css) {
 	/** @type {Record<string, [number, number, number]>} */
 	const tokens = {};
 	const pattern =
-		/--color-([a-z]+-\d+):\s*oklch\(\s*([\d.]+)%\s+([\d.]+)\s+(none|[\d.]+deg)\s*\);/g;
+		/--color-([a-z]+-\d+):\s*oklch\(\s*([\d.]+)%\s+([\d.]+)\s+(none|[\d.]+(?:deg)?)\s*\);/g;
 
 	for (const match of css.matchAll(pattern)) {
 		const [, name, lightnessPct, chromaStr, hueStr] = match;
@@ -443,6 +443,99 @@ test('src/3fp.css theme tokens meet WCAG 2.1 AA contrast for all light/dark repl
 		);
 	}
 
+	const tailwindTokens = parseThemeLinearRgb(readRepoFile('node_modules/tailwindcss/theme.css'));
+	const amber900 = tailwindTokens['amber-900'];
+	assert.ok(amber900, 'Missing --color-amber-900 in tailwindcss/theme.css');
+
+	pairs.push(
+		// Accounting transaction direction toggle active states
+		{
+			label: 'Accounting Money in active toggle (surface-950 on success-500)',
+			fg: color('surface-950'),
+			bg: color('success-500'),
+			min: 4.5
+		},
+		{
+			label: 'Accounting Money out active toggle (surface-950 on warning-500)',
+			fg: color('surface-950'),
+			bg: color('warning-500'),
+			min: 4.5
+		},
+		// Accounting semantic card text, alert banners, and muted labels
+		{
+			label: 'Accounting success text on tonal card (light)',
+			fg: color('success-900'),
+			bg: lightSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'Accounting success text on tonal card (dark)',
+			fg: color('success-300'),
+			bg: darkSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'Accounting success banner text (light)',
+			fg: color('success-900'),
+			bg: compositeOver(color('success-500'), color('surface-50'), 0.1),
+			min: 4.5
+		},
+		{
+			label: 'Accounting success banner text (dark)',
+			fg: color('success-300'),
+			bg: compositeOver(color('success-500'), color('surface-950'), 0.1),
+			min: 4.5
+		},
+		{
+			label: 'Accounting warning text on tonal card (light)',
+			fg: amber900,
+			bg: lightSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'Accounting warning text on tonal card (dark)',
+			fg: color('warning-300'),
+			bg: darkSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'Accounting warning banner text (light)',
+			fg: amber900,
+			bg: compositeOver(color('warning-500'), color('surface-50'), 0.1),
+			min: 4.5
+		},
+		{
+			label: 'Accounting warning banner text (dark)',
+			fg: color('warning-300'),
+			bg: compositeOver(color('warning-500'), color('surface-950'), 0.1),
+			min: 4.5
+		},
+		{
+			label: 'Accounting error text on tonal card (light)',
+			fg: color('error-800'),
+			bg: lightSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'Accounting error text on tonal card (dark)',
+			fg: color('error-300'),
+			bg: darkSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'Accounting muted label on tonal card (light)',
+			fg: color('surface-700'),
+			bg: lightSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'Accounting muted label on tonal card (dark)',
+			fg: color('surface-300'),
+			bg: darkSurfaceCard,
+			min: 4.5
+		}
+	);
+
 	for (const pair of pairs) {
 		const ratio = contrastRatio(pair.fg, pair.bg);
 		assert.ok(
@@ -625,4 +718,48 @@ test('volunteer builder status alerts, saved checkmark, schedule label, and help
 	const hostSavingBlock = sliceAround(hostNotifications, 'Saving…', 100, 40);
 	assert.match(hostSavingBlock, /\btext-surface-700-300\b/);
 	assert.doesNotMatch(hostNotifications, /\btext-surface-500\b/);
+});
+
+test('accounting page uses WCAG AA tokens, toggle ARIA semantics, and coarse-pointer .btn classes', () => {
+	const accounting = readRepoFile('src/routes/groups/[slug]/manage/accounting/+page.svelte');
+
+	// Transaction direction toggle semantics and high-contrast active text
+	const flowToggle = sliceAround(accounting, 'aria-label="Transaction direction"', 60, 950);
+	assert.match(flowToggle, /role="group"/);
+	assert.match(flowToggle, /aria-pressed=\{moneyFlow === 'income'\}/);
+	assert.match(flowToggle, /aria-pressed=\{moneyFlow === 'expense'\}/);
+	assert.match(flowToggle, /preset-filled-success-500 text-surface-950/);
+	assert.match(flowToggle, /preset-filled-warning-500 text-surface-950/);
+	assert.doesNotMatch(flowToggle, /\btext-white\b/);
+
+	// No remaining low-contrast semantic text tokens across accounting/+page.svelte
+	assert.doesNotMatch(accounting, /\btext-primary-600-300\b/);
+	assert.doesNotMatch(accounting, /\btext-success-700-300\b/);
+	assert.doesNotMatch(accounting, /\btext-success-600\b/);
+	assert.doesNotMatch(accounting, /\btext-warning-700-300\b/);
+	assert.doesNotMatch(accounting, /\btext-error-500\b/);
+	assert.doesNotMatch(accounting, /\btext-surface-500\b/);
+
+	// Replacement tokens present
+	assert.match(accounting, /\btext-secondary-700 dark:text-primary-500\b/);
+	assert.match(accounting, /\btext-success-900 dark:text-success-300\b/);
+	assert.match(accounting, /\btext-amber-900 dark:text-warning-300\b/);
+	assert.match(accounting, /\btext-error-800 dark:text-error-300\b/);
+	assert.match(accounting, /\btext-surface-700-300\b/);
+
+	// Coarse-pointer touch target classes on account group edit and Add receipt buttons
+	const editGroupButton = sliceAround(accounting, 'Edit ${group.displayGroup} label', 460, 120);
+	assert.match(editGroupButton, /\bbtn-icon\b/);
+	assert.match(editGroupButton, /\bh-9\b/);
+	assert.match(editGroupButton, /\bw-9\b/);
+	assert.doesNotMatch(editGroupButton, /\bmin-h-9\b|\bmin-w-9\b/);
+
+	const addReceiptButton = sliceAround(
+		accounting,
+		"receiptUploadEntryId === entry.id ? 'Cancel receipt' : 'Add receipt'",
+		640,
+		80
+	);
+	assert.match(addReceiptButton, /\bbtn\b[^"]*\bbtn-sm\b/);
+	assert.match(addReceiptButton, /\btext-secondary-700 dark:text-primary-500\b/);
 });
