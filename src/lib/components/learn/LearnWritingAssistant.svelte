@@ -333,16 +333,14 @@
 	{/if}
 
 	{#if altAuditMessage || altAuditProposals.length || undoConflictMessage}
-		<div
-			class="border-surface-500/25 bg-surface-950 space-y-4 border p-4"
-			aria-live="polite"
-			role="status"
-		>
+		<div class="border-surface-500/25 bg-surface-950 space-y-4 border p-4 [color-scheme:dark]">
 			{#if altAuditMessage || (appliedPrevious !== null && !undoConflictMessage)}
 				<div class="flex flex-wrap items-center justify-between gap-3">
-					{#if altAuditMessage}
-						<p class="m-0 text-sm font-medium">{altAuditMessage}</p>
-					{/if}
+					<div class="min-w-0" role="status" aria-live="polite">
+						{#if altAuditMessage}
+							<p class="m-0 text-sm font-medium">{altAuditMessage}</p>
+						{/if}
+					</div>
 					{#if appliedPrevious !== null && !undoConflictMessage}
 						<button
 							type="button"
@@ -366,7 +364,7 @@
 								<label class="flex items-center gap-2 text-xs font-semibold">
 									<input
 										type="checkbox"
-										class="checkbox accent-secondary-500"
+										class="checkbox accent-secondary-500 border-surface-400 bg-surface-950 checked:border-primary-500 focus:border-primary-500 focus-visible:border-primary-500"
 										bind:checked={item.selected}
 									/>
 									<span>
@@ -399,7 +397,7 @@
 								</div>
 								<input
 									id={`audit-alt-input-${item.index}`}
-									class="input text-sm"
+									class="input bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-400 focus:border-primary-500 focus-visible:border-primary-500 border-2 text-sm disabled:opacity-50"
 									type="text"
 									maxlength={LEARN_ALT_TEXT_MAX_LENGTH}
 									disabled={item.isDecorative}
@@ -416,7 +414,7 @@
 								<label class="flex items-center gap-2 text-xs opacity-80">
 									<input
 										type="checkbox"
-										class="checkbox accent-secondary-500"
+										class="checkbox accent-secondary-500 border-surface-400 bg-surface-950 checked:border-primary-500 focus:border-primary-500 focus-visible:border-primary-500"
 										bind:checked={item.isDecorative}
 										onchange={() => {
 											if (item.isDecorative) item.selected = true;
