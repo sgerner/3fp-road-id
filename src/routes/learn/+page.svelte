@@ -343,7 +343,7 @@
 				<div class="border-surface-800 grid grid-cols-1 border-2 @[18rem]:grid-cols-2">
 					<div class="border-surface-800 flex min-w-0 flex-col justify-between gap-3 p-4">
 						<span
-							class="text-tertiary-500 flex flex-wrap items-center gap-2 text-xs font-black tracking-[0.2em] wrap-anywhere uppercase"
+							class="text-tertiary-300 flex flex-wrap items-center gap-2 text-xs font-black tracking-[0.2em] wrap-anywhere uppercase"
 						>
 							<IconBookOpen class="h-4 w-4 shrink-0" />
 							<span>Guides</span>
@@ -358,7 +358,7 @@
 						class="border-surface-800 flex min-w-0 flex-col justify-between gap-3 border-t-2 p-4 @[18rem]:border-t-0 @[18rem]:border-l-2"
 					>
 						<span
-							class="text-tertiary-500 flex flex-wrap items-center gap-2 text-xs font-black tracking-[0.2em] wrap-anywhere uppercase"
+							class="text-tertiary-300 flex flex-wrap items-center gap-2 text-xs font-black tracking-[0.2em] wrap-anywhere uppercase"
 						>
 							<IconLayersThree class="h-4 w-4 shrink-0" />
 							<span>Topics</span>
