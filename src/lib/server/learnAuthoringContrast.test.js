@@ -832,3 +832,377 @@ test('/learn/[slug]/edit keeps dark-surface contrast for header and editor in li
 		await context.close();
 	}
 });
+
+test('LearnWritingAssistant alt-text audit isolates role="status" and maintains >= 3:1 control border contrast in light and dark modes', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const auditData = {
+		user: { id: 'author-1', email: 'author@3fp.org' },
+		categories: [{ slug: 'safety', name: 'Safety' }],
+		subcategories: [],
+		learnMediaAvailable: true,
+		articleAssets: [],
+		recentAssets: [],
+		archiveAssets: [],
+		initialValues: {
+			title: 'Door Zone Clearance',
+			summary: 'Keep clear of opening car doors.',
+			categoryName: 'Safety',
+			subcategorySlug: '',
+			bodyMarkdown: [
+				'## Lane Position',
+				'',
+				'![IMG_4021.jpg](https://3fp.org/media/door-zone-clearance.jpg)',
+				'',
+				'Ride at least three feet clear of parked cars.'
+			].join('\n'),
+			editorMode: 'wysiwyg'
+		}
+	};
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 1200 } });
+	const page = await context.newPage();
+
+	/**
+	 * Measures an element's border contrast against its proposal card background (bg-surface-900).
+	 *
+	 * @param {import('playwright').Locator} controlLocator
+	 * @param {import('playwright').Locator} cardLocator
+	 */
+	async function measureControlBorderContrast(controlLocator, cardLocator) {
+		const cardHandle = await cardLocator.elementHandle();
+		if (!cardHandle) return null;
+		try {
+			return await controlLocator.evaluate((control, card) => {
+				if (!card) return null;
+
+				const canvas = document.createElement('canvas');
+				canvas.width = 1;
+				canvas.height = 1;
+				const ctx = canvas.getContext('2d', { willReadFrequently: true });
+				if (!ctx) throw new Error('Could not acquire 2d canvas context');
+
+				/** @param {string} cssColor @returns {[number, number, number, number]} */
+				const toRgba = (cssColor) => {
+					ctx.clearRect(0, 0, 1, 1);
+					ctx.fillStyle = 'rgba(0, 0, 0, 0)';
+					ctx.fillStyle = cssColor;
+					ctx.fillRect(0, 0, 1, 1);
+					const data = ctx.getImageData(0, 0, 1, 1).data;
+					return [data[0], data[1], data[2], data[3] / 255];
+				};
+
+				/**
+				 * @param {[number, number, number, number]} top
+				 * @param {[number, number, number, number]} bottom
+				 * @returns {[number, number, number, number]}
+				 */
+				const compositeOver = (top, bottom) => {
+					const a = top[3];
+					if (a >= 0.999) return [top[0], top[1], top[2], 1];
+					if (a <= 0.001) return bottom;
+					return [
+						Math.round(top[0] * a + bottom[0] * (1 - a)),
+						Math.round(top[1] * a + bottom[1] * (1 - a)),
+						Math.round(top[2] * a + bottom[2] * (1 - a)),
+						1
+					];
+				};
+
+				/** @param {number} channel */
+				const linearize = (channel) => {
+					const s = channel / 255;
+					return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+				};
+
+				/**
+				 * @param {[number, number, number, number]} fg
+				 * @param {[number, number, number, number]} bg
+				 */
+				const contrastRatio = (fg, bg) => {
+					const lumFg =
+						0.2126 * linearize(fg[0]) + 0.7152 * linearize(fg[1]) + 0.0722 * linearize(fg[2]);
+					const lumBg =
+						0.2126 * linearize(bg[0]) + 0.7152 * linearize(bg[1]) + 0.0722 * linearize(bg[2]);
+					const lighter = Math.max(lumFg, lumBg);
+					const darker = Math.min(lumFg, lumBg);
+					return (lighter + 0.05) / (darker + 0.05);
+				};
+
+				const cardBg = toRgba(getComputedStyle(card).backgroundColor);
+				const style = getComputedStyle(control);
+				const borderColor = style.borderTopColor;
+				const borderRgba = compositeOver(toRgba(borderColor), cardBg);
+
+				return {
+					borderColor,
+					borderWidth: style.borderTopWidth,
+					backgroundColor: style.backgroundColor,
+					cardBackgroundColor: getComputedStyle(card).backgroundColor,
+					contrastRatio: contrastRatio(borderRgba, cardBg)
+				};
+			}, cardHandle);
+		} finally {
+			await cardHandle.dispose();
+		}
+	}
+
+	try {
+		await page.route('**/api/learn/ai', async (route) => {
+			const request = route.request();
+			const body = request.postDataJSON?.() ?? {};
+			assert.equal(body.action, 'audit_alt');
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					totalImages: 1,
+					proposals: [
+						{
+							index: 0,
+							imageUrl: 'https://3fp.org/media/door-zone-clearance.jpg',
+							currentAlt: 'IMG_4021.jpg',
+							proposedAlt: 'Cyclist riding three feet clear of parked cars along a city street',
+							isDecorative: false,
+							isSoleLinkContent: false,
+							isCanvaLink: false,
+							enclosingLinkUrl: '',
+							sectionHeading: 'Lane Position',
+							status: 'filename'
+						}
+					]
+				})
+			});
+		});
+
+		await page.goto(`${sharedHarness.origin}/learn/new`, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (window).__AUTHORING_CONTRAST_READY)
+		);
+		await page.evaluate(
+			async (payload) => {
+				await /** @type {any} */ (window).__mountLearnAuthoring(payload);
+			},
+			{ pathname: '/learn/new', data: auditData, editing: false }
+		);
+
+		await page.locator('.learn-editor .toastui-editor.ww-mode .ProseMirror h2').waitFor({
+			state: 'visible',
+			timeout: 15_000
+		});
+
+		// Start in light mode to verify forced-dark audit panel behavior
+		await setColorMode(page, false);
+		await page.getByRole('button', { name: 'Audit image alt text' }).click();
+		await page.locator('#audit-alt-input-0').waitFor({ state: 'visible', timeout: 5_000 });
+
+		const cardLocator = page.locator('.bg-surface-900:has(#audit-alt-input-0)');
+		const inputLocator = page.locator('#audit-alt-input-0');
+		const selectCheckboxLocator = cardLocator.locator(
+			'label:has-text("Current alt:") input[type="checkbox"]'
+		);
+		const decorativeCheckboxLocator = cardLocator.locator(
+			'label:has-text("Decorative image") input[type="checkbox"]'
+		);
+
+		// Verify live region isolation and dark color-scheme on outer audit panel
+		const liveRegionAudit = await page.evaluate(() => {
+			const input = document.querySelector('#audit-alt-input-0');
+			const panel = input?.parentElement?.closest('.bg-surface-950');
+			const statusRegion = panel?.querySelector('[role="status"]');
+			const interactiveInStatus = statusRegion
+				? statusRegion.querySelectorAll('input, button, select, textarea, [role="alert"]').length
+				: -1;
+			return {
+				panelRole: panel?.getAttribute('role'),
+				panelAriaLive: panel?.getAttribute('aria-live'),
+				panelColorScheme: panel ? getComputedStyle(panel).colorScheme : null,
+				statusExists: Boolean(statusRegion),
+				statusAriaLive: statusRegion?.getAttribute('aria-live'),
+				statusText: (statusRegion?.textContent || '').trim(),
+				interactiveInStatus
+			};
+		});
+
+		assert.equal(liveRegionAudit.panelRole, null, 'outer audit panel must not set role="status"');
+		assert.equal(
+			liveRegionAudit.panelAriaLive,
+			null,
+			'outer audit panel must not set aria-live="polite"'
+		);
+		assert.equal(
+			liveRegionAudit.panelColorScheme,
+			'dark',
+			'outer audit panel must force dark color-scheme in light mode'
+		);
+		assert.equal(
+			liveRegionAudit.statusExists,
+			true,
+			'dedicated role="status" container must exist'
+		);
+		assert.equal(liveRegionAudit.statusAriaLive, 'polite');
+		assert.match(liveRegionAudit.statusText, /Flagged 1 image\(s\)/);
+		assert.equal(
+			liveRegionAudit.interactiveInStatus,
+			0,
+			'role="status" must not contain interactive controls or role="alert"'
+		);
+
+		// Verify resting and focused border contrast >= 3:1 in both light and dark modes
+		for (const isDark of [false, true]) {
+			const modeLabel = isDark ? 'dark' : 'light';
+			await setColorMode(page, isDark);
+
+			// Ensure no control is focused before resting measurements
+			await page.evaluate(() => {
+				if (document.activeElement instanceof HTMLElement) {
+					document.activeElement.blur();
+				}
+			});
+
+			// 1. Replacement alt-text <input> resting & focused
+			const inputResting = await measureControlBorderContrast(inputLocator, cardLocator);
+			assert.ok(inputResting, `expected alt-text input in ${modeLabel} mode`);
+			assert.ok(
+				inputResting.contrastRatio >= 3,
+				`expected alt-text input resting border contrast >= 3.0 in ${modeLabel} mode, got ${inputResting.contrastRatio.toFixed(2)} (${inputResting.borderColor} on ${inputResting.cardBackgroundColor})`
+			);
+
+			await inputLocator.focus();
+			const inputFocused = await measureControlBorderContrast(inputLocator, cardLocator);
+			assert.ok(inputFocused, `expected focused alt-text input in ${modeLabel} mode`);
+			assert.ok(
+				inputFocused.contrastRatio >= 3,
+				`expected alt-text input focused border contrast >= 3.0 in ${modeLabel} mode, got ${inputFocused.contrastRatio.toFixed(2)} (${inputFocused.borderColor} on ${inputFocused.cardBackgroundColor})`
+			);
+
+			// 2. Selection checkbox: checked resting, unchecked resting, and focused
+			await page.evaluate(() => {
+				if (document.activeElement instanceof HTMLElement) {
+					document.activeElement.blur();
+				}
+			});
+			const selectCheckedResting = await measureControlBorderContrast(
+				selectCheckboxLocator,
+				cardLocator
+			);
+			assert.ok(selectCheckedResting, `expected selection checkbox in ${modeLabel} mode`);
+			assert.ok(
+				selectCheckedResting.contrastRatio >= 3,
+				`expected checked selection checkbox resting border contrast >= 3.0 in ${modeLabel} mode, got ${selectCheckedResting.contrastRatio.toFixed(2)} (${selectCheckedResting.borderColor} on ${selectCheckedResting.cardBackgroundColor})`
+			);
+
+			await selectCheckboxLocator.uncheck();
+			await page.evaluate(() => {
+				if (document.activeElement instanceof HTMLElement) {
+					document.activeElement.blur();
+				}
+			});
+			const selectUncheckedResting = await measureControlBorderContrast(
+				selectCheckboxLocator,
+				cardLocator
+			);
+			assert.ok(
+				selectUncheckedResting,
+				`expected unchecked selection checkbox in ${modeLabel} mode`
+			);
+			assert.ok(
+				selectUncheckedResting.contrastRatio >= 3,
+				`expected unchecked selection checkbox resting border contrast >= 3.0 in ${modeLabel} mode, got ${selectUncheckedResting.contrastRatio.toFixed(2)} (${selectUncheckedResting.borderColor} on ${selectUncheckedResting.cardBackgroundColor})`
+			);
+
+			await selectCheckboxLocator.focus();
+			const selectFocused = await measureControlBorderContrast(selectCheckboxLocator, cardLocator);
+			assert.ok(selectFocused, `expected focused selection checkbox in ${modeLabel} mode`);
+			assert.ok(
+				selectFocused.contrastRatio >= 3,
+				`expected selection checkbox focused border contrast >= 3.0 in ${modeLabel} mode, got ${selectFocused.contrastRatio.toFixed(2)} (${selectFocused.borderColor} on ${selectFocused.cardBackgroundColor})`
+			);
+			await selectCheckboxLocator.check();
+
+			// 3. Decorative checkbox: resting and focused
+			await page.evaluate(() => {
+				if (document.activeElement instanceof HTMLElement) {
+					document.activeElement.blur();
+				}
+			});
+			const decorativeResting = await measureControlBorderContrast(
+				decorativeCheckboxLocator,
+				cardLocator
+			);
+			assert.ok(decorativeResting, `expected decorative checkbox in ${modeLabel} mode`);
+			assert.ok(
+				decorativeResting.contrastRatio >= 3,
+				`expected decorative checkbox resting border contrast >= 3.0 in ${modeLabel} mode, got ${decorativeResting.contrastRatio.toFixed(2)} (${decorativeResting.borderColor} on ${decorativeResting.cardBackgroundColor})`
+			);
+
+			await decorativeCheckboxLocator.focus();
+			const decorativeFocused = await measureControlBorderContrast(
+				decorativeCheckboxLocator,
+				cardLocator
+			);
+			assert.ok(decorativeFocused, `expected focused decorative checkbox in ${modeLabel} mode`);
+			assert.ok(
+				decorativeFocused.contrastRatio >= 3,
+				`expected decorative checkbox focused border contrast >= 3.0 in ${modeLabel} mode, got ${decorativeFocused.contrastRatio.toFixed(2)} (${decorativeFocused.borderColor} on ${decorativeFocused.cardBackgroundColor})`
+			);
+		}
+
+		// Verify decorative checkbox disables the alt-text input with muted styling
+		await setColorMode(page, false);
+		await decorativeCheckboxLocator.check();
+		const disabledState = await page.evaluate(() => {
+			const input = /** @type {HTMLInputElement | null} */ (
+				document.querySelector('#audit-alt-input-0')
+			);
+			return {
+				disabled: Boolean(input?.disabled),
+				opacity: input ? Number(getComputedStyle(input).opacity) : 1
+			};
+		});
+		assert.equal(disabledState.disabled, true, 'decorative checkbox should disable alt-text input');
+		assert.ok(
+			disabledState.opacity <= 0.6,
+			`expected disabled alt-text input to keep muted opacity, got ${disabledState.opacity}`
+		);
+		await decorativeCheckboxLocator.uncheck();
+
+		// Verify status live region updates on apply and undo without wrapping buttons
+		await page.getByRole('button', { name: 'Apply alt text updates' }).click();
+		const afterApply = await page.evaluate(() => {
+			const statusRegion = Array.from(document.querySelectorAll('[role="status"]')).find((el) =>
+				(el.textContent || '').includes('Updated alt text on 1 image(s).')
+			);
+			return {
+				found: Boolean(statusRegion),
+				interactiveCount: statusRegion
+					? statusRegion.querySelectorAll('input, button, select, textarea').length
+					: -1
+			};
+		});
+		assert.equal(afterApply.found, true, 'expected role="status" to announce applied replacement');
+		assert.equal(
+			afterApply.interactiveCount,
+			0,
+			'Undo draft button must stay outside role="status"'
+		);
+
+		await page.getByRole('button', { name: 'Undo draft' }).click();
+		const afterUndo = await page.evaluate(() => {
+			const statusRegion = Array.from(document.querySelectorAll('[role="status"]')).find((el) =>
+				(el.textContent || '').includes('Reverted draft to previous markdown.')
+			);
+			return {
+				found: Boolean(statusRegion),
+				interactiveCount: statusRegion
+					? statusRegion.querySelectorAll('input, button, select, textarea').length
+					: -1
+			};
+		});
+		assert.equal(afterUndo.found, true, 'expected role="status" to announce undo result');
+		assert.equal(afterUndo.interactiveCount, 0);
+	} finally {
+		await context.close();
+	}
+});
