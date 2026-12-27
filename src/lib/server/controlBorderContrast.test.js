@@ -509,6 +509,7 @@ function buildRouteFixtures() {
 					rideDetails: {
 						participant_visibility: 'public',
 						is_no_drop: true,
+						image_urls: [SVG_IMAGE],
 						end_location_name: 'Tempe Beach Park',
 						end_location_address: '80 W Rio Salado Pkwy, Tempe, AZ',
 						end_latitude: 33.4294,
@@ -1927,10 +1928,17 @@ test('ride controls meet >= 4.5:1 text contrast in light and dark modes and /rid
 			await page.unroute('**/api/geocode*', failGeocodeHandler);
 		}
 
-		// 3. RideEditor Required badges, Hosting heading/description, and inactive roster tabs
+		// 3. RideEditor Required badges, Hosting heading/description, hero contrast, gallery trigger, and inactive roster tabs
 		await renderRouteInMode(page, '/ride/sample-ride/manage', colorMode);
 		const editorDetailsMetrics = await page.evaluate(() => {
-			const { measureControlContrast, isElementVisible } = globalThis.__wcagContrast;
+			const {
+				measureControlContrast,
+				isElementVisible,
+				parseCssColor,
+				blendOver,
+				resolveBackdropAt,
+				contrastRatio
+			} = globalThis.__wcagContrast;
 			const requiredBadges = Array.from(document.querySelectorAll('span')).filter(
 				(el) => (el.textContent || '').trim() === 'Required' && isElementVisible(el)
 			);
@@ -1941,13 +1949,28 @@ test('ride controls meet >= 4.5:1 text contrast in light and dark modes and /rid
 					isElementVisible(el)
 			);
 			const hostingDesc = hostingHeading?.nextElementSibling;
+			const heroDesc = document.querySelector('.editor-hero h1 + p');
+			let heroDescContrast = 0;
+			if (heroDesc && isElementVisible(heroDesc)) {
+				const cs = getComputedStyle(heroDesc);
+				const opacity = parseFloat(cs.opacity || '1');
+				const fg = parseCssColor(cs.color);
+				const bg = resolveBackdropAt(heroDesc);
+				const effectiveFg = blendOver({ ...fg, a: fg.a * opacity }, bg);
+				heroDescContrast = Number(contrastRatio(effectiveFg, bg).toFixed(2));
+			}
+			const addGalleryBtn = Array.from(document.querySelectorAll('button')).find(
+				(el) => (el.textContent || '').trim() === 'Add gallery photos' && isElementVisible(el)
+			);
 			return {
 				requiredCount: requiredBadges.length,
 				requiredContrasts: requiredBadges.map((el) => measureControlContrast(el).fgContrast),
 				hostingHeadingContrast: hostingHeading
 					? measureControlContrast(hostingHeading).fgContrast
 					: 0,
-				hostingDescContrast: hostingDesc ? measureControlContrast(hostingDesc).fgContrast : 0
+				hostingDescContrast: hostingDesc ? measureControlContrast(hostingDesc).fgContrast : 0,
+				heroDescContrast,
+				addGalleryMetrics: addGalleryBtn ? measureControlContrast(addGalleryBtn) : null
 			};
 		});
 
@@ -1970,10 +1993,41 @@ test('ride controls meet >= 4.5:1 text contrast in light and dark modes and /rid
 			editorDetailsMetrics.hostingDescContrast >= 4.5,
 			`RideEditor (${colorMode}) Hosting description contrast ${editorDetailsMetrics.hostingDescContrast}:1 must be >= 4.5:1`
 		);
+		assert.ok(
+			editorDetailsMetrics.heroDescContrast >= 4.5,
+			`RideEditor (${colorMode}) .editor-hero description contrast ${editorDetailsMetrics.heroDescContrast}:1 must be >= 4.5:1`
+		);
+		assert.ok(
+			editorDetailsMetrics.addGalleryMetrics,
+			`Expected visible Add gallery photos button in RideEditor (${colorMode})`
+		);
+		assert.ok(
+			editorDetailsMetrics.addGalleryMetrics.effectiveBoundaryContrast >= 3.0,
+			`RideEditor (${colorMode}) Add gallery photos boundary contrast ${editorDetailsMetrics.addGalleryMetrics.effectiveBoundaryContrast}:1 must be >= 3.0:1`
+		);
+		assert.ok(
+			editorDetailsMetrics.addGalleryMetrics.fgContrast >= 4.5,
+			`RideEditor (${colorMode}) Add gallery photos text contrast ${editorDetailsMetrics.addGalleryMetrics.fgContrast}:1 must be >= 4.5:1`
+		);
 
-		// Switch to Hosts and Participants tab to verify inactive Going / Cancelled roster tabs (idle & hover)
+		// Switch to Hosts and Participants tab to verify View public ride link and inactive Going / Cancelled roster tabs (idle & hover)
 		await page.getByRole('button', { name: 'Hosts and Participants' }).click();
 		await page.waitForTimeout(50);
+
+		const viewPublicRideLink = page.locator('.editor-hero').getByRole('link', {
+			name: 'View public ride'
+		});
+		const viewPublicRideMetrics = await viewPublicRideLink.evaluate((el) =>
+			globalThis.__wcagContrast.measureControlContrast(el)
+		);
+		assert.ok(
+			viewPublicRideMetrics.fgContrast >= 4.5,
+			`RideEditor (${colorMode}) View public ride text contrast ${viewPublicRideMetrics.fgContrast}:1 must be >= 4.5:1`
+		);
+		assert.ok(
+			viewPublicRideMetrics.effectiveBoundaryContrast >= 3.0,
+			`RideEditor (${colorMode}) View public ride boundary contrast ${viewPublicRideMetrics.effectiveBoundaryContrast}:1 must be >= 3.0:1`
+		);
 
 		const rosterGroup = page.getByRole('group', {
 			name: 'Filter occurrence roster by RSVP status'
