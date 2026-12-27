@@ -3063,3 +3063,744 @@ test('Playwright verifies confirmation dialogs guard all seven destructive and l
 		await browser.close();
 	}
 });
+
+test('Calendar view and Content library filter segmented toggles expose role="group" and aria-pressed bindings, and composer panel carries dark class', () => {
+	/**
+	 * @param {any} element
+	 * @param {string} name
+	 */
+	function getAttr(element, name) {
+		return element.attributes?.find((entry) => entry.type === 'Attribute' && entry.name === name);
+	}
+
+	/**
+	 * @param {any} attr
+	 */
+	function getStaticAttrText(attr) {
+		if (!attr || !Array.isArray(attr.value)) return '';
+		return attr.value
+			.filter((part) => part.type === 'Text')
+			.map((part) => part.data)
+			.join('')
+			.trim();
+	}
+
+	/**
+	 * @param {any} attr
+	 */
+	function getExpressionAttrText(attr) {
+		if (!attr) return '';
+		if (attr.value && !Array.isArray(attr.value) && attr.value.type === 'ExpressionTag') {
+			return source.slice(attr.value.expression.start, attr.value.expression.end).trim();
+		}
+		if (Array.isArray(attr.value)) {
+			const exprTag = attr.value.find((part) => part.type === 'ExpressionTag');
+			if (exprTag) {
+				return source.slice(exprTag.expression.start, exprTag.expression.end).trim();
+			}
+		}
+		return '';
+	}
+
+	/** @type {Map<string, any>} */
+	const toggleGroups = new Map();
+	/** @type {any} */
+	let composerPanelElement = null;
+
+	walkTemplate(ast.fragment, (node) => {
+		if (node.type !== 'RegularElement') return;
+		const role = getStaticAttrText(getAttr(node, 'role'));
+		const ariaLabel = getStaticAttrText(getAttr(node, 'aria-label'));
+		if (
+			role === 'group' &&
+			(ariaLabel === 'Calendar view' || ariaLabel === 'Content library filter')
+		) {
+			toggleGroups.set(ariaLabel, node);
+		}
+		const classes = getStaticClassValue(node).split(/\s+/).filter(Boolean);
+		if (classes.includes('composer-panel')) {
+			composerPanelElement = node;
+		}
+	});
+
+	assert.ok(composerPanelElement, 'expected .composer-panel element');
+	assert.ok(
+		getStaticClassValue(composerPanelElement).split(/\s+/).includes('dark'),
+		'expected .composer-panel to include dark class so dark: contrast tokens match its always-dark surface in light mode'
+	);
+
+	const expectedGroups = [
+		{
+			label: 'Calendar view',
+			buttons: [
+				{ text: 'Month', expr: "calendarView === 'month'" },
+				{ text: 'Week', expr: "calendarView === 'week'" },
+				{ text: 'Day', expr: "calendarView === 'day'" },
+				{ text: 'Upcoming', expr: "calendarView === 'upcoming'" }
+			]
+		},
+		{
+			label: 'Content library filter',
+			buttons: [
+				{ text: 'All', expr: "contentLibraryFilter === 'all'" },
+				{ text: 'Unused', expr: "contentLibraryFilter === 'unused'" },
+				{ text: 'Scheduled', expr: "contentLibraryFilter === 'scheduled'" },
+				{ text: 'Posted', expr: "contentLibraryFilter === 'posted'" }
+			]
+		}
+	];
+
+	for (const expected of expectedGroups) {
+		const groupNode = toggleGroups.get(expected.label);
+		assert.ok(groupNode, `expected role="group" container with aria-label="${expected.label}"`);
+		/** @type {any[]} */
+		const buttons = [];
+		walkTemplate(groupNode.fragment, (child) => {
+			if (child.type === 'RegularElement' && child.name === 'button') {
+				buttons.push(child);
+			}
+		});
+		assert.equal(
+			buttons.length,
+			expected.buttons.length,
+			`expected ${expected.buttons.length} buttons inside "${expected.label}" group`
+		);
+		expected.buttons.forEach((btnSpec, idx) => {
+			const buttonNode = buttons[idx];
+			const buttonText = source.slice(buttonNode.start, buttonNode.end);
+			assert.ok(
+				buttonText.includes(btnSpec.text),
+				`expected button ${idx} in "${expected.label}" to contain "${btnSpec.text}"`
+			);
+			const pressedExpr = getExpressionAttrText(getAttr(buttonNode, 'aria-pressed'));
+			assert.equal(
+				pressedExpr,
+				btnSpec.expr,
+				`expected "${btnSpec.text}" button to bind aria-pressed={${btnSpec.expr}}`
+			);
+		});
+	}
+});
+
+test('Playwright verifies segmented toggle aria-pressed states and >= 4.5:1 contrast across light and dark themes', async (t) => {
+	const browser = await launchBrowserOrSkip(t);
+	if (!browser) return;
+
+	const svgPoster =
+		'data:image/svg+xml;utf8,' +
+		encodeURIComponent(
+			'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="800" viewBox="0 0 640 800"><rect width="640" height="800" fill="#0f172a"/><rect x="64" y="96" width="512" height="608" fill="#2dd4bf"/></svg>'
+		);
+
+	const slug = 'tempe-bicycle-action-group';
+	const groupFixture = {
+		id: 'group-tbag',
+		slug,
+		name: 'Tempe Bicycle Action Group',
+		city: 'Tempe',
+		state_region: 'AZ',
+		country: 'US',
+		logo_url: svgPoster
+	};
+
+	const todayNineAm = new Date();
+	todayNineAm.setHours(9, 0, 0, 0);
+
+	const state = {
+		connected: true,
+		allowSyncComments: false,
+		comments: /** @type {any[]} */ ([]),
+		posts: [
+			{
+				id: 'post-publishing-story',
+				status: 'publishing',
+				post_target: 'story',
+				platforms: ['instagram'],
+				caption: 'Publishing now: morning Tempe bike lane story update.',
+				scheduled_for: todayNineAm.toISOString(),
+				media: [{ url: svgPoster, file_name: 'story.png', mime_type: 'image/png' }],
+				created_at: todayNineAm.toISOString()
+			},
+			{
+				id: 'post-draft-page',
+				status: 'draft',
+				post_target: 'page',
+				platforms: ['facebook'],
+				caption: 'Saved page post draft for contrast verification.',
+				media: [{ url: svgPoster, file_name: 'page.png', mime_type: 'image/png' }],
+				created_at: todayNineAm.toISOString()
+			}
+		],
+		library: [
+			{
+				id: 'lib-story-1',
+				post_target: 'story',
+				caption: 'Story library graphic for contrast check.',
+				media: [{ url: svgPoster, file_name: 'lib-story.png', mime_type: 'image/png' }],
+				usage: { usage_count: 0 }
+			},
+			{
+				id: 'lib-page-1',
+				post_target: 'page',
+				caption: 'Page library graphic for contrast check.',
+				media: [{ url: svgPoster, file_name: 'lib-page.png', mime_type: 'image/png' }],
+				usage: { usage_count: 1, scheduled: true }
+			}
+		]
+	};
+
+	/** @type {Record<string, string>} */
+	const virtualModules = {
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.location?.href || 'http://127.0.0.1/groups/${slug}/manage/social');
+				},
+				data: {},
+				state: {},
+				error: null
+			};
+		`,
+		'$app/env': `
+			export const browser = true;
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/environment': `
+			export const browser = true;
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/env/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$env/static/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$app/navigation': `
+			export async function goto() {}
+			export function afterNavigate() {}
+			export function beforeNavigate() {}
+			export function onNavigate() {}
+			export function replaceState() {}
+			export function pushState() {}
+			export async function invalidate() {}
+			export async function invalidateAll() {}
+			export async function refreshAll() {}
+		`,
+		'$app/forms': `
+			export function enhance() {
+				return { destroy() {} };
+			}
+		`,
+		'virtual:social-studio-contrast-entry': `
+			import { flushSync, mount } from 'svelte';
+			import '/src/app.css';
+			import SocialManagePage from '/src/routes/groups/[slug]/manage/social/+page.svelte';
+
+			const root = document.getElementById('app');
+			root.innerHTML = '<div class="app-shell"><main id="main-content" class="mx-auto min-w-0 max-w-6xl px-4 py-6"></main></div>';
+			const main = root.querySelector('main');
+			flushSync(() => {
+				mount(SocialManagePage, {
+					target: main,
+					props: {
+						data: window.__SOCIAL_PAGE_DATA
+					}
+				});
+			});
+			window.__SOCIAL_HARNESS_READY = true;
+		`
+	};
+
+	const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'social-studio-contrast-vite-'));
+	/** @type {any} */
+	let buildResult;
+	try {
+		buildResult = await buildVite({
+			root: repoRoot,
+			cacheDir,
+			configFile: false,
+			logLevel: 'error',
+			resolve: {
+				alias: {
+					'#lib': path.resolve(repoRoot, 'src/lib')
+				}
+			},
+			plugins: [
+				{
+					name: 'social-studio-contrast-virtual',
+					resolveId(id) {
+						if (id in virtualModules) return `\0${id}`;
+						return null;
+					},
+					load(id) {
+						if (id.startsWith('\0')) {
+							const key = id.slice(1);
+							if (key in virtualModules) return virtualModules[key];
+						}
+						return null;
+					}
+				},
+				svelte({ preprocess: vitePreprocess() }),
+				tailwindcss()
+			],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				assetsInlineLimit: 0,
+				rollupOptions: {
+					input: 'virtual:social-studio-contrast-entry',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'bundle.js',
+						assetFileNames: 'bundle[extname]'
+					}
+				}
+			}
+		});
+	} finally {
+		fs.rmSync(cacheDir, { recursive: true, force: true });
+	}
+
+	const outputs = Array.isArray(buildResult) ? buildResult[0].output : buildResult.output;
+	const jsChunk = outputs.find(
+		(/** @type {any} */ item) => item.type === 'chunk' && item.fileName === 'bundle.js'
+	);
+	const cssAssets = outputs.filter(
+		(/** @type {any} */ item) => item.type === 'asset' && String(item.fileName).endsWith('.css')
+	);
+	assert.ok(jsChunk, 'expected compiled client bundle.js');
+
+	const pageDataJson = JSON.stringify({
+		group: groupFixture,
+		can_manage_social: true,
+		is_claimed: true,
+		session_user_id: 'owner-1'
+	});
+
+	const server = http.createServer(async (req, res) => {
+		const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+		const method = req.method || 'GET';
+
+		if (reqUrl.pathname === '/bundle.js') {
+			res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+			res.end(jsChunk.code);
+			return;
+		}
+		if (reqUrl.pathname === '/bundle.css') {
+			res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
+			res.end(cssAssets.map((/** @type {any} */ asset) => String(asset.source)).join('\n'));
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social` && method === 'GET') {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(
+				JSON.stringify({
+					data: {
+						group: groupFixture,
+						accounts: state.connected
+							? [
+									{
+										platform: 'facebook',
+										status: 'active',
+										account_name: 'Tempe Bicycle Action Group Page'
+									},
+									{
+										platform: 'instagram',
+										status: 'active',
+										username: 'biketempe'
+									}
+								]
+							: [],
+						pending_connections: []
+					}
+				})
+			);
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/posts` && method === 'GET') {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: state.posts }));
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/library` && method === 'GET') {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: state.library }));
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/comments` && method === 'GET') {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(
+				JSON.stringify({
+					data: {
+						comments: state.comments,
+						pagination: { offset: 0, limit: 20, total: state.comments.length }
+					}
+				})
+			);
+			return;
+		}
+		if (reqUrl.pathname === `/api/groups/${slug}/social/comments/sync` && method === 'POST') {
+			if (state.allowSyncComments) {
+				state.comments = [
+					{
+						id: 'comment-1',
+						platform: 'facebook',
+						post_id: 'post-publishing-story',
+						author_name: 'Rider One',
+						body: 'See you at the Saturday ride!',
+						commented_at: todayNineAm.toISOString(),
+						replies: []
+					},
+					{
+						id: 'comment-2',
+						platform: 'instagram',
+						post_id: 'post-publishing-story',
+						author_name: 'Rider Two',
+						body: 'Bringing lights and snacks.',
+						commented_at: todayNineAm.toISOString(),
+						replies: []
+					}
+				];
+			}
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ data: { summary: [] } }));
+			return;
+		}
+
+		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+		res.end(`<!doctype html>
+<html lang="en" data-theme="3fp">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<link rel="stylesheet" href="/bundle.css" />
+	</head>
+	<body>
+		<div id="app"></div>
+		<script>window.__SOCIAL_PAGE_DATA = ${pageDataJson};</script>
+		<script type="module" src="/bundle.js"></script>
+	</body>
+</html>`);
+	});
+
+	await new Promise((resolveListen) => {
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined));
+	});
+	const address = server.address();
+	const port = typeof address === 'object' && address ? address.port : 0;
+	const origin = `http://127.0.0.1:${port}`;
+	const screenshotDir = process.env.SOCIAL_STUDIO_CONTRAST_SCREENSHOT_DIR || '';
+	if (screenshotDir) {
+		fs.mkdirSync(screenshotDir, { recursive: true });
+	}
+
+	try {
+		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		const page = await context.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		page.on('pageerror', (err) => pageErrors.push(err.message));
+
+		/**
+		 * Measures WCAG 2.1 contrast ratio for an element's foreground color against
+		 * the composited stack of its own and ancestor background colors.
+		 * @param {import('playwright').Locator} locator
+		 * @param {string} label
+		 */
+		async function assertContrastAtLeast45(locator, label) {
+			const metrics = await locator.evaluate((el) => {
+				const canvas = document.createElement('canvas');
+				canvas.width = 1;
+				canvas.height = 1;
+				const ctx = canvas.getContext('2d', { willReadFrequently: true });
+				if (!ctx) throw new Error('Could not acquire 2d canvas context');
+
+				const toRgba = (cssColor) => {
+					ctx.clearRect(0, 0, 1, 1);
+					ctx.fillStyle = 'rgba(0, 0, 0, 0)';
+					ctx.fillStyle = cssColor;
+					ctx.fillRect(0, 0, 1, 1);
+					const data = ctx.getImageData(0, 0, 1, 1).data;
+					return [data[0], data[1], data[2], data[3] / 255];
+				};
+
+				const compositeOver = (fg, bg) => {
+					const a = fg[3];
+					return [
+						fg[0] * a + bg[0] * (1 - a),
+						fg[1] * a + bg[1] * (1 - a),
+						fg[2] * a + bg[2] * (1 - a),
+						1
+					];
+				};
+
+				const linearize = (channel) => {
+					const s = channel / 255;
+					return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+				};
+
+				const contrastRatio = (fg, bg) => {
+					const lumFg =
+						0.2126 * linearize(fg[0]) + 0.7152 * linearize(fg[1]) + 0.0722 * linearize(fg[2]);
+					const lumBg =
+						0.2126 * linearize(bg[0]) + 0.7152 * linearize(bg[1]) + 0.0722 * linearize(bg[2]);
+					const lighter = Math.max(lumFg, lumBg);
+					const darker = Math.min(lumFg, lumBg);
+					return (lighter + 0.05) / (darker + 0.05);
+				};
+
+				/** @type {Element[]} */
+				const chain = [];
+				/** @type {Element | null} */
+				let current = el;
+				while (current) {
+					chain.push(current);
+					current = current.parentElement;
+				}
+				chain.reverse();
+
+				let bgRgba = toRgba(getComputedStyle(document.documentElement).backgroundColor);
+				if (bgRgba[3] < 0.01) {
+					bgRgba = document.documentElement.classList.contains('dark')
+						? [18, 18, 18, 1]
+						: [255, 255, 255, 1];
+				}
+				for (const node of chain) {
+					const nodeBg = toRgba(getComputedStyle(node).backgroundColor);
+					if (nodeBg[3] > 0.001) {
+						bgRgba = compositeOver(nodeBg, bgRgba);
+					}
+				}
+
+				const fgColor = getComputedStyle(el).color;
+				const fgRgba = compositeOver(toRgba(fgColor), bgRgba);
+				return {
+					color: fgColor,
+					bgRgba: bgRgba.slice(0, 3).map((v) => Math.round(v)),
+					fgRgba: fgRgba.slice(0, 3).map((v) => Math.round(v)),
+					ratio: contrastRatio(fgRgba, bgRgba)
+				};
+			});
+
+			assert.ok(
+				metrics.ratio >= 4.5,
+				`Expected ${label} contrast >= 4.5:1, got ${metrics.ratio.toFixed(2)}:1 (fg rgb(${metrics.fgRgba.join(',')}) on bg rgb(${metrics.bgRgba.join(',')}))`
+			);
+		}
+
+		await page.goto(`${origin}/groups/${slug}/manage/social`, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() => Reflect.get(window, '__SOCIAL_HARNESS_READY') === true);
+		await page.getByRole('heading', { name: 'Content Calendar' }).waitFor();
+
+		// Verify Calendar view segmented toggle group and aria-pressed transitions
+		const calendarGroup = page.getByRole('group', { name: 'Calendar view' });
+		const calendarNames = ['Month', 'Week', 'Day', 'Upcoming'];
+		for (const activeName of calendarNames) {
+			await calendarGroup.getByRole('button', { name: activeName, exact: true }).click();
+			for (const name of calendarNames) {
+				const btn = calendarGroup.getByRole('button', { name, exact: true });
+				assert.equal(
+					await btn.getAttribute('aria-pressed'),
+					name === activeName ? 'true' : 'false',
+					`Calendar view "${name}" aria-pressed after selecting "${activeName}"`
+				);
+			}
+		}
+		await calendarGroup.getByRole('button', { name: 'Month', exact: true }).click();
+
+		// Verify Content library filter segmented toggle group and aria-pressed transitions
+		const libraryGroup = page.getByRole('group', { name: 'Content library filter' });
+		const libraryNames = ['All', 'Unused', 'Scheduled', 'Posted'];
+		for (const activeName of libraryNames) {
+			await libraryGroup.getByRole('button', { name: activeName, exact: true }).click();
+			for (const name of libraryNames) {
+				const btn = libraryGroup.getByRole('button', { name, exact: true });
+				assert.equal(
+					await btn.getAttribute('aria-pressed'),
+					name === activeName ? 'true' : 'false',
+					`Content library filter "${name}" aria-pressed after selecting "${activeName}"`
+				);
+			}
+		}
+		await libraryGroup.getByRole('button', { name: 'All', exact: true }).click();
+
+		/**
+		 * Finish all finite CSS transitions and keyframe animations so computed styles
+		 * and screenshots reflect settled states.
+		 */
+		async function finishFiniteAnimations() {
+			await page.evaluate(async () => {
+				await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+				for (const animation of document.getAnimations()) {
+					const timing = animation.effect?.getComputedTiming?.();
+					if (animation instanceof CSSTransition || (timing && Number.isFinite(timing.endTime))) {
+						animation.finish();
+					}
+				}
+				await new Promise((r) => requestAnimationFrame(r));
+			});
+		}
+
+		/**
+		 * @param {'light' | 'dark'} mode
+		 */
+		async function setTheme(mode) {
+			await page.evaluate((nextMode) => {
+				document.documentElement.classList.toggle('dark', nextMode === 'dark');
+			}, mode);
+			await finishFiniteAnimations();
+		}
+
+		// Verify contrast in light and dark themes across all connected workspace elements
+		for (const theme of /** @type {const} */ (['light', 'dark'])) {
+			await setTheme(theme);
+
+			// Publishing status pill in Month calendar
+			const publishingPill = page
+				.locator('button.social-calendar-post-btn', { hasText: 'Publishing now:' })
+				.filter({ visible: true })
+				.first();
+			await publishingPill.waitFor();
+			await assertContrastAtLeast45(publishingPill, `${theme} publishing status pill`);
+
+			// Content Library Story & Page badges (bg-surface-50-950)
+			const storyLibBadge = page
+				.locator('.card', { hasText: 'Story library graphic for contrast check.' })
+				.locator('span', { hasText: /^Story$/ })
+				.first();
+			await assertContrastAtLeast45(storyLibBadge, `${theme} library Story badge`);
+
+			const pageLibBadge = page
+				.locator('.card', { hasText: 'Page library graphic for contrast check.' })
+				.locator('span', { hasText: /^Page$/ })
+				.first();
+			await assertContrastAtLeast45(pageLibBadge, `${theme} library Page badge`);
+
+			// Comments header empty status copy and .comments-empty icon, heading & copy
+			const commentsHeaderCopy = page.locator('.comments-header p').first();
+			await assertContrastAtLeast45(commentsHeaderCopy, `${theme} comments header empty copy`);
+
+			const commentsEmptyIcon = page.locator('.comments-empty .empty-icon svg').first();
+			await assertContrastAtLeast45(commentsEmptyIcon, `${theme} comments empty icon`);
+
+			const commentsEmptyHeading = page.locator('.comments-empty h4').first();
+			await assertContrastAtLeast45(commentsEmptyHeading, `${theme} comments empty heading`);
+
+			const commentsEmptyCopy = page.locator('.comments-empty p').first();
+			await assertContrastAtLeast45(commentsEmptyCopy, `${theme} comments empty copy`);
+
+			if (screenshotDir) {
+				await finishFiniteAnimations();
+				await page.screenshot({
+					path: path.join(screenshotDir, `social-studio-contrast-${theme}.png`),
+					fullPage: true
+				});
+			}
+
+			// Open composer modal to verify active Post Type toggle & preview header badges
+			await page.getByRole('button', { name: 'Schedule Content' }).click();
+			const composerDialog = page.locator('dialog.composer-dialog[open]');
+			await composerDialog.waitFor();
+
+			const postTypeGroup = composerDialog.getByRole('group', { name: 'Post Type' });
+			const pageToggle = postTypeGroup.getByRole('button', { name: 'Page', exact: true });
+			const storyToggle = postTypeGroup.getByRole('button', { name: 'Story', exact: true });
+
+			await pageToggle.click();
+			await finishFiniteAnimations();
+			assert.equal(await pageToggle.getAttribute('aria-pressed'), 'true');
+			await assertContrastAtLeast45(pageToggle, `${theme} active Post Type Page toggle`);
+			const previewPageBadge = composerDialog
+				.locator('.composer-preview__header span', { hasText: /^Page$/ })
+				.first();
+			await assertContrastAtLeast45(previewPageBadge, `${theme} composer preview Page badge`);
+
+			await storyToggle.click();
+			await finishFiniteAnimations();
+			assert.equal(await storyToggle.getAttribute('aria-pressed'), 'true');
+			await assertContrastAtLeast45(storyToggle, `${theme} active Post Type Story toggle`);
+			const previewStoryBadge = composerDialog
+				.locator('.composer-preview__header span', { hasText: /^Story$/ })
+				.first();
+			await assertContrastAtLeast45(previewStoryBadge, `${theme} composer preview Story badge`);
+
+			if (screenshotDir) {
+				await page.screenshot({
+					path: path.join(screenshotDir, `social-studio-composer-contrast-${theme}.png`)
+				});
+			}
+
+			await pageToggle.click();
+			await composerDialog.locator('button.composer-close-btn').click();
+			await composerDialog.waitFor({ state: 'hidden' });
+		}
+
+		// Sync comments to populate comments header page-range spans and verify in both themes
+		state.allowSyncComments = true;
+		await page.getByRole('button', { name: 'Sync Comments Now' }).click();
+		await page.locator('.comments-header p', { hasText: 'Showing' }).waitFor();
+		for (const theme of /** @type {const} */ (['light', 'dark'])) {
+			await setTheme(theme);
+
+			const commentsHeaderCopy = page.locator('.comments-header p').first();
+			await assertContrastAtLeast45(commentsHeaderCopy, `${theme} comments header populated copy`);
+			const rangeSpans = commentsHeaderCopy.locator('span');
+			assert.equal(await rangeSpans.count(), 2, 'expected two page-range spans in Comments header');
+			await assertContrastAtLeast45(rangeSpans.nth(0), `${theme} comments header range span`);
+			await assertContrastAtLeast45(rangeSpans.nth(1), `${theme} comments header total span`);
+		}
+
+		// Disconnected view: verify saved posts & saved library items badges on bg-surface-100-900
+		state.connected = false;
+		await page.goto(`${origin}/groups/${slug}/manage/social`, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() => Reflect.get(window, '__SOCIAL_HARNESS_READY') === true);
+		const savedDetails = page.locator('details', { hasText: 'Saved posts' }).first();
+		await savedDetails.locator('summary').click();
+
+		for (const theme of /** @type {const} */ (['light', 'dark'])) {
+			await setTheme(theme);
+
+			const savedPostStoryBadge = savedDetails
+				.locator('.card', { hasText: 'Publishing now: morning Tempe bike lane story update.' })
+				.locator('span', { hasText: /^Story$/ })
+				.first();
+			await assertContrastAtLeast45(savedPostStoryBadge, `${theme} saved post Story badge`);
+
+			const savedPostPageBadge = savedDetails
+				.locator('.card', { hasText: 'Saved page post draft for contrast verification.' })
+				.locator('span', { hasText: /^Page$/ })
+				.first();
+			await assertContrastAtLeast45(savedPostPageBadge, `${theme} saved post Page badge`);
+
+			const savedLibStoryBadge = savedDetails
+				.locator('.card', { hasText: 'Story library graphic for contrast check.' })
+				.locator('span', { hasText: /^Story$/ })
+				.first();
+			await assertContrastAtLeast45(savedLibStoryBadge, `${theme} saved library Story badge`);
+
+			const savedLibPageBadge = savedDetails
+				.locator('.card', { hasText: 'Page library graphic for contrast check.' })
+				.locator('span', { hasText: /^Page$/ })
+				.first();
+			await assertContrastAtLeast45(savedLibPageBadge, `${theme} saved library Page badge`);
+		}
+
+		assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
+		await context.close();
+	} finally {
+		server.closeAllConnections?.();
+		await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
+		await browser.close();
+	}
+});
