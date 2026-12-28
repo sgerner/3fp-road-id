@@ -125,7 +125,8 @@ before(async () => {
 					}
 
 					const result = await globalThis.__APPLY_MOCK_ACTION(payload);
-					const update = async () => {
+					const update = async ({ reset = true } = {}) => {
+						if (reset && result.type === 'success') formElement.reset();
 						await globalThis.__FLUSH_MOCK_DATA();
 					};
 					if (typeof callback === 'function') {
@@ -537,6 +538,13 @@ test('admin ride import gates non-dry-run click and Enter submits behind Confirm
 		const postLogAfterDryRun = await getPostLog(page);
 		assert.equal(postLogAfterDryRun.length, 1);
 		assert.equal(postLogAfterDryRun[0].payload.dryRun, 'on');
+		await submitBtn.and(page.locator(':enabled')).waitFor();
+		assert.equal(
+			await dryRunCheckbox.isChecked(),
+			true,
+			'Dry run must stay checked after a preview'
+		);
+		assert.equal(await createdByInput.inputValue(), DEFAULT_USER_ID);
 
 		// 2. Empty JSON pass-through even when dryRun is unchecked -> server returns "JSON is required."
 		await dryRunCheckbox.uncheck();

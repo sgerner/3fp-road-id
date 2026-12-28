@@ -39,7 +39,7 @@
 		},
 		{
 			label: 'Created by user ID',
-			value: pendingImport.createdByUserId || values.createdByUserId || '(default)'
+			value: pendingImport.createdByUserId || data.initialValues.createdByUserId || '(default)'
 		}
 	]);
 
@@ -99,9 +99,12 @@
 		const resolvePending = pendingConfirmResolve;
 		pendingConfirmResolve = null;
 		isSubmitting = true;
-		return async (/** @type {{ update: () => Promise<void> }} */ { update }) => {
+		return async (
+			/** @type {{ update: (options?: { reset?: boolean }) => Promise<void> }} */ { update }
+		) => {
 			try {
-				await update();
+				// A form reset would untick "Dry run only" after a preview.
+				await update({ reset: false });
 			} finally {
 				isSubmitting = false;
 				resolvePending?.();

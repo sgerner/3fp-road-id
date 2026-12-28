@@ -16,16 +16,13 @@ const MIN_TOUCH_TARGET_PX = 44;
 const DESKTOP_CELL_HEIGHT_PX = 128;
 const MIN_WCAG_AA_CONTRAST = 4.5;
 
-const FUTURE_YEAR = new Date().getUTCFullYear() + 1;
+const NEXT_YEAR = new Date().getUTCFullYear() + 1;
+// The contrast test needs a June grid that ends with July days, so skip years where June 30 is a Saturday.
+const FUTURE_YEAR =
+	new Date(Date.UTC(NEXT_YEAR, 5, 30)).getUTCDay() === 6 ? NEXT_YEAR + 1 : NEXT_YEAR;
 const FUTURE_MONTH = '06';
 const FUTURE_MONTH_PARAM = `${FUTURE_YEAR}-${FUTURE_MONTH}`;
-const JUNE_HAS_TRAILING_OUT_OF_MONTH = new Date(Date.UTC(FUTURE_YEAR, 5, 30)).getUTCDay() !== 6;
-const CONTRAST_MONTH_PARAM = JUNE_HAS_TRAILING_OUT_OF_MONTH
-	? FUTURE_MONTH_PARAM
-	: `${FUTURE_YEAR}-07`;
-const OUT_OF_MONTH_EVENT_DATE = JUNE_HAS_TRAILING_OUT_OF_MONTH
-	? `${FUTURE_YEAR}-07-01`
-	: `${FUTURE_YEAR}-08-01`;
+const OUT_OF_MONTH_EVENT_DATE = `${FUTURE_YEAR}-07-01`;
 
 /** @type {{ origin: string, close: () => Promise<void> } | null} */
 let calendarHarness = null;
@@ -755,8 +752,8 @@ test('calendars (/ride and /volunteer) render out-of-month cells at full opacity
 	if (!browser) return;
 
 	const routes = [
-		{ name: 'ride', path: `/ride?view=calendar&month=${CONTRAST_MONTH_PARAM}` },
-		{ name: 'volunteer', path: `/volunteer?view=calendar&month=${CONTRAST_MONTH_PARAM}` }
+		{ name: 'ride', path: `/ride?view=calendar&month=${FUTURE_MONTH_PARAM}` },
+		{ name: 'volunteer', path: `/volunteer?view=calendar&month=${FUTURE_MONTH_PARAM}` }
 	];
 
 	for (const route of routes) {
