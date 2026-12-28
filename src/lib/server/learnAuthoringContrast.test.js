@@ -260,6 +260,90 @@ async function setColorMode(page, dark) {
 	}, dark);
 }
 
+/**
+ * Measures an element's border contrast against its surface container background (e.g. bg-surface-900).
+ *
+ * @param {import('playwright').Locator} controlLocator
+ * @param {import('playwright').Locator} cardLocator
+ */
+async function measureControlBorderContrast(controlLocator, cardLocator) {
+	const cardHandle = await cardLocator.elementHandle();
+	if (!cardHandle) return null;
+	try {
+		return await controlLocator.evaluate((control, card) => {
+			if (!card) return null;
+
+			const canvas = document.createElement('canvas');
+			canvas.width = 1;
+			canvas.height = 1;
+			const ctx = canvas.getContext('2d', { willReadFrequently: true });
+			if (!ctx) throw new Error('Could not acquire 2d canvas context');
+
+			/** @param {string} cssColor @returns {[number, number, number, number]} */
+			const toRgba = (cssColor) => {
+				ctx.clearRect(0, 0, 1, 1);
+				ctx.fillStyle = 'rgba(0, 0, 0, 0)';
+				ctx.fillStyle = cssColor;
+				ctx.fillRect(0, 0, 1, 1);
+				const data = ctx.getImageData(0, 0, 1, 1).data;
+				return [data[0], data[1], data[2], data[3] / 255];
+			};
+
+			/**
+			 * @param {[number, number, number, number]} top
+			 * @param {[number, number, number, number]} bottom
+			 * @returns {[number, number, number, number]}
+			 */
+			const compositeOver = (top, bottom) => {
+				const a = top[3];
+				if (a >= 0.999) return [top[0], top[1], top[2], 1];
+				if (a <= 0.001) return bottom;
+				return [
+					Math.round(top[0] * a + bottom[0] * (1 - a)),
+					Math.round(top[1] * a + bottom[1] * (1 - a)),
+					Math.round(top[2] * a + bottom[2] * (1 - a)),
+					1
+				];
+			};
+
+			/** @param {number} channel */
+			const linearize = (channel) => {
+				const s = channel / 255;
+				return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+			};
+
+			/**
+			 * @param {[number, number, number, number]} fg
+			 * @param {[number, number, number, number]} bg
+			 */
+			const contrastRatio = (fg, bg) => {
+				const lumFg =
+					0.2126 * linearize(fg[0]) + 0.7152 * linearize(fg[1]) + 0.0722 * linearize(fg[2]);
+				const lumBg =
+					0.2126 * linearize(bg[0]) + 0.7152 * linearize(bg[1]) + 0.0722 * linearize(bg[2]);
+				const lighter = Math.max(lumFg, lumBg);
+				const darker = Math.min(lumFg, lumBg);
+				return (lighter + 0.05) / (darker + 0.05);
+			};
+
+			const cardBg = toRgba(getComputedStyle(card).backgroundColor);
+			const style = getComputedStyle(control);
+			const borderColor = style.borderTopColor;
+			const borderRgba = compositeOver(toRgba(borderColor), cardBg);
+
+			return {
+				borderColor,
+				borderWidth: style.borderTopWidth,
+				backgroundColor: style.backgroundColor,
+				cardBackgroundColor: getComputedStyle(card).backgroundColor,
+				contrastRatio: contrastRatio(borderRgba, cardBg)
+			};
+		}, cardHandle);
+	} finally {
+		await cardHandle.dispose();
+	}
+}
+
 before(async () => {
 	const clientCacheDir = mkdtempSync(join(tmpdir(), 'learn-authoring-contrast-vite-'));
 
@@ -864,90 +948,6 @@ test('LearnWritingAssistant alt-text audit isolates role="status" and maintains 
 	const context = await browser.newContext({ viewport: { width: 1280, height: 1200 } });
 	const page = await context.newPage();
 
-	/**
-	 * Measures an element's border contrast against its proposal card background (bg-surface-900).
-	 *
-	 * @param {import('playwright').Locator} controlLocator
-	 * @param {import('playwright').Locator} cardLocator
-	 */
-	async function measureControlBorderContrast(controlLocator, cardLocator) {
-		const cardHandle = await cardLocator.elementHandle();
-		if (!cardHandle) return null;
-		try {
-			return await controlLocator.evaluate((control, card) => {
-				if (!card) return null;
-
-				const canvas = document.createElement('canvas');
-				canvas.width = 1;
-				canvas.height = 1;
-				const ctx = canvas.getContext('2d', { willReadFrequently: true });
-				if (!ctx) throw new Error('Could not acquire 2d canvas context');
-
-				/** @param {string} cssColor @returns {[number, number, number, number]} */
-				const toRgba = (cssColor) => {
-					ctx.clearRect(0, 0, 1, 1);
-					ctx.fillStyle = 'rgba(0, 0, 0, 0)';
-					ctx.fillStyle = cssColor;
-					ctx.fillRect(0, 0, 1, 1);
-					const data = ctx.getImageData(0, 0, 1, 1).data;
-					return [data[0], data[1], data[2], data[3] / 255];
-				};
-
-				/**
-				 * @param {[number, number, number, number]} top
-				 * @param {[number, number, number, number]} bottom
-				 * @returns {[number, number, number, number]}
-				 */
-				const compositeOver = (top, bottom) => {
-					const a = top[3];
-					if (a >= 0.999) return [top[0], top[1], top[2], 1];
-					if (a <= 0.001) return bottom;
-					return [
-						Math.round(top[0] * a + bottom[0] * (1 - a)),
-						Math.round(top[1] * a + bottom[1] * (1 - a)),
-						Math.round(top[2] * a + bottom[2] * (1 - a)),
-						1
-					];
-				};
-
-				/** @param {number} channel */
-				const linearize = (channel) => {
-					const s = channel / 255;
-					return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-				};
-
-				/**
-				 * @param {[number, number, number, number]} fg
-				 * @param {[number, number, number, number]} bg
-				 */
-				const contrastRatio = (fg, bg) => {
-					const lumFg =
-						0.2126 * linearize(fg[0]) + 0.7152 * linearize(fg[1]) + 0.0722 * linearize(fg[2]);
-					const lumBg =
-						0.2126 * linearize(bg[0]) + 0.7152 * linearize(bg[1]) + 0.0722 * linearize(bg[2]);
-					const lighter = Math.max(lumFg, lumBg);
-					const darker = Math.min(lumFg, lumBg);
-					return (lighter + 0.05) / (darker + 0.05);
-				};
-
-				const cardBg = toRgba(getComputedStyle(card).backgroundColor);
-				const style = getComputedStyle(control);
-				const borderColor = style.borderTopColor;
-				const borderRgba = compositeOver(toRgba(borderColor), cardBg);
-
-				return {
-					borderColor,
-					borderWidth: style.borderTopWidth,
-					backgroundColor: style.backgroundColor,
-					cardBackgroundColor: getComputedStyle(card).backgroundColor,
-					contrastRatio: contrastRatio(borderRgba, cardBg)
-				};
-			}, cardHandle);
-		} finally {
-			await cardHandle.dispose();
-		}
-	}
-
 	try {
 		await page.route('**/api/learn/ai', async (route) => {
 			const request = route.request();
@@ -1247,6 +1247,268 @@ test('LearnWritingAssistant alt-text audit isolates role="status" and maintains 
 		});
 		assert.equal(afterUndo.found, true, 'expected role="status" to announce undo result');
 		assert.equal(afterUndo.interactiveCount, 0);
+	} finally {
+		await context.close();
+	}
+});
+
+test('LearnMediaUploader forces dark color-scheme and meets contrast for preview dialog checkbox and pagination text in light and dark modes', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const sampleSvgDataUrl =
+		'data:image/svg+xml,' +
+		encodeURIComponent(
+			'<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="#334155"/></svg>'
+		);
+
+	const mediaAssets = Array.from({ length: 14 }, (_, idx) => ({
+		id: `asset-${idx + 1}`,
+		file_name: `lane-clearance-${idx + 1}.png`,
+		mime_type: 'image/png',
+		size_bytes: 24_576 + idx * 512,
+		public_url: `${sampleSvgDataUrl}#asset-${idx + 1}`,
+		alt_text: `Cyclist keeping three feet of clearance from parked cars (${idx + 1})`,
+		is_decorative: false,
+		created_at: '2026-04-01T12:00:00Z'
+	}));
+
+	const mediaData = {
+		user: { id: 'author-1', email: 'author@3fp.org' },
+		categories: [{ slug: 'safety', name: 'Safety' }],
+		subcategories: [],
+		learnMediaAvailable: true,
+		articleAssets: [],
+		recentAssets: mediaAssets,
+		archiveAssets: [],
+		initialValues: {
+			title: 'Door Zone Clearance',
+			summary: 'Keep clear of opening car doors.',
+			categoryName: 'Safety',
+			subcategorySlug: '',
+			bodyMarkdown: '## Lane Position\n\nRide at least three feet clear of parked cars.',
+			editorMode: 'wysiwyg'
+		}
+	};
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 1200 } });
+	const page = await context.newPage();
+
+	try {
+		await page.route('**/api/learn/assets', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ ok: true })
+			});
+		});
+
+		await page.goto(`${sharedHarness.origin}/learn/new`, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (window).__AUTHORING_CONTRAST_READY)
+		);
+		await page.evaluate(
+			async (payload) => {
+				await /** @type {any} */ (window).__mountLearnAuthoring(payload);
+			},
+			{ pathname: '/learn/new', data: mediaData, editing: false }
+		);
+
+		await page.locator('.learn-editor .toastui-editor.ww-mode .ProseMirror h2').waitFor({
+			state: 'visible',
+			timeout: 15_000
+		});
+
+		// Open the embedded LearnMediaUploader details panel
+		const mediaDetails = page.locator('details', {
+			hasText: 'Photos, files, and attachments'
+		});
+		await mediaDetails.locator('summary').click();
+
+		const uploaderSection = mediaDetails.locator('section').first();
+		await uploaderSection.waitFor({ state: 'visible', timeout: 5_000 });
+
+		const paginationSummary = uploaderSection.locator('p', { hasText: /^Showing 1–12 of 14$/ });
+		await paginationSummary.waitFor({ state: 'visible', timeout: 5_000 });
+
+		// Verify uploader <section> color-scheme and pagination summary text contrast in light & dark modes
+		for (const isDark of [false, true]) {
+			const modeLabel = isDark ? 'dark' : 'light';
+			await setColorMode(page, isDark);
+
+			const sectionColorScheme = await uploaderSection.evaluate(
+				(el) => getComputedStyle(el).colorScheme
+			);
+			assert.equal(
+				sectionColorScheme,
+				'dark',
+				`expected LearnMediaUploader <section> color-scheme to be dark in ${modeLabel} mode`
+			);
+
+			const paginationSelector = 'details section p.text-surface-300';
+			const report = await auditSelectors(page, [paginationSelector]);
+			const summarySample = await paginationSummary.evaluate((el) => {
+				const canvas = document.createElement('canvas');
+				canvas.width = 1;
+				canvas.height = 1;
+				const ctx = canvas.getContext('2d', { willReadFrequently: true });
+				if (!ctx) throw new Error('Could not acquire 2d canvas context');
+
+				/** @param {string} cssColor @returns {[number, number, number, number]} */
+				const toRgba = (cssColor) => {
+					ctx.clearRect(0, 0, 1, 1);
+					ctx.fillStyle = 'rgba(0, 0, 0, 0)';
+					ctx.fillStyle = cssColor;
+					ctx.fillRect(0, 0, 1, 1);
+					const data = ctx.getImageData(0, 0, 1, 1).data;
+					return [data[0], data[1], data[2], data[3] / 255];
+				};
+
+				/**
+				 * @param {[number, number, number, number]} top
+				 * @param {[number, number, number, number]} bottom
+				 * @returns {[number, number, number, number]}
+				 */
+				const compositeOver = (top, bottom) => {
+					const a = top[3];
+					if (a >= 0.999) return [top[0], top[1], top[2], 1];
+					if (a <= 0.001) return bottom;
+					return [
+						Math.round(top[0] * a + bottom[0] * (1 - a)),
+						Math.round(top[1] * a + bottom[1] * (1 - a)),
+						Math.round(top[2] * a + bottom[2] * (1 - a)),
+						1
+					];
+				};
+
+				/** @param {number} channel */
+				const linearize = (channel) => {
+					const s = channel / 255;
+					return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+				};
+
+				/** @type {Element[]} */
+				const chain = [];
+				/** @type {Element | null} */
+				let current = el;
+				while (current) {
+					chain.push(current);
+					current = current.parentElement;
+				}
+				/** @type {[number, number, number, number]} */
+				let bgRgba = [255, 255, 255, 1];
+				for (let i = chain.length - 1; i >= 0; i -= 1) {
+					const bg = getComputedStyle(chain[i]).backgroundColor;
+					if (!bg || bg === 'transparent') continue;
+					const rgba = toRgba(bg);
+					if (rgba[3] > 0.001) {
+						bgRgba = compositeOver(rgba, bgRgba);
+					}
+				}
+				const color = getComputedStyle(el).color;
+				const fgRgba = compositeOver(toRgba(color), bgRgba);
+				const lumFg =
+					0.2126 * linearize(fgRgba[0]) +
+					0.7152 * linearize(fgRgba[1]) +
+					0.0722 * linearize(fgRgba[2]);
+				const lumBg =
+					0.2126 * linearize(bgRgba[0]) +
+					0.7152 * linearize(bgRgba[1]) +
+					0.0722 * linearize(bgRgba[2]);
+				const lighter = Math.max(lumFg, lumBg);
+				const darker = Math.min(lumFg, lumBg);
+				return {
+					text: (el.textContent || '').trim(),
+					color,
+					backgroundColor: `rgb(${bgRgba[0]}, ${bgRgba[1]}, ${bgRgba[2]})`,
+					contrastRatio: (lighter + 0.05) / (darker + 0.05)
+				};
+			});
+
+			assert.equal(report.isDark, isDark);
+			assert.equal(summarySample.text, 'Showing 1–12 of 14');
+			assert.ok(
+				summarySample.contrastRatio >= 4.5,
+				`expected pagination range text contrast >= 4.5 in ${modeLabel} mode, got ${summarySample.contrastRatio.toFixed(2)} (${summarySample.color} on ${summarySample.backgroundColor})`
+			);
+		}
+
+		// Open preview dialog for the first image asset
+		await uploaderSection
+			.getByRole('button', { name: /Preview\s*,\s*lane-clearance-1\.png/i })
+			.click();
+
+		const previewDialog = page.locator('dialog[open][aria-label="Preview lane-clearance-1.png"]');
+		await previewDialog.waitFor({ state: 'visible', timeout: 5_000 });
+
+		const altPanelLocator = previewDialog.locator('.bg-surface-900:has(input[type="checkbox"])');
+		const decorativeCheckboxLocator = altPanelLocator.locator(
+			'label:has-text("Decorative image") input[type="checkbox"]'
+		);
+		await decorativeCheckboxLocator.waitFor({ state: 'visible', timeout: 5_000 });
+
+		for (const isDark of [false, true]) {
+			const modeLabel = isDark ? 'dark' : 'light';
+			await setColorMode(page, isDark);
+
+			const dialogColorScheme = await previewDialog.evaluate(
+				(el) => getComputedStyle(el).colorScheme
+			);
+			assert.equal(
+				dialogColorScheme,
+				'dark',
+				`expected LearnMediaUploader preview <dialog> color-scheme to be dark in ${modeLabel} mode`
+			);
+
+			// 1. Unchecked resting state
+			if (await decorativeCheckboxLocator.isChecked()) {
+				await decorativeCheckboxLocator.uncheck();
+			}
+			await page.evaluate(() => {
+				if (document.activeElement instanceof HTMLElement) {
+					document.activeElement.blur();
+				}
+			});
+			const uncheckedResting = await measureControlBorderContrast(
+				decorativeCheckboxLocator,
+				altPanelLocator
+			);
+			assert.ok(uncheckedResting, `expected unchecked decorative checkbox in ${modeLabel} mode`);
+			assert.ok(
+				uncheckedResting.contrastRatio >= 3,
+				`expected unchecked decorative checkbox border contrast >= 3.0 in ${modeLabel} mode, got ${uncheckedResting.contrastRatio.toFixed(2)} (${uncheckedResting.borderColor} on ${uncheckedResting.cardBackgroundColor})`
+			);
+
+			// 2. Checked resting state
+			await decorativeCheckboxLocator.check();
+			await page.evaluate(() => {
+				if (document.activeElement instanceof HTMLElement) {
+					document.activeElement.blur();
+				}
+			});
+			const checkedResting = await measureControlBorderContrast(
+				decorativeCheckboxLocator,
+				altPanelLocator
+			);
+			assert.ok(checkedResting, `expected checked decorative checkbox in ${modeLabel} mode`);
+			assert.ok(
+				checkedResting.contrastRatio >= 3,
+				`expected checked decorative checkbox border contrast >= 3.0 in ${modeLabel} mode, got ${checkedResting.contrastRatio.toFixed(2)} (${checkedResting.borderColor} on ${checkedResting.cardBackgroundColor})`
+			);
+
+			// 3. Focused state (unchecked and focused)
+			await decorativeCheckboxLocator.uncheck();
+			await decorativeCheckboxLocator.focus();
+			const focused = await measureControlBorderContrast(
+				decorativeCheckboxLocator,
+				altPanelLocator
+			);
+			assert.ok(focused, `expected focused decorative checkbox in ${modeLabel} mode`);
+			assert.ok(
+				focused.contrastRatio >= 3,
+				`expected focused decorative checkbox border contrast >= 3.0 in ${modeLabel} mode, got ${focused.contrastRatio.toFixed(2)} (${focused.borderColor} on ${focused.cardBackgroundColor})`
+			);
+		}
 	} finally {
 		await context.close();
 	}
