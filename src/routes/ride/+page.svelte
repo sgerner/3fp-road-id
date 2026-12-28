@@ -1663,7 +1663,7 @@
 							<div
 								class="border-surface-800 border-b py-4 {day.inMonth
 									? 'text-surface-50'
-									: 'text-surface-300 opacity-60'}"
+									: 'text-surface-300'}"
 							>
 								<div class="flex items-center justify-between">
 									<div class="text-sm font-black uppercase">
@@ -1729,7 +1729,7 @@
 									<td
 										class="border-surface-800 border-r border-b p-0 text-left align-top {day.inMonth
 											? 'bg-surface-950 text-surface-50'
-											: 'bg-surface-900 text-surface-300 opacity-50'}"
+											: 'bg-surface-900 text-surface-300'}"
 									>
 										<div
 											class="flex h-32 flex-col p-2 pointer-coarse:h-auto pointer-coarse:min-h-32"
@@ -1742,7 +1742,7 @@
 												class="mt-1.5 flex flex-col gap-1 overflow-y-auto pointer-coarse:overflow-visible"
 											>
 												{#if day.items.length === 0}
-													<p class="text-surface-300 m-0 text-[11px] opacity-50">No rides</p>
+													<p class="text-surface-300 m-0 text-[11px]">No rides</p>
 												{:else}
 													{#each day.items.slice(0, 3) as ride (ride.occurrenceId ?? ride.id ?? ride.slug)}
 														{@const chipTzBadge = rideTimezoneBadge(ride)}

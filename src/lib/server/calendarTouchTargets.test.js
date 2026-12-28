@@ -14,6 +14,18 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 const MIN_TOUCH_TARGET_PX = 44;
 const DESKTOP_CELL_HEIGHT_PX = 128;
+const MIN_WCAG_AA_CONTRAST = 4.5;
+
+const FUTURE_YEAR = new Date().getUTCFullYear() + 1;
+const FUTURE_MONTH = '06';
+const FUTURE_MONTH_PARAM = `${FUTURE_YEAR}-${FUTURE_MONTH}`;
+const JUNE_HAS_TRAILING_OUT_OF_MONTH = new Date(Date.UTC(FUTURE_YEAR, 5, 30)).getUTCDay() !== 6;
+const CONTRAST_MONTH_PARAM = JUNE_HAS_TRAILING_OUT_OF_MONTH
+	? FUTURE_MONTH_PARAM
+	: `${FUTURE_YEAR}-07`;
+const OUT_OF_MONTH_EVENT_DATE = JUNE_HAS_TRAILING_OUT_OF_MONTH
+	? `${FUTURE_YEAR}-07-01`
+	: `${FUTURE_YEAR}-08-01`;
 
 /** @type {{ origin: string, close: () => Promise<void> } | null} */
 let calendarHarness = null;
@@ -93,9 +105,10 @@ async function getSharedBrowserOrSkip(t) {
 
 async function startCalendarHarness() {
 	const viteCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), '3fp-calendar-touch-vite-'));
-	const futureYear = new Date().getUTCFullYear() + 1;
-	const futureMonth = '06';
-	const futureMonthParam = `${futureYear}-${futureMonth}`;
+	const futureYear = FUTURE_YEAR;
+	const futureMonth = FUTURE_MONTH;
+	const futureMonthParam = FUTURE_MONTH_PARAM;
+	const outOfMonthEventDate = OUT_OF_MONTH_EVENT_DATE;
 
 	/** @type {Record<string, string>} */
 	const virtualModules = {
@@ -178,6 +191,17 @@ async function startCalendarHarness() {
 						title: 'Rio Salado Morning Spin',
 						nextOccurrenceStart: '${futureYear}-${futureMonth}-16T16:00:00Z',
 						nextOccurrenceEnd: '${futureYear}-${futureMonth}-16T17:30:00Z',
+						timezone: 'America/Phoenix',
+						difficultyLevels: [{ name: 'Casual' }],
+						group: { id: 'g-1', slug: 'tempe-bag', name: 'Tempe BAG', city: 'Tempe', state_region: 'AZ' }
+					},
+					{
+						id: 'ride-out-of-month',
+						occurrenceId: 'occ-out-of-month',
+						slug: 'next-month-sunrise-roll',
+						title: 'Next Month Sunrise Roll',
+						nextOccurrenceStart: '${outOfMonthEventDate}T15:30:00Z',
+						nextOccurrenceEnd: '${outOfMonthEventDate}T17:00:00Z',
 						timezone: 'America/Phoenix',
 						difficultyLevels: [{ name: 'Casual' }],
 						group: { id: 'g-1', slug: 'tempe-bag', name: 'Tempe BAG', city: 'Tempe', state_region: 'AZ' }
@@ -268,6 +292,18 @@ async function startCalendarHarness() {
 						timezone: 'America/Phoenix',
 						status: 'published',
 						location_name: 'Western Canal',
+						city: 'Tempe',
+						state_region: 'AZ'
+					},
+					{
+						id: 'vol-out-of-month',
+						slug: 'next-month-bike-valet',
+						title: 'Next Month Community Bike Valet',
+						event_start: '${outOfMonthEventDate}T15:30:00Z',
+						event_end: '${outOfMonthEventDate}T18:00:00Z',
+						timezone: 'America/Phoenix',
+						status: 'published',
+						location_name: 'Tempe Beach Park',
 						city: 'Tempe',
 						state_region: 'AZ'
 					}
@@ -710,6 +746,269 @@ test('desktop fine-pointer calendars (/ride and /volunteer) preserve fixed 128px
 			);
 		} finally {
 			await context.close();
+		}
+	}
+});
+
+test('calendars (/ride and /volunteer) render out-of-month cells at full opacity and meet WCAG 2.1 AA 4.50:1 contrast', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser) return;
+
+	const routes = [
+		{ name: 'ride', path: `/ride?view=calendar&month=${CONTRAST_MONTH_PARAM}` },
+		{ name: 'volunteer', path: `/volunteer?view=calendar&month=${CONTRAST_MONTH_PARAM}` }
+	];
+
+	for (const route of routes) {
+		const desktopContext = await browser.newContext({
+			viewport: { width: 1280, height: 900 },
+			hasTouch: false,
+			isMobile: false
+		});
+		const desktopPage = await desktopContext.newPage();
+
+		try {
+			await openCalendarRoute(desktopPage, route.path);
+
+			const report = await desktopPage.evaluate(() => {
+				const canvas = document.createElement('canvas');
+				canvas.width = 1;
+				canvas.height = 1;
+				const ctx = canvas.getContext('2d', { willReadFrequently: true });
+				if (!ctx) return null;
+				const context2d = ctx;
+
+				/** @param {string} colorStr */
+				function parseColor(colorStr) {
+					context2d.clearRect(0, 0, 1, 1);
+					context2d.fillStyle = 'rgba(0, 0, 0, 0)';
+					context2d.fillStyle = colorStr;
+					context2d.fillRect(0, 0, 1, 1);
+					const [r, g, b, a] = context2d.getImageData(0, 0, 1, 1).data;
+					return { r, g, b, a: a / 255 };
+				}
+
+				/**
+				 * @param {{ r: number, g: number, b: number, a: number }} fg
+				 * @param {{ r: number, g: number, b: number, a: number }} bg
+				 */
+				function compositeOver(fg, bg) {
+					const outA = fg.a + bg.a * (1 - fg.a);
+					if (outA <= 0) return { r: 0, g: 0, b: 0, a: 0 };
+					return {
+						r: (fg.r * fg.a + bg.r * bg.a * (1 - fg.a)) / outA,
+						g: (fg.g * fg.a + bg.g * bg.a * (1 - fg.a)) / outA,
+						b: (fg.b * fg.a + bg.b * bg.a * (1 - fg.a)) / outA,
+						a: outA
+					};
+				}
+
+				/** @param {number} channel */
+				function toLinear(channel) {
+					const s = channel / 255;
+					return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+				}
+
+				/** @param {{ r: number, g: number, b: number }} rgb */
+				function relativeLuminance(rgb) {
+					return 0.2126 * toLinear(rgb.r) + 0.7152 * toLinear(rgb.g) + 0.0722 * toLinear(rgb.b);
+				}
+
+				/** @param {Element} el */
+				function measureElement(el) {
+					const style = getComputedStyle(el);
+					const fgSelf = parseColor(style.color);
+					const bgSelf = parseColor(style.backgroundColor);
+					const selfOpacity = Number.parseFloat(style.opacity);
+
+					let textPixel = compositeOver(fgSelf, bgSelf);
+					let bgPixel = bgSelf;
+					textPixel = { ...textPixel, a: textPixel.a * selfOpacity };
+					bgPixel = { ...bgPixel, a: bgPixel.a * selfOpacity };
+
+					let effectiveOpacity = selfOpacity;
+					let cur = el.parentElement;
+					while (cur) {
+						const curStyle = getComputedStyle(cur);
+						const curBg = parseColor(curStyle.backgroundColor);
+						const curOpacity = Number.parseFloat(curStyle.opacity);
+						effectiveOpacity *= curOpacity;
+						textPixel = compositeOver(textPixel, curBg);
+						bgPixel = compositeOver(bgPixel, curBg);
+						textPixel = { ...textPixel, a: textPixel.a * curOpacity };
+						bgPixel = { ...bgPixel, a: bgPixel.a * curOpacity };
+						cur = cur.parentElement;
+					}
+
+					const rootFallback = { r: 17, g: 17, b: 17, a: 1 };
+					const finalFg = compositeOver(textPixel, rootFallback);
+					const finalBg = compositeOver(bgPixel, rootFallback);
+					const l1 = relativeLuminance(finalFg);
+					const l2 = relativeLuminance(finalBg);
+					const contrast = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+
+					return {
+						text: (el.textContent || '').trim(),
+						opacity: selfOpacity,
+						effectiveOpacity,
+						backgroundColor: style.backgroundColor,
+						contrast
+					};
+				}
+
+				const allCells = Array.from(document.querySelectorAll('table tbody td'));
+				const inMonthCells = allCells.filter((td) => td.classList.contains('bg-surface-950'));
+				const outOfMonthCells = allCells.filter((td) => td.classList.contains('bg-surface-900'));
+
+				const outOfMonthCellStats = outOfMonthCells.map((td) => {
+					const style = getComputedStyle(td);
+					const dateNumber = td.querySelector('div > div:first-child');
+					const links = Array.from(td.querySelectorAll('a'));
+					const noRides = Array.from(td.querySelectorAll('p')).find(
+						(p) => (p.textContent || '').trim() === 'No rides'
+					);
+					return {
+						opacity: Number.parseFloat(style.opacity),
+						backgroundColor: style.backgroundColor,
+						dateNumber: dateNumber ? measureElement(dateNumber) : null,
+						links: links.map((a) => measureElement(a)),
+						noRides: noRides ? measureElement(noRides) : null
+					};
+				});
+
+				const inMonthBg = inMonthCells[0]
+					? getComputedStyle(inMonthCells[0]).backgroundColor
+					: null;
+				const inMonthLinks = inMonthCells.flatMap((td) =>
+					Array.from(td.querySelectorAll('a')).map((a) => measureElement(a))
+				);
+				const inMonthNoRides = inMonthCells
+					.flatMap((td) => Array.from(td.querySelectorAll('p')))
+					.filter((p) => (p.textContent || '').trim() === 'No rides')
+					.map((p) => measureElement(p));
+
+				const heroMetricLabels = Array.from(document.querySelectorAll('span'))
+					.filter((span) => /^\d{2}\s*\/\s*Metric$/i.test((span.textContent || '').trim()))
+					.map((span) => measureElement(span));
+
+				return {
+					inMonthCount: inMonthCells.length,
+					outOfMonthCount: outOfMonthCells.length,
+					inMonthBg,
+					outOfMonthCellStats,
+					inMonthLinks,
+					inMonthNoRides,
+					heroMetricLabels
+				};
+			});
+
+			const label = `${route.name}@desktop`;
+			assert.ok(report, `[${label}] expected contrast report`);
+			assert.ok(report.inMonthCount > 0, `[${label}] expected in-month cells`);
+			assert.ok(report.outOfMonthCount > 0, `[${label}] expected out-of-month cells`);
+
+			let outOfMonthLinkCount = 0;
+			let outOfMonthNoRidesCount = 0;
+			for (const cell of report.outOfMonthCellStats) {
+				assert.equal(
+					cell.opacity,
+					1,
+					`[${label}] out-of-month <td> must render at full opacity, got ${cell.opacity}`
+				);
+				assert.notEqual(
+					cell.backgroundColor,
+					report.inMonthBg,
+					`[${label}] out-of-month <td> should remain visually distinct from in-month <td>`
+				);
+				assert.ok(cell.dateNumber, `[${label}] expected date number in out-of-month cell`);
+				assert.equal(
+					cell.dateNumber.effectiveOpacity,
+					1,
+					`[${label}] out-of-month date number must have effective opacity 1`
+				);
+				assert.ok(
+					cell.dateNumber.contrast >= MIN_WCAG_AA_CONTRAST,
+					`[${label}] out-of-month date number contrast ${cell.dateNumber.contrast.toFixed(2)}:1 < ${MIN_WCAG_AA_CONTRAST}:1`
+				);
+				for (const link of cell.links) {
+					outOfMonthLinkCount += 1;
+					assert.equal(
+						link.effectiveOpacity,
+						1,
+						`[${label}] out-of-month event link "${link.text}" must have effective opacity 1`
+					);
+					assert.ok(
+						link.contrast >= MIN_WCAG_AA_CONTRAST,
+						`[${label}] out-of-month event link "${link.text}" contrast ${link.contrast.toFixed(2)}:1 < ${MIN_WCAG_AA_CONTRAST}:1`
+					);
+				}
+				if (cell.noRides) {
+					outOfMonthNoRidesCount += 1;
+					assert.equal(
+						cell.noRides.effectiveOpacity,
+						1,
+						`[${label}] out-of-month "No rides" label must have effective opacity 1`
+					);
+					assert.ok(
+						cell.noRides.contrast >= MIN_WCAG_AA_CONTRAST,
+						`[${label}] out-of-month "No rides" contrast ${cell.noRides.contrast.toFixed(2)}:1 < ${MIN_WCAG_AA_CONTRAST}:1`
+					);
+				}
+			}
+
+			assert.ok(
+				outOfMonthLinkCount >= 1,
+				`[${label}] expected at least one rendered event link in an out-of-month cell`
+			);
+			assert.ok(report.inMonthLinks.length >= 1, `[${label}] expected in-month event links`);
+			for (const link of report.inMonthLinks) {
+				assert.ok(
+					link.contrast >= MIN_WCAG_AA_CONTRAST,
+					`[${label}] in-month event link "${link.text}" contrast ${link.contrast.toFixed(2)}:1 < ${MIN_WCAG_AA_CONTRAST}:1`
+				);
+			}
+
+			if (route.name === 'ride') {
+				assert.ok(
+					report.inMonthNoRides.length >= 1,
+					`[${label}] expected in-month "No rides" labels`
+				);
+				assert.ok(
+					outOfMonthNoRidesCount >= 1,
+					`[${label}] expected out-of-month "No rides" labels`
+				);
+				for (const item of report.inMonthNoRides) {
+					assert.equal(
+						item.effectiveOpacity,
+						1,
+						`[${label}] in-month "No rides" label must have effective opacity 1`
+					);
+					assert.ok(
+						item.contrast >= MIN_WCAG_AA_CONTRAST,
+						`[${label}] in-month "No rides" contrast ${item.contrast.toFixed(2)}:1 < ${MIN_WCAG_AA_CONTRAST}:1`
+					);
+				}
+			}
+
+			if (route.name === 'volunteer') {
+				assert.ok(
+					report.heroMetricLabels.length >= 1,
+					`[${label}] expected volunteer hero metric labels`
+				);
+				for (const metricLabel of report.heroMetricLabels) {
+					assert.equal(
+						metricLabel.effectiveOpacity,
+						1,
+						`[${label}] hero metric label "${metricLabel.text}" must have effective opacity 1`
+					);
+					assert.ok(
+						metricLabel.contrast >= MIN_WCAG_AA_CONTRAST,
+						`[${label}] hero metric label "${metricLabel.text}" contrast ${metricLabel.contrast.toFixed(2)}:1 < ${MIN_WCAG_AA_CONTRAST}:1`
+					);
+				}
+			}
+		} finally {
+			await desktopContext.close();
 		}
 	}
 });
