@@ -17,8 +17,8 @@ export async function load({ cookies, url }) {
 			json: '',
 			slugPrefix: '',
 			createdByUserId: DEFAULT_CREATED_BY_USER_ID,
-			publish: true,
-			dryRun: false
+			publish: false,
+			dryRun: true
 		}
 	};
 }
