@@ -159,17 +159,29 @@ async function auditElements(page, selector) {
 		};
 
 		/** @param {Element} el */
-		const effectiveBackgroundColor = (el) => {
+		const effectiveBackgroundRgba = (el) => {
+			/** @type {[number, number, number, number][]} */
+			const layers = [];
 			/** @type {Element | null} */
 			let current = el;
 			while (current) {
 				const bg = getComputedStyle(current).backgroundColor;
-				if (bg && bg !== 'transparent' && toRgba(bg)[3] > 0.01) {
-					return bg;
+				if (bg && bg !== 'transparent') {
+					const rgba = toRgba(bg);
+					if (rgba[3] > 0.01) {
+						layers.push(rgba);
+						if (rgba[3] >= 0.99) break;
+					}
 				}
 				current = current.parentElement;
 			}
-			return getComputedStyle(document.documentElement).backgroundColor;
+			const rootBg = toRgba(getComputedStyle(document.documentElement).backgroundColor);
+			/** @type {[number, number, number, number]} */
+			let result = rootBg[3] > 0.01 ? [rootBg[0], rootBg[1], rootBg[2], 1] : [255, 255, 255, 1];
+			for (let i = layers.length - 1; i >= 0; i -= 1) {
+				result = compositeOver(layers[i], result);
+			}
+			return result;
 		};
 
 		/** @param {Element} el */
@@ -207,8 +219,8 @@ async function auditElements(page, selector) {
 				continue;
 			}
 			const color = getComputedStyle(el).color;
-			const backgroundColor = effectiveBackgroundColor(el);
-			const bgRgba = toRgba(backgroundColor);
+			const bgRgba = effectiveBackgroundRgba(el);
+			const backgroundColor = `rgb(${Math.round(bgRgba[0])}, ${Math.round(bgRgba[1])}, ${Math.round(bgRgba[2])})`;
 			const rawFg = toRgba(color);
 			const isDisabled = el.matches(':disabled');
 			const op = isDisabled ? 1 : effectiveOpacity(el);
@@ -358,6 +370,100 @@ function buildPresencePageData(group, initialView = 'profile') {
 	};
 }
 
+function buildMembershipPageData(group, initialView = 'members') {
+	return {
+		...buildManageLayoutData(group),
+		slug: group.slug,
+		initial_view: initialView,
+		owner_payment_emails_enabled: true,
+		stripe_status: '',
+		stripe_reason: '',
+		program_data: {
+			group,
+			owner_payment_emails_enabled: true,
+			stripe_connection: {
+				connected: false,
+				charges_enabled: false,
+				payouts_enabled: false,
+				stripe_account_id: null,
+				stripe_account_email: null
+			},
+			program: {
+				enabled: true,
+				access_mode: 'approval',
+				cta_label: 'Join Club',
+				contribution_mode: 'paid',
+				default_tier_id: null,
+				policy_markdown: 'By joining, you agree to ride safely and follow group guidelines.',
+				policy_version: 1
+			},
+			tiers: [
+				{
+					id: 'draft-tier-1',
+					name: 'Annual Supporter',
+					description: 'Supports bike valet and advocacy.',
+					monthly_amount_cents: 1000,
+					annual_amount_cents: 10000,
+					allow_custom_amount: false,
+					min_amount_cents: null,
+					is_active: true,
+					is_default: false,
+					sort_order: 0
+				}
+			],
+			form_fields: [
+				{
+					id: 'field-1',
+					field_type: 'text',
+					label: 'Emergency contact',
+					help_text: 'Name and phone number',
+					required: true,
+					active: true,
+					sort_order: 0,
+					options_json: []
+				}
+			]
+		},
+		members: [
+			{
+				id: 'member-1',
+				status: 'active',
+				source: 'online',
+				profile: {
+					full_name: 'Jordan Rivera',
+					email: 'jordan@biketempe.org',
+					phone: '480-555-0111'
+				},
+				tier: { id: 'tier-supporter', name: 'Annual Supporter' }
+			},
+			{
+				id: 'member-2',
+				status: 'past_due',
+				source: 'manual',
+				profile: {
+					full_name: 'Casey Morales',
+					email: 'casey@biketempe.org'
+				},
+				tier: { id: 'tier-supporter', name: 'Annual Supporter' }
+			}
+		],
+		applications: [
+			{
+				id: 'app-1',
+				status: 'submitted',
+				submitted_at: '2026-03-10T18:00:00Z',
+				policy_version_accepted: 1,
+				applicant_profile: {
+					full_name: 'Taylor Chen',
+					email: 'taylor@biketempe.org'
+				},
+				selected_tier: { id: 'tier-supporter', name: 'Annual Supporter' },
+				answers: []
+			}
+		]
+	};
+}
+
 before(async () => {
 	const clientCacheDir = mkdtempSync(join(tmpdir(), 'group-manage-contrast-vite-'));
 
@@ -434,6 +540,7 @@ before(async () => {
 			import RootLayout from '/src/routes/+layout.svelte';
 			import GroupManageLayout from '/src/routes/groups/[slug]/manage/+layout.svelte';
 			import GroupManageOverviewPage from '/src/routes/groups/[slug]/manage/+page.svelte';
+			import MembershipStudioPage from '/src/routes/groups/[slug]/manage/membership/+page.svelte';
 			import PresenceStudioPage from '/src/routes/groups/[slug]/manage/presence/+page.svelte';
 			import GroupStripePaymentCard from '/src/lib/components/groups/GroupStripePaymentCard.svelte';
 
@@ -505,6 +612,14 @@ before(async () => {
 					pathname,
 					layoutData: data,
 					mountLeaf: (target) => mount(PresenceStudioPage, { target, props: { data, form: null } })
+				});
+			};
+
+			globalThis.__mountMembership = async ({ pathname, data }) => {
+				await mountInsideManageLayouts({
+					pathname,
+					layoutData: data,
+					mountLeaf: (target) => mount(MembershipStudioPage, { target, props: { data } })
 				});
 			};
 
@@ -1077,6 +1192,199 @@ test('dark-panel outlined buttons and links keep >=4.5:1 contrast in dark, light
 			'Presence Studio Open Sections & Pages button',
 			{ expectedCount: 1 }
 		);
+	} finally {
+		await context.close();
+	}
+});
+
+test('Membership Studio views, card headers, alerts, roster rows, and view tabs keep WCAG AA contrast in dark and light modes', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const group = buildGroupFixture();
+	const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+	const page = await context.newPage();
+
+	/**
+	 * @param {string} selector
+	 * @param {number} minRatio
+	 * @param {string} label
+	 * @param {string} mode
+	 */
+	async function assertSelectorContrast(selector, minRatio, label, mode) {
+		const entries = await auditElements(page, selector);
+		assert.ok(
+			entries.length > 0,
+			`expected visible elements for ${label} (${selector}) in ${mode} mode`
+		);
+		for (const entry of entries) {
+			assert.ok(
+				entry.contrastRatio >= minRatio,
+				`expected ${label} "${entry.text}" (${selector}) contrast >= ${minRatio} in ${mode} mode, got ${entry.contrastRatio.toFixed(2)} (${entry.color} on ${entry.backgroundColor})`
+			);
+		}
+		return entries.length;
+	}
+
+	try {
+		await page.goto(`${sharedHarness.origin}/groups/${group.slug}/manage/membership`, {
+			waitUntil: 'domcontentloaded'
+		});
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (window).__GROUP_MANAGE_CONTRAST_READY)
+		);
+
+		// 1. Members view
+		const membersData = buildMembershipPageData(group, 'members');
+		await page.evaluate(
+			async (payload) => {
+				await /** @type {any} */ (window).__mountMembership(payload);
+			},
+			{ pathname: `/groups/${group.slug}/manage/membership?view=members`, data: membersData }
+		);
+
+		for (const isDark of [true, false]) {
+			await setColorMode(page, isDark);
+			const mode = isDark ? 'dark' : 'light';
+
+			await assertSelectorContrast('.membership-manage .view-tab', 4.5, 'view tab', mode);
+			await assertSelectorContrast('.membership-manage .stat-value', 4.5, 'stat value', mode);
+			await assertSelectorContrast('.membership-manage .banner-title', 4.5, 'banner title', mode);
+			await assertSelectorContrast('.membership-manage .member-name', 4.5, 'member name', mode);
+			await assertSelectorContrast(
+				'.membership-manage .application-name',
+				4.5,
+				'application name',
+				mode
+			);
+			await assertSelectorContrast(
+				'.membership-manage .notes-callout p',
+				4.5,
+				'notes callout copy',
+				mode
+			);
+			await assertSelectorContrast('.membership-manage .badge.warning', 4.5, 'warning badge', mode);
+			await assertSelectorContrast(
+				'.membership-manage .manage-card-header h2',
+				4.5,
+				'ManageCardHeader heading (members)',
+				mode
+			);
+			await assertSelectorContrast(
+				'.membership-manage .manage-card-header span[class*="bg-success-500"]',
+				3.0,
+				'success ManageCardHeader icon tile (members)',
+				mode
+			);
+		}
+
+		// 2. Program and Tiers view (clean + dirty save bar + owner payment alert notices)
+		let alertPatchAttempt = 0;
+		await page.route(`**/api/groups/${group.slug}/membership/program`, async (route) => {
+			if (route.request().method() !== 'PATCH') {
+				await route.continue();
+				return;
+			}
+			alertPatchAttempt += 1;
+			if (alertPatchAttempt === 1) {
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ data: { paymentEmailsEnabled: false } })
+				});
+			} else {
+				await route.fulfill({
+					status: 500,
+					contentType: 'application/json',
+					body: JSON.stringify({ error: 'Unable to save alert preference.' })
+				});
+			}
+		});
+
+		const programData = buildMembershipPageData(group, 'program');
+		await page.evaluate(
+			async (payload) => {
+				await /** @type {any} */ (window).__mountMembership(payload);
+			},
+			{ pathname: `/groups/${group.slug}/manage/membership?view=program`, data: programData }
+		);
+
+		for (const isDark of [true, false]) {
+			await setColorMode(page, isDark);
+			const mode = isDark ? 'dark' : 'light';
+
+			await assertSelectorContrast('.membership-manage .view-tab', 4.5, 'view tab (program)', mode);
+			await assertSelectorContrast(
+				'.membership-manage .manage-card-header h2',
+				4.5,
+				'ManageCardHeader heading (program)',
+				mode
+			);
+			await assertSelectorContrast(
+				'.membership-manage .manage-card-header span[class*="bg-success-500"]',
+				3.0,
+				'success ManageCardHeader icon tile (program)',
+				mode
+			);
+			await assertSelectorContrast(
+				'[data-testid="owner-payment-alerts-control"] span[id], [data-testid="owner-payment-alerts-control"] label > span:last-child > span',
+				4.5,
+				'owner payment alerts control',
+				mode
+			);
+			await assertSelectorContrast(
+				'.membership-manage .unified-save-bar .unified-save-copy span',
+				4.5,
+				'unified save bar (clean)',
+				mode
+			);
+		}
+
+		// Trigger owner payment alert success notice (text-success-300) and dirty unified save bar
+		await page.locator('[data-testid="owner-payment-alerts-toggle"]').click();
+		await page
+			.locator('[data-testid="owner-payment-alerts-control"] [role="status"]')
+			.waitFor({ state: 'visible' });
+
+		const ctaInput = page.locator('#setting-cta');
+		await ctaInput.fill('Become a Member');
+		await page.locator('.membership-manage .unified-save-bar.dirty').waitFor({ state: 'visible' });
+
+		for (const isDark of [true, false]) {
+			await setColorMode(page, isDark);
+			const mode = isDark ? 'dark' : 'light';
+
+			await assertSelectorContrast(
+				'[data-testid="owner-payment-alerts-control"] [role="status"]',
+				4.5,
+				'owner payment alerts success notice',
+				mode
+			);
+			await assertSelectorContrast(
+				'.membership-manage .unified-save-bar.dirty .unified-save-copy span',
+				4.5,
+				'unified save bar (dirty)',
+				mode
+			);
+		}
+
+		// Trigger owner payment alert error notice (text-error-300)
+		await page.locator('[data-testid="owner-payment-alerts-toggle"]').click();
+		await page
+			.locator('[data-testid="owner-payment-alerts-control"] [role="alert"]')
+			.waitFor({ state: 'visible' });
+
+		for (const isDark of [true, false]) {
+			await setColorMode(page, isDark);
+			const mode = isDark ? 'dark' : 'light';
+
+			await assertSelectorContrast(
+				'[data-testid="owner-payment-alerts-control"] [role="alert"]',
+				4.5,
+				'owner payment alerts error notice',
+				mode
+			);
+		}
 	} finally {
 		await context.close();
 	}
