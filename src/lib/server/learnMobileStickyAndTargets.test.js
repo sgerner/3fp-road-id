@@ -2209,8 +2209,130 @@ test('Empty subcategory deletion gates behind ConfirmDialog and Delete + LearnEd
 			]
 		);
 
+		// Verify Toast UI toolbar buttons reach >= 44x44px under coarse pointer with clean icon clipping
+		await page.waitForSelector('.learn-editor .toastui-editor-toolbar button');
+		const coarseToolbarMetrics = await page.evaluate(() => {
+			const toolbar = document.querySelector('.learn-editor .toastui-editor-defaultUI-toolbar');
+			const toolbarRect = toolbar ? toolbar.getBoundingClientRect() : null;
+			const buttons = Array.from(
+				document.querySelectorAll('.learn-editor .toastui-editor-defaultUI-toolbar button')
+			)
+				.filter((el) => {
+					const r = el.getBoundingClientRect();
+					return r.width > 0 && r.height > 0;
+				})
+				.map((el) => {
+					const r = el.getBoundingClientRect();
+					const style = window.getComputedStyle(el);
+					return {
+						className: String(el.className || ''),
+						isIcon: el.classList.contains('toastui-editor-toolbar-icons'),
+						width: r.width,
+						height: r.height,
+						top: r.top,
+						bottom: r.bottom,
+						borderRadius: style.borderRadius,
+						backgroundClip: style.backgroundClip,
+						backgroundOrigin: style.backgroundOrigin
+					};
+				});
+			return {
+				docScrollWidth: document.documentElement.scrollWidth,
+				viewportWidth: window.innerWidth,
+				toolbarTop: toolbarRect ? toolbarRect.top : null,
+				toolbarBottom: toolbarRect ? toolbarRect.bottom : null,
+				buttons
+			};
+		});
+		assert.ok(
+			coarseToolbarMetrics.buttons.length > 0,
+			'Expected visible Toast UI primary toolbar buttons under pointer: coarse'
+		);
+		assert.ok(
+			coarseToolbarMetrics.docScrollWidth <= coarseToolbarMetrics.viewportWidth,
+			`Expected zero horizontal overflow with coarse-pointer toolbar, got scrollWidth=${coarseToolbarMetrics.docScrollWidth} > ${coarseToolbarMetrics.viewportWidth}`
+		);
+		for (const btn of coarseToolbarMetrics.buttons) {
+			assert.ok(
+				btn.width >= 44 - 0.05 && btn.height >= 44 - 0.05,
+				`Expected coarse-pointer toolbar button "${btn.className}" >= 44x44px, got ${btn.width}x${btn.height}`
+			);
+			assert.equal(btn.borderRadius, '0px');
+			if (btn.isIcon) {
+				assert.equal(btn.backgroundClip, 'content-box');
+				assert.equal(btn.backgroundOrigin, 'content-box');
+			}
+			if (coarseToolbarMetrics.toolbarTop !== null && coarseToolbarMetrics.toolbarBottom !== null) {
+				assert.ok(
+					btn.top >= coarseToolbarMetrics.toolbarTop - 1 &&
+						btn.bottom <= coarseToolbarMetrics.toolbarBottom + 1,
+					`Expected toolbar button "${btn.className}" not to clip outside .toastui-editor-defaultUI-toolbar`
+				);
+			}
+		}
+
+		// Open overflow dropdown toolbar (button.more) if present and verify dropdown buttons >= 44x44px
+		const moreButton = page.locator('.learn-editor .toastui-editor-toolbar button.more');
+		if ((await moreButton.count()) > 0 && (await moreButton.first().isVisible())) {
+			await moreButton.first().click();
+			await page.waitForSelector('.learn-editor .toastui-editor-dropdown-toolbar button');
+			const dropdownMetrics = await page.evaluate(() => {
+				const dropdown = document.querySelector('.learn-editor .toastui-editor-dropdown-toolbar');
+				const buttons = Array.from(
+					document.querySelectorAll('.learn-editor .toastui-editor-dropdown-toolbar button')
+				)
+					.filter((el) => {
+						const r = el.getBoundingClientRect();
+						return r.width > 0 && r.height > 0;
+					})
+					.map((el) => {
+						const r = el.getBoundingClientRect();
+						const style = window.getComputedStyle(el);
+						return {
+							className: String(el.className || ''),
+							isIcon: el.classList.contains('toastui-editor-toolbar-icons'),
+							width: r.width,
+							height: r.height,
+							borderRadius: style.borderRadius,
+							backgroundClip: style.backgroundClip,
+							backgroundOrigin: style.backgroundOrigin
+						};
+					});
+				return {
+					docScrollWidth: document.documentElement.scrollWidth,
+					viewportWidth: window.innerWidth,
+					dropdownBorderRadius: dropdown ? window.getComputedStyle(dropdown).borderRadius : null,
+					buttons
+				};
+			});
+			assert.ok(
+				dropdownMetrics.buttons.length > 0,
+				'Expected visible Toast UI dropdown toolbar buttons when More is opened'
+			);
+			assert.ok(
+				dropdownMetrics.docScrollWidth <= dropdownMetrics.viewportWidth,
+				`Expected zero horizontal overflow with dropdown toolbar open, got scrollWidth=${dropdownMetrics.docScrollWidth} > ${dropdownMetrics.viewportWidth}`
+			);
+			assert.equal(dropdownMetrics.dropdownBorderRadius, '0px');
+			for (const btn of dropdownMetrics.buttons) {
+				assert.ok(
+					btn.width >= 44 - 0.05 && btn.height >= 44 - 0.05,
+					`Expected coarse-pointer dropdown toolbar button "${btn.className}" >= 44x44px, got ${btn.width}x${btn.height}`
+				);
+				assert.equal(btn.borderRadius, '0px');
+				if (btn.isIcon) {
+					assert.equal(btn.backgroundClip, 'content-box');
+					assert.equal(btn.backgroundOrigin, 'content-box');
+				}
+			}
+		}
+
 		if (process.env.LEARN_CONFIRM_SCREENSHOT_DIR) {
-			await page.locator('[role="group"][aria-label="Editor format"]').scrollIntoViewIfNeeded();
+			await page.evaluate(() => {
+				document
+					.querySelector('.learn-editor-shell')
+					?.scrollIntoView({ block: 'center', behavior: 'instant' });
+			});
 			await page.screenshot({
 				path: resolve(
 					process.env.LEARN_CONFIRM_SCREENSHOT_DIR,
@@ -2222,7 +2344,7 @@ test('Empty subcategory deletion gates behind ConfirmDialog and Delete + LearnEd
 		await coarseContext.close();
 	}
 
-	// Desktop fine pointer preserves compact sizing (< 44px) for both Delete button and LearnEditor mode toggles
+	// Desktop fine pointer preserves compact sizing (< 44px) for Delete button, LearnEditor mode toggles, and toolbar buttons
 	const fineContext = await browser.newContext({
 		viewport: { width: 1280, height: 800 },
 		hasTouch: false,
@@ -2284,6 +2406,46 @@ test('Empty subcategory deletion gates behind ConfirmDialog and Delete + LearnEd
 				btn.height > 20 && btn.height < 44,
 				`Expected LearnEditor "${btn.label}" toggle to stay compact (< 44px) on desktop fine pointer, got ${btn.height}px`
 			);
+		}
+
+		await page.waitForSelector('.learn-editor .toastui-editor-toolbar button');
+		const desktopToolbarButtons = await page.evaluate(() =>
+			Array.from(document.querySelectorAll('.learn-editor .toastui-editor-toolbar button'))
+				.filter((el) => {
+					const r = el.getBoundingClientRect();
+					return r.width > 0 && r.height > 0;
+				})
+				.map((el) => {
+					const r = el.getBoundingClientRect();
+					return {
+						className: String(el.className || ''),
+						width: r.width,
+						height: r.height,
+						borderRadius: window.getComputedStyle(el).borderRadius
+					};
+				})
+		);
+		assert.ok(
+			desktopToolbarButtons.length > 0,
+			'Expected visible Toast UI toolbar buttons on desktop fine pointer'
+		);
+		for (const btn of desktopToolbarButtons) {
+			assert.ok(
+				btn.width >= 32 - 0.05 && btn.width < 44 && btn.height >= 32 - 0.05 && btn.height < 44,
+				`Expected desktop fine-pointer toolbar button "${btn.className}" to stay compact (32px, < 44px), got ${btn.width}x${btn.height}`
+			);
+			assert.equal(btn.borderRadius, '0px');
+		}
+
+		if (process.env.LEARN_CONFIRM_SCREENSHOT_DIR) {
+			await page.evaluate(() => {
+				document
+					.querySelector('.learn-editor-shell')
+					?.scrollIntoView({ block: 'center', behavior: 'instant' });
+			});
+			await page.screenshot({
+				path: resolve(process.env.LEARN_CONFIRM_SCREENSHOT_DIR, 'learn-editor-toolbar-desktop.png')
+			});
 		}
 	} finally {
 		await fineContext.close();

@@ -339,6 +339,45 @@
 		min-height: 32px !important;
 	}
 
+	@media (pointer: coarse) {
+		.learn-editor :global(.toastui-editor-toolbar) {
+			height: auto !important;
+		}
+
+		.learn-editor :global(.toastui-editor-defaultUI-toolbar) {
+			height: auto;
+			min-height: 2.75rem;
+			align-items: center;
+		}
+
+		.learn-editor :global(.toastui-editor-toolbar-group) {
+			align-items: center;
+		}
+
+		.learn-editor :global(.toastui-editor-dropdown-toolbar) {
+			height: auto;
+			min-height: 2.75rem;
+			max-width: 100%;
+			flex-wrap: wrap;
+			align-items: center;
+			border-radius: 0 !important;
+		}
+
+		.learn-editor :global(.toastui-editor-toolbar button),
+		.learn-editor :global(.toastui-editor-dropdown-toolbar button) {
+			min-width: 2.75rem !important;
+			min-height: 2.75rem !important;
+			border-radius: 0 !important;
+		}
+
+		.learn-editor :global(.toastui-editor-toolbar button.toastui-editor-toolbar-icons),
+		.learn-editor :global(.toastui-editor-dropdown-toolbar button.toastui-editor-toolbar-icons) {
+			padding: calc((2.75rem - 32px) / 2) !important;
+			background-origin: content-box !important;
+			background-clip: content-box !important;
+		}
+	}
+
 	:global(.toastui-editor-toolbar button:hover) {
 		border-color: color-mix(in oklab, var(--color-surface-300) 35%, transparent) !important;
 	}
