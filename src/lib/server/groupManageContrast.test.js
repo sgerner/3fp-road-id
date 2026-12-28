@@ -1389,3 +1389,275 @@ test('Membership Studio views, card headers, alerts, roster rows, and view tabs 
 		await context.close();
 	}
 });
+
+test('Presence Studio manager lists, page address field, Remove page button, and Website Color Palette ARIA stay accessible in dark and light modes', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const group = buildGroupFixture();
+	const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+	const page = await context.newPage();
+
+	/**
+	 * Assert >= 4.5:1 contrast in resting and hover states for both dark and light modes.
+	 *
+	 * @param {string} selector
+	 * @param {string} label
+	 * @param {{ expectedCount?: number }} [options]
+	 */
+	async function assertButtonContrast(selector, label, options = {}) {
+		for (const isDark of [true, false]) {
+			await setColorMode(page, isDark);
+			const mode = isDark ? 'dark' : 'light';
+
+			const resting = await auditElements(page, selector);
+			if (options.expectedCount !== undefined) {
+				assert.equal(
+					resting.length,
+					options.expectedCount,
+					`expected ${options.expectedCount} "${label}" button(s) in ${mode} mode, found ${resting.length}`
+				);
+			} else {
+				assert.ok(resting.length >= 1, `expected "${label}" button in ${mode} mode`);
+			}
+
+			for (const entry of resting) {
+				assert.ok(
+					entry.contrastRatio >= 4.5,
+					`expected "${label}" resting contrast >= 4.5 in ${mode} mode, got ${entry.contrastRatio.toFixed(2)} (${entry.color} on ${entry.backgroundColor})`
+				);
+			}
+
+			const target = page.locator(selector).first();
+			await target.scrollIntoViewIfNeeded();
+			await target.hover();
+			const hovered = await auditElements(page, selector);
+			assert.ok(hovered.length >= 1, `expected hovered "${label}" button in ${mode} mode`);
+			assert.ok(
+				hovered[0].contrastRatio >= 4.5,
+				`expected "${label}" hover contrast >= 4.5 in ${mode} mode, got ${hovered[0].contrastRatio.toFixed(2)} (${hovered[0].color} on ${hovered[0].backgroundColor})`
+			);
+			await page.mouse.move(0, 0);
+		}
+	}
+
+	try {
+		await page.goto(`${sharedHarness.origin}/groups/${group.slug}/manage/presence`, {
+			waitUntil: 'domcontentloaded'
+		});
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (window).__GROUP_MANAGE_CONTRAST_READY)
+		);
+
+		// 1. Profile view: Co-Owners & Pending Invitations lists and Remove / Revoke buttons
+		const profileBase = buildPresencePageData(group, 'profile');
+		const profileData = {
+			...profileBase,
+			owners: [
+				{ user_id: 'owner-1', email: 'owner@biketempe.org' },
+				{ user_id: 'owner-2', email: 'coowner@biketempe.org' }
+			],
+			pendingOwnerInvites: [
+				{
+					id: 'invite-1',
+					invited_email: 'pending@biketempe.org',
+					created_at: '2026-02-01T12:00:00Z'
+				}
+			]
+		};
+		await page.evaluate(
+			async (payload) => {
+				await /** @type {any} */ (window).__mountPresence(payload);
+			},
+			{ pathname: `/groups/${group.slug}/manage/presence?view=profile`, data: profileData }
+		);
+
+		for (const isDark of [true, false]) {
+			await setColorMode(page, isDark);
+			const mode = isDark ? 'dark' : 'light';
+
+			const listLabels = await auditElements(
+				page,
+				'#presence-panel-profile ul.bg-surface-950 li > span'
+			);
+			assert.equal(
+				listLabels.length,
+				3,
+				`expected 3 manager/invite list labels in ${mode} mode, found ${listLabels.length}`
+			);
+			for (const entry of listLabels) {
+				assert.ok(
+					entry.contrastRatio >= 4.5,
+					`expected manager list label "${entry.text}" contrast >= 4.5 in ${mode} mode, got ${entry.contrastRatio.toFixed(2)} (${entry.color} on ${entry.backgroundColor})`
+				);
+			}
+		}
+
+		await assertButtonContrast(
+			'#presence-panel-profile ul.bg-surface-950 button.preset-outlined-error-500',
+			'Co-owner Remove',
+			{ expectedCount: 1 }
+		);
+		await assertButtonContrast(
+			'#presence-panel-profile ul.bg-surface-950 button.preset-outlined-warning-500',
+			'Pending invitation Revoke',
+			{ expectedCount: 1 }
+		);
+
+		// 2. Builder view: non-home page .page-address-field and Remove page button
+		const builderBase = buildPresencePageData(group, 'builder');
+		const builderData = {
+			...builderBase,
+			siteConfig: {
+				...builderBase.siteConfig,
+				site_pages: [
+					...(builderBase.siteConfig.site_pages || []),
+					{
+						id: 'about-page',
+						slug: 'about',
+						title: 'About Us',
+						nav_label: 'About Us',
+						description: 'Learn about our advocacy and community rides.',
+						is_home: false,
+						show_in_nav: true,
+						nav_order: 1,
+						blocks: []
+					}
+				]
+			}
+		};
+		await page.evaluate(
+			async (payload) => {
+				await /** @type {any} */ (window).__mountPresence(payload);
+			},
+			{ pathname: `/groups/${group.slug}/manage/presence?view=builder`, data: builderData }
+		);
+
+		await page.getByRole('tab', { name: 'About Us' }).click();
+		await page.locator('#presence-panel-builder .page-address-field').waitFor({ state: 'visible' });
+
+		for (const isDark of [true, false]) {
+			await setColorMode(page, isDark);
+			const mode = isDark ? 'dark' : 'light';
+
+			const slashPrefix = await auditElements(
+				page,
+				'#presence-panel-builder .page-address-field > span'
+			);
+			assert.equal(
+				slashPrefix.length,
+				1,
+				`expected 1 .page-address-field slash prefix in ${mode} mode, found ${slashPrefix.length}`
+			);
+			assert.ok(
+				slashPrefix[0].contrastRatio >= 4.5,
+				`expected .page-address-field "/" prefix contrast >= 4.5 in ${mode} mode, got ${slashPrefix[0].contrastRatio.toFixed(2)} (${slashPrefix[0].color} on ${slashPrefix[0].backgroundColor})`
+			);
+
+			const slugInput = await auditElements(
+				page,
+				'#presence-panel-builder .page-address-field > input'
+			);
+			assert.equal(
+				slugInput.length,
+				1,
+				`expected 1 .page-address-field input in ${mode} mode, found ${slugInput.length}`
+			);
+			assert.ok(
+				slugInput[0].contrastRatio >= 4.5,
+				`expected .page-address-field input contrast >= 4.5 in ${mode} mode, got ${slugInput[0].contrastRatio.toFixed(2)} (${slugInput[0].color} on ${slugInput[0].backgroundColor})`
+			);
+		}
+
+		await assertButtonContrast(
+			'#presence-panel-builder button.preset-outlined-error-500',
+			'Remove page',
+			{ expectedCount: 1 }
+		);
+
+		// 3. Appearance view: Website Color Palette role="group" and aria-pressed state
+		const appearanceBase = buildPresencePageData(group, 'appearance');
+		const appearanceData = {
+			...appearanceBase,
+			siteConfig: {
+				...appearanceBase.siteConfig,
+				theme_mode: 'derived'
+			}
+		};
+		await page.evaluate(
+			async (payload) => {
+				await /** @type {any} */ (window).__mountPresence(payload);
+			},
+			{ pathname: `/groups/${group.slug}/manage/presence?view=appearance`, data: appearanceData }
+		);
+
+		const paletteGroup = page.locator(
+			'#presence-panel-appearance [role="group"][aria-label="Website color palette"]'
+		);
+		await paletteGroup.waitFor({ state: 'visible' });
+
+		const readPalettePressedStates = async () =>
+			paletteGroup.locator('button').evaluateAll((buttons) =>
+				buttons.map((button) => ({
+					label: (button.querySelector('.font-bold')?.textContent || '').trim(),
+					pressed: button.getAttribute('aria-pressed')
+				}))
+			);
+
+		assert.deepEqual(await readPalettePressedStates(), [
+			{ label: 'From group brand', pressed: 'true' },
+			{ label: 'Trailhead', pressed: 'false' },
+			{ label: 'Golden hour', pressed: 'false' },
+			{ label: 'Open road', pressed: 'false' }
+		]);
+
+		await paletteGroup.getByRole('button', { name: /Trailhead/i }).click();
+		assert.deepEqual(await readPalettePressedStates(), [
+			{ label: 'From group brand', pressed: 'false' },
+			{ label: 'Trailhead', pressed: 'true' },
+			{ label: 'Golden hour', pressed: 'false' },
+			{ label: 'Open road', pressed: 'false' }
+		]);
+
+		await paletteGroup.getByRole('button', { name: /From group brand/i }).click();
+		assert.deepEqual(await readPalettePressedStates(), [
+			{ label: 'From group brand', pressed: 'true' },
+			{ label: 'Trailhead', pressed: 'false' },
+			{ label: 'Golden hour', pressed: 'false' },
+			{ label: 'Open road', pressed: 'false' }
+		]);
+
+		// Custom hex colors not matching any preset must report aria-pressed="false" on every button
+		const customAppearanceData = {
+			...appearanceData,
+			siteConfig: {
+				...appearanceData.siteConfig,
+				theme_mode: 'custom',
+				theme_colors: {
+					primary: '#123456',
+					secondary: '#234567',
+					accent: '#345678',
+					surface: '#F9FAFB'
+				}
+			}
+		};
+		await page.evaluate(
+			async (payload) => {
+				await /** @type {any} */ (window).__mountPresence(payload);
+			},
+			{
+				pathname: `/groups/${group.slug}/manage/presence?view=appearance`,
+				data: customAppearanceData
+			}
+		);
+
+		assert.deepEqual(await readPalettePressedStates(), [
+			{ label: 'From group brand', pressed: 'false' },
+			{ label: 'Trailhead', pressed: 'false' },
+			{ label: 'Golden hour', pressed: 'false' },
+			{ label: 'Open road', pressed: 'false' }
+		]);
+	} finally {
+		await context.close();
+	}
+});
