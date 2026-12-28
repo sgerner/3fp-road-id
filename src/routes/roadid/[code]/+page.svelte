@@ -177,7 +177,9 @@
 
 	{#if !notFound && !isLookupError && !isClaimed}
 		<!-- Unclaimed bracelet code -->
-		<div class="bg-surface-950 flex-1 px-5 py-8 sm:px-10 sm:py-12 lg:px-14 lg:py-16">
+		<div
+			class="bg-surface-950 flex-1 px-5 py-8 [color-scheme:dark] sm:px-10 sm:py-12 lg:px-14 lg:py-16"
+		>
 			<section class="flex max-w-xl flex-col gap-5 sm:gap-6">
 				{#if user}
 					<div class="flex flex-col gap-3">
@@ -360,7 +362,7 @@
 				</Tabs.List>
 			</div>
 
-			<Tabs.Content value="profile" class="flex-1">
+			<Tabs.Content value="profile" class="flex-1 [color-scheme:dark]">
 				{#if isLookupError}
 					<div class="bg-surface-950 flex-1 px-5 py-8 sm:px-10 sm:py-12 lg:px-14 lg:py-16">
 						<section class="flex max-w-xl flex-col gap-5 sm:gap-6" role="status" aria-live="polite">

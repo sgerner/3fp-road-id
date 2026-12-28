@@ -669,14 +669,86 @@ function buildRouteFixtures() {
 				isHostMounted: false,
 				resolvedMicrositeSlug: 'biketempe'
 			}
+		},
+		'/roadid': {
+			pathname: '/roadid',
+			layoutType: 'app',
+			entry: '/src/routes/roadid/+page.svelte',
+			seedCart: false,
+			data: {
+				currentUser: { id: 'rider-1', email: 'rider@example.com' },
+				claimedCodes: ['3feetpls'],
+				safetySummary: {
+					blood_type: 'O+',
+					has_allergies: true,
+					has_medication: false,
+					emergency_contact_count: 1
+				}
+			}
+		},
+		'/roadid/unclaimed': {
+			pathname: '/roadid/TESTUNCLAIMED',
+			layoutType: 'app',
+			entry: '/src/routes/roadid/[code]/+page.svelte',
+			seedCart: false,
+			data: {
+				lookupStatus: 'ok',
+				notFound: false,
+				retryAfterSeconds: null,
+				code: 'TESTUNCLAIMED',
+				user: null,
+				turnstileEnabled: true,
+				qrData: {
+					profile: {
+						claimed: false
+					}
+				}
+			}
+		},
+		'/roadid/claimed': {
+			pathname: '/roadid/TESTCLAIMED',
+			layoutType: 'app',
+			entry: '/src/routes/roadid/[code]/+page.svelte',
+			seedCart: false,
+			data: {
+				lookupStatus: 'ok',
+				notFound: false,
+				retryAfterSeconds: null,
+				code: 'TESTCLAIMED',
+				user: null,
+				turnstileEnabled: true,
+				qrData: {
+					profile: {
+						claimed: true,
+						is_owner: false,
+						full_name: 'Alex Rider',
+						blood_type: 'O+',
+						allergies: 'Penicillin',
+						medication: 'None',
+						emergency_contacts: [
+							{
+								name: 'Jordan Rider',
+								relationship: 'Partner',
+								phone: '480-555-0199'
+							}
+						]
+					}
+				}
+			}
 		}
 	};
 }
 
 const ROUTE_FIXTURES = buildRouteFixtures();
 const ALL_ROUTE_KEYS = Object.keys(ROUTE_FIXTURES);
-const RIDE_CONTRAST_ONLY_ROUTES = new Set(['/ride/new', '/ride/sample-ride/manage']);
-const ALL_TWELVE_ROUTES = ALL_ROUTE_KEYS.filter((key) => !RIDE_CONTRAST_ONLY_ROUTES.has(key));
+const DEDICATED_CONTRAST_ROUTES = new Set([
+	'/ride/new',
+	'/ride/sample-ride/manage',
+	'/roadid',
+	'/roadid/unclaimed',
+	'/roadid/claimed'
+]);
+const ALL_TWELVE_ROUTES = ALL_ROUTE_KEYS.filter((key) => !DEDICATED_CONTRAST_ROUTES.has(key));
 
 /** @type {import('playwright').Browser | null} */
 let sharedBrowser = null;
@@ -2099,6 +2171,98 @@ test('ride controls meet >= 4.5:1 text contrast in light and dark modes and /rid
 		mobileCtaLayout.centerOffset <= 2,
 		`/ride/new mobile CTA center offset ${mobileCtaLayout.centerOffset}px must be <= 2px (centered)`
 	);
+
+	await context.close();
+});
+
+test('Road ID focused email borders meet >= 3.0:1 and signed-in Production Update label meets >= 4.5:1 across light and dark modes', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+	const page = await context.newPage();
+	await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+	await page.waitForFunction(() => /** @type {any} */ (window).__CONTRAST_HARNESS_READY === true);
+
+	const emailStates = /** @type {const} */ ([
+		{ label: 'untouched', value: null },
+		{ label: 'invalid', value: 'not-an-email' },
+		{ label: 'valid', value: 'jane@example.com' }
+	]);
+
+	for (const colorMode of /** @type {const} */ (['light', 'dark'])) {
+		// 1. /roadid/[code] unclaimed: focused #claim-email across untouched, invalid, and valid states
+		await renderRouteInMode(page, '/roadid/unclaimed', colorMode);
+		const claimEmail = page.locator('#claim-email');
+		await claimEmail.waitFor({ state: 'visible', timeout: 5000 });
+
+		for (const state of emailStates) {
+			if (state.value !== null) {
+				await claimEmail.fill(state.value);
+			}
+			await claimEmail.focus();
+			const focusMetrics = await claimEmail.evaluate((el) =>
+				globalThis.__wcagContrast.measureControlContrast(el)
+			);
+			assert.ok(
+				focusMetrics.borderContrast >= 3.0,
+				`/roadid/unclaimed (${colorMode}, ${state.label}) focused #claim-email border contrast ${focusMetrics.borderContrast}:1 must be >= 3.0:1`
+			);
+		}
+
+		// 2. /roadid/[code] claimed: focused #owner-email across untouched, invalid, and valid states
+		await renderRouteInMode(page, '/roadid/claimed', colorMode);
+		await page.getByRole('button', { name: /Owner\? Edit Emergency ID/i }).click();
+		const ownerEmail = page.locator('#owner-email');
+		await ownerEmail.waitFor({ state: 'visible', timeout: 5000 });
+
+		for (const state of emailStates) {
+			if (state.value !== null) {
+				await ownerEmail.fill(state.value);
+			}
+			await ownerEmail.focus();
+			const focusMetrics = await ownerEmail.evaluate((el) =>
+				globalThis.__wcagContrast.measureControlContrast(el)
+			);
+			assert.ok(
+				focusMetrics.borderContrast >= 3.0,
+				`/roadid/claimed (${colorMode}, ${state.label}) focused #owner-email border contrast ${focusMetrics.borderContrast}:1 must be >= 3.0:1`
+			);
+		}
+
+		// Verify adaptive sibling tab panels (Crash Response / Safety Tips) keep the page color-scheme
+		for (const tabName of ['Crash Response', 'Safety Tips']) {
+			await page.getByRole('tab', { name: tabName }).click();
+			await page.waitForTimeout(30);
+			const activePanelScheme = await page.evaluate(() => {
+				const panel = document.querySelector('[role="tabpanel"]:not([hidden])');
+				return panel ? getComputedStyle(panel).colorScheme : null;
+			});
+			assert.equal(
+				activePanelScheme,
+				colorMode,
+				`/roadid/claimed (${colorMode}) "${tabName}" tab panel must stay in page color-scheme (${colorMode}), got ${activePanelScheme}`
+			);
+		}
+
+		// 3. /roadid signed-in: Production Update: label text contrast >= 4.5:1
+		await renderRouteInMode(page, '/roadid', colorMode);
+		const noticeMetrics = await page.evaluate(() => {
+			const { measureControlContrast, isElementVisible } = globalThis.__wcagContrast;
+			const strong = Array.from(document.querySelectorAll('aside strong')).find(
+				(el) => (el.textContent || '').trim() === 'Production Update:' && isElementVisible(el)
+			);
+			return strong ? measureControlContrast(strong) : null;
+		});
+		assert.ok(
+			noticeMetrics,
+			`Expected visible signed-in "Production Update:" label on /roadid (${colorMode})`
+		);
+		assert.ok(
+			noticeMetrics.fgContrast >= 4.5,
+			`/roadid (${colorMode}) "Production Update:" label contrast ${noticeMetrics.fgContrast}:1 must be >= 4.5:1`
+		);
+	}
 
 	await context.close();
 });
