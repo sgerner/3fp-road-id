@@ -3407,7 +3407,9 @@
 						{/if}
 
 						{#if owners.length}
-							<ul class="divide-surface-800 border-surface-700 bg-surface-950 divide-y border">
+							<ul
+								class="divide-surface-800 border-surface-700 bg-surface-950 text-surface-50 divide-y border"
+							>
 								{#each owners as owner (owner.user_id)}
 									<li class="flex items-center justify-between gap-3 px-3 py-2 text-sm">
 										<span class="truncate">
@@ -3418,7 +3420,7 @@
 										{#if owner.user_id !== data.current_user_id}
 											<button
 												type="button"
-												class="btn btn-sm preset-outlined-error-500"
+												class="btn btn-sm preset-outlined-error-500 text-surface-50"
 												disabled={Boolean(removingOwnerIds[owner.user_id])}
 												onclick={(event) =>
 													requestRemoveOwner(owner.user_id, owner.email, event.currentTarget)}
@@ -3436,7 +3438,9 @@
 								<p class="text-surface-300 text-xs font-bold tracking-[0.12em] uppercase">
 									Pending Invitations
 								</p>
-								<ul class="divide-surface-800 border-surface-700 bg-surface-950 divide-y border">
+								<ul
+									class="divide-surface-800 border-surface-700 bg-surface-950 text-surface-50 divide-y border"
+								>
 									{#each pendingOwnerInvites as invite (invite.id)}
 										<li class="flex min-w-0 items-center justify-between gap-3 px-3 py-2 text-sm">
 											<span class="min-w-0 truncate">
@@ -3445,7 +3449,7 @@
 											</span>
 											<button
 												type="button"
-												class="btn btn-sm preset-outlined-warning-500 shrink-0"
+												class="btn btn-sm preset-outlined-warning-500 text-surface-50 shrink-0"
 												disabled={Boolean(revokingInviteIds[invite.id])}
 												onclick={(event) =>
 													requestRevokeOwnerInvite(
@@ -3559,11 +3563,11 @@
 										<label class="label text-sm md:col-span-3">
 											<span class="text-surface-200 font-semibold">Page address</span>
 											<div
-												class="input page-address-field border-surface-700 bg-surface-950 flex items-center gap-1 border"
+												class="input page-address-field border-surface-700 bg-surface-950 text-surface-50 flex items-center gap-1 border"
 											>
-												<span class="opacity-50">/</span>
+												<span class="text-surface-300">/</span>
 												<input
-													class="min-w-0 grow bg-transparent outline-none"
+													class="text-surface-50 placeholder:text-surface-400 min-w-0 grow bg-transparent outline-none"
 													value={sitePage.slug}
 													oninput={(event) =>
 														updateSelectedPage({ slug: event.currentTarget.value })}
@@ -3606,7 +3610,7 @@
 											/>
 										</div>
 										<button
-											class="btn btn-sm preset-outlined-error-500 sm:ml-auto"
+											class="btn btn-sm preset-outlined-error-500 text-surface-50 sm:ml-auto"
 											type="button"
 											onclick={(event) => removeSelectedPage(event.currentTarget)}
 										>
@@ -3946,20 +3950,24 @@
 							listing.
 						</p>
 					</div>
-					<div class="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+					<div
+						class="grid gap-2 sm:grid-cols-2 xl:grid-cols-4"
+						role="group"
+						aria-label="Website color palette"
+					>
 						{#each sitePalettes as palette}
+							{@const isActivePalette = palette.colors
+								? siteConfig.theme_mode === 'custom' &&
+									Object.entries(palette.colors).every(
+										([key, value]) => siteConfig.theme_colors?.[key] === value
+									)
+								: siteConfig.theme_mode === 'derived'}
 							<button
-								class="border-surface-700 bg-surface-950 grid min-h-32 cursor-pointer content-between gap-3 border p-4 text-left {palette.colors
-									? siteConfig.theme_mode === 'custom' &&
-										Object.entries(palette.colors).every(
-											([key, value]) => siteConfig.theme_colors?.[key] === value
-										)
-										? 'border-primary-500 ring-primary-500 ring-1'
-										: ''
-									: siteConfig.theme_mode === 'derived'
-										? 'border-primary-500 ring-primary-500 ring-1'
-										: ''}"
+								class="border-surface-700 bg-surface-950 grid min-h-32 cursor-pointer content-between gap-3 border p-4 text-left {isActivePalette
+									? 'border-primary-500 ring-primary-500 ring-1'
+									: ''}"
 								type="button"
+								aria-pressed={isActivePalette}
 								onclick={() => applySitePalette(palette)}
 							>
 								<span>
