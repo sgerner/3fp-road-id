@@ -1141,3 +1141,300 @@ test('accounting toggle exposes role="group", aria-pressed, and >=4.5:1 active c
 		await mobileContext.close();
 	}
 });
+
+test('ReconciliationWorkspace meets >=4.5:1 contrast in light and dark modes, wires history disclosure ARIA, and enforces >=44px touch targets', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const fixtureData = {
+		...buildAccountingFixtureData(),
+		reconciliation_feed_items: [
+			{
+				id: 'rec-feed-1',
+				account_id: 'acct-checking',
+				transaction_date: '2026-04-01',
+				description: 'Bike shop tubes and CO2 cartridges for spring metric century',
+				amount_cents: -3200,
+				cleared_at: null
+			}
+		],
+		reconciliation_entries: [
+			{
+				id: 'rec-entry-1',
+				entry_date: '2026-04-01',
+				status: 'posted',
+				description: 'Ride hydration supplies and volunteer snacks for event support',
+				amount_cents: 4500,
+				lines: [
+					{
+						id: 'rec-line-1',
+						account_id: 'acct-checking',
+						debit_cents: 0,
+						credit_cents: 4500,
+						cleared_at: null
+					}
+				]
+			}
+		]
+	};
+
+	const workspaceProps = {
+		data: fixtureData,
+		cashAccounts: fixtureData.accounts.filter((account) => account.kind === 'asset'),
+		today: '2026-04-15'
+	};
+
+	/**
+	 * Measure rendered WCAG contrast ratio of an element's computed text color against its effective
+	 * composited background color across ancestor containers.
+	 * @param {import('playwright').Locator} locator
+	 */
+	async function measureEffectiveContrast(locator) {
+		return locator.evaluate((el) => {
+			for (const animation of el.getAnimations()) {
+				animation.finish();
+			}
+			const canvas = document.createElement('canvas');
+			canvas.width = 1;
+			canvas.height = 1;
+			const ctx = canvas.getContext('2d', { willReadFrequently: true });
+			if (!ctx) throw new Error('Failed to create 2D canvas context');
+
+			/** @param {string} cssColor */
+			const parseRgba = (cssColor) => {
+				ctx.clearRect(0, 0, 1, 1);
+				ctx.fillStyle = cssColor;
+				ctx.fillRect(0, 0, 1, 1);
+				const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+				return [r, g, b, a / 255];
+			};
+
+			// Walk ancestors from root down to element and alpha-composite backgrounds
+			/** @type {Element[]} */
+			const chain = [];
+			/** @type {Element | null} */
+			let cur = el;
+			while (cur) {
+				chain.push(cur);
+				cur = cur.parentElement;
+			}
+			chain.reverse();
+
+			const isDark = document.documentElement.classList.contains('dark');
+			// Default viewport canvas base color (white in light mode, near-black in dark mode)
+			let bg = isDark ? [0, 0, 0] : [255, 255, 255];
+			for (const node of chain) {
+				const [r, g, b, a] = parseRgba(getComputedStyle(node).backgroundColor);
+				if (a > 0) {
+					bg = [r * a + bg[0] * (1 - a), g * a + bg[1] * (1 - a), b * a + bg[2] * (1 - a)];
+				}
+			}
+
+			const style = getComputedStyle(el);
+			const [fr, fg, fb, fa] = parseRgba(style.color);
+			const fgRgb = [
+				fr * fa + bg[0] * (1 - fa),
+				fg * fa + bg[1] * (1 - fa),
+				fb * fa + bg[2] * (1 - fa)
+			];
+
+			/** @param {number[]} rgb */
+			const luminance = (rgb) => {
+				const [r, g, b] = rgb.map((channel) => {
+					const s = channel / 255;
+					return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+				});
+				return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+			};
+
+			const fgLum = luminance(fgRgb);
+			const bgLum = luminance(bg);
+			const ratio = (Math.max(fgLum, bgLum) + 0.05) / (Math.min(fgLum, bgLum) + 0.05);
+			return {
+				ratio,
+				color: style.color,
+				effectiveBg: `rgb(${Math.round(bg[0])}, ${Math.round(bg[1])}, ${Math.round(bg[2])})`
+			};
+		});
+	}
+
+	// 1. Desktop checks: disclosure ARIA and light/dark WCAG contrast across all semantic token families
+	const desktopContext = await browser.newContext({
+		viewport: { width: 1280, height: 900 },
+		hasTouch: false
+	});
+	const desktopPage = await desktopContext.newPage();
+
+	try {
+		await desktopPage.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await desktopPage.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await desktopPage.evaluate(
+			async ({ pathname, componentProps }) => {
+				await /** @type {any} */ (globalThis).__mountRoute({ pathname, componentProps });
+			},
+			{
+				pathname: '/__test/reconciliation-workspace',
+				componentProps: workspaceProps
+			}
+		);
+
+		// History disclosure ARIA: collapsed -> expanded -> collapsed
+		const historyToggle = desktopPage.getByRole('button', { name: 'View history' });
+		await historyToggle.waitFor({ state: 'visible' });
+		assert.equal(await historyToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(
+			await historyToggle.getAttribute('aria-controls'),
+			null,
+			'Collapsed history toggle must not expose a dangling aria-controls IDREF'
+		);
+		assert.equal(await desktopPage.locator('#reconciliation-history-rec-2026-03').count(), 0);
+
+		await historyToggle.click();
+		const hideHistoryToggle = desktopPage.getByRole('button', { name: 'Hide history' });
+		assert.equal(await hideHistoryToggle.getAttribute('aria-expanded'), 'true');
+		assert.equal(
+			await hideHistoryToggle.getAttribute('aria-controls'),
+			'reconciliation-history-rec-2026-03'
+		);
+		await desktopPage.locator('#reconciliation-history-rec-2026-03').waitFor({ state: 'visible' });
+
+		await hideHistoryToggle.click();
+		assert.equal(await historyToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(await historyToggle.getAttribute('aria-controls'), null);
+		assert.equal(await desktopPage.locator('#reconciliation-history-rec-2026-03').count(), 0);
+
+		// Populate workspace to render surface captions, discrepancy links, warning, success, and error text
+		await desktopPage.getByRole('button', { name: 'Add line' }).click();
+		await desktopPage.getByPlaceholder('Statement description').fill('Unmatched statement debit');
+		await desktopPage.locator('fieldset input[placeholder="0.00"]').last().fill('-10.00');
+		await desktopPage.getByLabel('Opening balance').fill('100.00');
+		await desktopPage.getByLabel('Ending balance').fill('50.00');
+		await desktopPage.getByLabel('Period begins').fill('2026-04-10');
+		await desktopPage.getByLabel('Statement ending date').fill('2026-04-01');
+
+		const surfaceCaption = desktopPage.getByText(
+			'Each confirmed row links one statement line, one bank feed item, and one ledger entry.'
+		);
+		const discrepancyLink = desktopPage.getByRole('link', { name: 'Record ledger activity' });
+		const feedDiscrepancyLink = desktopPage.getByRole('link', {
+			name: 'Review, post, or match this feed item'
+		});
+		const ledgerDiscrepancyLink = desktopPage.getByRole('link', {
+			name: 'Review ledger activity'
+		});
+		const dateRangeError = desktopPage.getByText(
+			'The period start must be on or before the ending date.'
+		);
+		const differenceValue = desktopPage
+			.locator('div', { hasText: /^Difference/ })
+			.locator('strong')
+			.first();
+
+		for (const theme of ['dark', 'light']) {
+			await desktopPage.evaluate((mode) => {
+				document.documentElement.classList.toggle('dark', mode === 'dark');
+			}, theme);
+
+			// Non-zero difference -> warning semantic token
+			await desktopPage.getByLabel('Ending balance').fill('50.00');
+
+			/** @type {Array<[string, import('playwright').Locator]>} */
+			const contrastTargets = [
+				['surface caption', surfaceCaption],
+				['discrepancy action link', discrepancyLink],
+				['feed discrepancy link', feedDiscrepancyLink],
+				['ledger discrepancy link', ledgerDiscrepancyLink],
+				['date range error', dateRangeError],
+				['non-zero rollforward difference (warning)', differenceValue]
+			];
+			for (const [label, locator] of contrastTargets) {
+				const contrast = await measureEffectiveContrast(locator);
+				assert.ok(
+					contrast.ratio >= 4.5,
+					`Expected ${label} contrast >= 4.5:1 in ${theme} mode, got ${contrast.ratio.toFixed(2)}:1 (${contrast.color} on ${contrast.effectiveBg})`
+				);
+			}
+
+			// Zero difference -> success semantic token
+			await desktopPage.getByLabel('Ending balance').fill('90.00');
+			const successContrast = await measureEffectiveContrast(differenceValue);
+			assert.ok(
+				successContrast.ratio >= 4.5,
+				`Expected zero rollforward difference (success) contrast >= 4.5:1 in ${theme} mode, got ${successContrast.ratio.toFixed(2)}:1 (${successContrast.color} on ${successContrast.effectiveBg})`
+			);
+		}
+	} finally {
+		await desktopContext.close();
+	}
+
+	// 2. Mobile coarse-pointer touch target checks (>= 44px height)
+	const mobileContext = await browser.newContext({
+		viewport: { width: 390, height: 844 },
+		hasTouch: true,
+		isMobile: true
+	});
+	const mobilePage = await mobileContext.newPage();
+
+	try {
+		await mobilePage.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await mobilePage.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await mobilePage.evaluate(
+			async ({ pathname, componentProps }) => {
+				await /** @type {any} */ (globalThis).__mountRoute({ pathname, componentProps });
+			},
+			{
+				pathname: '/__test/reconciliation-workspace',
+				componentProps: workspaceProps
+			}
+		);
+
+		// Add an outstanding statement line so all three discrepancy queue links render
+		await mobilePage.getByRole('button', { name: 'Add line' }).click();
+		for (const linkName of [
+			'Record ledger activity',
+			'Review, post, or match this feed item',
+			'Review ledger activity'
+		]) {
+			const link = mobilePage.getByRole('link', { name: linkName });
+			await link.waitFor({ state: 'visible' });
+			const box = await link.boundingBox();
+			assert.ok(box, `Expected bounding box for discrepancy link "${linkName}"`);
+			assert.ok(
+				Math.round(box.height) >= 44,
+				`Expected discrepancy link "${linkName}" height >= 44px, got ${box.height}px`
+			);
+		}
+
+		// Expand Balance-only manual review and switch to balance_only mode
+		await mobilePage.getByText('Balance-only manual review').click();
+		await mobilePage.getByLabel(/Balance-only, statement lines unverified/).check();
+
+		const feedCheckboxLabel = mobilePage
+			.locator('label', { hasText: 'Bike shop tubes and CO2 cartridges' })
+			.first();
+		await feedCheckboxLabel.waitFor({ state: 'visible' });
+		const feedRowBox = await feedCheckboxLabel.boundingBox();
+		assert.ok(feedRowBox, 'Expected bounding box for balance-only bank feed checkbox row');
+		assert.ok(
+			Math.round(feedRowBox.height) >= 44,
+			`Expected balance-only bank feed checkbox row height >= 44px, got ${feedRowBox.height}px`
+		);
+
+		const ledgerCheckboxLabel = mobilePage
+			.locator('label', { hasText: 'Ride hydration supplies and volunteer snacks' })
+			.first();
+		await ledgerCheckboxLabel.waitFor({ state: 'visible' });
+		const ledgerRowBox = await ledgerCheckboxLabel.boundingBox();
+		assert.ok(ledgerRowBox, 'Expected bounding box for balance-only ledger checkbox row');
+		assert.ok(
+			Math.round(ledgerRowBox.height) >= 44,
+			`Expected balance-only ledger checkbox row height >= 44px, got ${ledgerRowBox.height}px`
+		);
+	} finally {
+		await mobileContext.close();
+	}
+});

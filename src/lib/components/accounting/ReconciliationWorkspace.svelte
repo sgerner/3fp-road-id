@@ -1092,7 +1092,7 @@
 					/>
 				</label>
 			</div>
-			<p class="text-surface-500 -mt-2 text-xs">
+			<p class="text-surface-700-300 -mt-2 text-xs">
 				{#if liabilityAccount}
 					For card accounts, charges increase the amount owed and are positive; payments and credits
 					reduce it and are negative. Enter the liability balance as a positive amount.
@@ -1101,7 +1101,7 @@
 					The opening balance plus statement activity should equal the ending balance.
 				{/if}
 				{#if statementStartingDate && statementEndingDate && statementStartingDate > statementEndingDate}<span
-						class="text-error-700-300 font-semibold"
+						class="text-error-800 dark:text-error-300 font-semibold"
 					>
 						The period start must be on or before the ending date.</span
 					>{/if}
@@ -1112,7 +1112,7 @@
 					<strong>{groupCurrency}</strong>
 				</p>
 				{#if currencyMismatch}
-					<p role="alert" class="text-error-700-300 mt-1 font-semibold">
+					<p role="alert" class="text-error-800 dark:text-error-300 mt-1 font-semibold">
 						The statement currency does not match this group. Review the source statement and
 						account currency; this draft cannot be saved or closed until the currency matches.
 					</p>
@@ -1172,7 +1172,7 @@
 						<div class="border-surface-500/10 space-y-2 rounded-xl border p-3">
 							<p class="text-xs font-semibold [overflow-wrap:anywhere]">
 								Original statement: {selectedStatementFile.name}
-								<span class="text-surface-500 font-normal"
+								<span class="text-surface-700-300 font-normal"
 									>({Math.max(1, Math.round(selectedStatementFile.size / 1024))} KB)</span
 								>
 							</p>
@@ -1189,7 +1189,7 @@
 									alt="Uploaded bank statement preview"
 								/>
 							{:else}
-								<p class="text-surface-500 text-xs">
+								<p class="text-surface-700-300 text-xs">
 									Preview is available for PDF and image statements. The original file remains
 									attached to this form.
 								</p>
@@ -1233,11 +1233,13 @@
 									{#if discrepancy.reason}<p class="text-surface-600-400 mt-1">
 											{discrepancy.reason}
 										</p>{/if}
-									{#if discrepancy.suggestedAction}<p class="text-primary-700-300 mt-1">
+									{#if discrepancy.suggestedAction}<p
+											class="text-secondary-700 dark:text-primary-500 mt-1"
+										>
 											<span class="font-semibold">Suggested follow-up:</span>
 											{discrepancy.suggestedAction}
 										</p>{/if}
-									{#if discrepancy.relatedCandidates?.length}<p class="text-surface-500 mt-1">
+									{#if discrepancy.relatedCandidates?.length}<p class="text-surface-700-300 mt-1">
 											Related candidates: {discrepancy.relatedCandidates
 												.map((candidate) => candidate.description || candidate.id || candidate)
 												.join(' · ')}
@@ -1272,7 +1274,7 @@
 										<legend class="px-1 text-xs font-bold">Statement line {index + 1}</legend>
 										<div class="grid gap-2 sm:grid-cols-[9rem_minmax(0,1fr)_9rem_auto]">
 											<label class="label">
-												<span class="text-surface-500 text-[10px] font-semibold uppercase"
+												<span class="text-surface-700-300 text-[10px] font-semibold uppercase"
 													>Date</span
 												>
 												<input
@@ -1283,7 +1285,7 @@
 												/>
 											</label>
 											<label class="label">
-												<span class="text-surface-500 text-[10px] font-semibold uppercase"
+												<span class="text-surface-700-300 text-[10px] font-semibold uppercase"
 													>Description</span
 												>
 												<input
@@ -1296,7 +1298,7 @@
 												/>
 											</label>
 											<label class="label">
-												<span class="text-surface-500 text-[10px] font-semibold uppercase"
+												<span class="text-surface-700-300 text-[10px] font-semibold uppercase"
 													>Amount</span
 												>
 												<input
@@ -1318,7 +1320,7 @@
 										</div>
 										<div class="grid gap-2 sm:grid-cols-2">
 											<label class="label">
-												<span class="text-surface-500 text-[10px] font-semibold uppercase"
+												<span class="text-surface-700-300 text-[10px] font-semibold uppercase"
 													>Running balance on statement (optional)</span
 												>
 												<input
@@ -1331,13 +1333,13 @@
 													placeholder="If shown for this line"
 												/>
 											</label>
-											<p class="text-surface-500 self-end text-xs">
+											<p class="text-surface-700-300 self-end text-xs">
 												{line.pageReference || (line.pageNumber ? `Page ${line.pageNumber}` : '')}
 											</p>
 										</div>
 										<div class="grid gap-2 lg:grid-cols-3">
 											<label class="label">
-												<span class="text-surface-500 text-[10px] font-semibold uppercase"
+												<span class="text-surface-700-300 text-[10px] font-semibold uppercase"
 													>Bank feed row</span
 												>
 												<select
@@ -1360,7 +1362,7 @@
 												</select>
 											</label>
 											<label class="label">
-												<span class="text-surface-500 text-[10px] font-semibold uppercase"
+												<span class="text-surface-700-300 text-[10px] font-semibold uppercase"
 													>Ledger entry</span
 												>
 												<select
@@ -1375,7 +1377,7 @@
 												</select>
 											</label>
 											<label class="label">
-												<span class="text-surface-500 text-[10px] font-semibold uppercase"
+												<span class="text-surface-700-300 text-[10px] font-semibold uppercase"
 													>Review decision</span
 												>
 												<select
@@ -1407,7 +1409,7 @@
 											<span
 												><strong class="block"
 													>Split this ledger entry across statement lines</strong
-												><span class="text-surface-500"
+												><span class="text-surface-700-300"
 													>Enable on every statement line assigned to the same ledger entry. Their
 													amounts must add up to the ledger amount.</span
 												></span
@@ -1415,7 +1417,7 @@
 										</label>
 										{#if line.resolution === 'excluded' || line.resolution === 'ignored'}
 											<label class="label">
-												<span class="text-surface-500 text-[10px] font-semibold uppercase"
+												<span class="text-surface-700-300 text-[10px] font-semibold uppercase"
 													>Reason for {line.resolution === 'ignored'
 														? 'ignoring this row'
 														: 'approved exception'}</span
@@ -1431,7 +1433,7 @@
 											</label>
 										{/if}
 										{#if line.matchReason || line.matchConfidence != null || line.extractionConfidence != null}
-											<p class="text-primary-700-300 text-xs">
+											<p class="text-secondary-700 dark:text-primary-500 text-xs">
 												AI suggestion{line.matchConfidence != null
 													? ` · match ${confidenceLabel(line.matchConfidence)}`
 													: ''}{line.extractionConfidence != null
@@ -1480,18 +1482,18 @@
 											</div>
 										{/if}
 										{#if line.resolution === 'matched' && !line.entryId}
-											<p class="text-warning-700-300 text-xs font-semibold">
+											<p class="dark:text-warning-300 text-xs font-semibold text-amber-900">
 												Choose a ledger entry before confirming this match. A bank feed row is
 												optional for manually entered activity.
 											</p>
 										{:else if line.resolution === 'matched' && !line.feedItemId}
-											<p class="text-primary-700-300 text-xs">
+											<p class="text-secondary-700 dark:text-primary-500 text-xs">
 												Direct ledger match: no bank feed row is linked. The selected ledger entry
 												will be cleared when you approve.
 											</p>
 										{/if}
 										{#if ['excluded', 'ignored'].includes(line.resolution) && (line.feedItemId || line.entryId)}
-											<p class="text-warning-700-300 text-xs font-semibold">
+											<p class="dark:text-warning-300 text-xs font-semibold text-amber-900">
 												Clear the selected match fields before saving this row as an exception or
 												ignored item.
 											</p>
@@ -1501,7 +1503,7 @@
 							</div>
 						{:else}
 							<p
-								class="border-surface-500/10 text-surface-500 rounded-xl border border-dashed p-5 text-center text-sm"
+								class="border-surface-500/10 text-surface-700-300 rounded-xl border border-dashed p-5 text-center text-sm"
 							>
 								No statement lines yet. Analyze the uploaded statement or add rows manually.
 							</p>
@@ -1526,12 +1528,12 @@
 								>
 							{/snippet}
 						</ManageCardHeader>
-						<p class="text-surface-500 text-xs">
+						<p class="text-surface-700-300 text-xs">
 							Each confirmed row links one statement line, one bank feed item, and one ledger entry.
 						</p>
 						<div class="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
 							<div class="bg-surface-500/5 min-w-0 rounded-lg p-3">
-								<span class="text-surface-500 block">Needs review</span><strong
+								<span class="text-surface-700-300 block">Needs review</span><strong
 									class="mt-1 block text-base"
 									>{outstandingLines.length +
 										unmatchedFeedCandidates.length +
@@ -1539,7 +1541,7 @@
 								>
 							</div>
 							<div class="bg-surface-500/5 min-w-0 rounded-lg p-3">
-								<span class="text-surface-500 block">Ignored / exceptions</span><strong
+								<span class="text-surface-700-300 block">Ignored / exceptions</span><strong
 									class="mt-1 block text-base">{excludedLineCount}</strong
 								>
 							</div>
@@ -1569,8 +1571,9 @@
 								<div class="border-surface-500/10 flex justify-between gap-2 border-t pt-2 text-sm">
 									<span class="font-semibold">Difference</span><strong
 										class="tabular-nums {rollforwardDifference === 0
-											? 'text-success-700-300'
-											: 'text-warning-700-300'}">{formatCents(rollforwardDifference)}</strong
+											? 'text-success-900 dark:text-success-300'
+											: 'dark:text-warning-300 text-amber-900'}"
+										>{formatCents(rollforwardDifference)}</strong
 									>
 								</div>
 							</div>
@@ -1578,7 +1581,7 @@
 					</div>
 					<div class="border-surface-500/10 space-y-2 rounded-xl border p-4">
 						<h3 class="font-bold">Rows that will be cleared on approval</h3>
-						<p class="text-surface-500 text-xs">
+						<p class="text-surface-700-300 text-xs">
 							Only rows explicitly marked Matched, plus the balance-only manual selections, are sent
 							to close.
 						</p>
@@ -1612,7 +1615,7 @@
 										<p class="font-semibold">
 											Statement line needs review: {line.description || 'Unlabeled line'}
 										</p>
-										<p class="text-surface-500 mt-1">
+										<p class="text-surface-700-300 mt-1">
 											{line.transactionDate ? formatDate(line.transactionDate) : 'Date missing'} · {formatCents(
 												amountToCents(line.amount)
 											)}{line.feedItemId
@@ -1624,7 +1627,7 @@
 												: ' · no ledger entry'}
 										</p>
 										{#if !line.entryId}<a
-												class="text-primary-700-300 mt-2 inline-block font-semibold underline"
+												class="text-secondary-700 dark:text-primary-500 mt-2 inline-flex min-h-11 items-center font-semibold underline underline-offset-2"
 												href={line.feedItemId ? '?tab=banking' : '?tab=enter'}
 												>{line.feedItemId
 													? 'Review or post bank feed activity'
@@ -1639,7 +1642,7 @@
 												? 'Ignored source row · omitted from statement activity'
 												: 'Approved exception · included in statement activity'}
 										</p>
-										<p class="text-surface-500 mt-1">
+										<p class="text-surface-700-300 mt-1">
 											{line.transactionDate
 												? formatDate(line.transactionDate)
 												: 'Date not required for ignored row'} · {line.description ||
@@ -1653,9 +1656,11 @@
 								{#each unmatchedFeedCandidates.slice(0, 12) as item (item.id)}
 									<div class="bg-surface-500/5 rounded-lg p-3 text-xs">
 										<p class="font-semibold">Bank activity not matched to a statement line</p>
-										<p class="text-surface-500 mt-1 [overflow-wrap:anywhere]">{feedLabel(item)}</p>
+										<p class="text-surface-700-300 mt-1 [overflow-wrap:anywhere]">
+											{feedLabel(item)}
+										</p>
 										<a
-											class="text-primary-700-300 mt-2 inline-block font-semibold underline"
+											class="text-secondary-700 dark:text-primary-500 mt-2 inline-flex min-h-11 items-center font-semibold underline underline-offset-2"
 											href="?tab=banking">Review, post, or match this feed item</a
 										>
 									</div>
@@ -1663,11 +1668,11 @@
 								{#each unmatchedLedgerCandidates.slice(0, 12) as entry (entry.id)}
 									<div class="bg-surface-500/5 rounded-lg p-3 text-xs">
 										<p class="font-semibold">Ledger activity not matched to a statement line</p>
-										<p class="text-surface-500 mt-1 [overflow-wrap:anywhere]">
+										<p class="text-surface-700-300 mt-1 [overflow-wrap:anywhere]">
 											{ledgerLabel(entry)}
 										</p>
 										<a
-											class="text-primary-700-300 mt-2 inline-block font-semibold underline"
+											class="text-secondary-700 dark:text-primary-500 mt-2 inline-flex min-h-11 items-center font-semibold underline underline-offset-2"
 											href="?tab=enter">Review ledger activity</a
 										>
 									</div>
@@ -1703,7 +1708,7 @@
 						/>
 						<span
 							><strong class="block text-sm">Statement-line review</strong><span
-								class="text-surface-500 text-xs"
+								class="text-surface-700-300 text-xs"
 								>Use extracted or manually entered lines and review all three sources.</span
 							></span
 						>
@@ -1722,13 +1727,13 @@
 						/>
 						<span
 							><strong class="block text-sm">Balance-only, statement lines unverified</strong><span
-								class="text-surface-500 text-xs"
+								class="text-surface-700-300 text-xs"
 								>Select cleared feed and ledger activity, then attest that transaction-line matching
 								was not performed.</span
 							></span
 						>
 					</label>
-					{#if statementModeLocked}<p class="text-warning-700-300 px-2 text-xs">
+					{#if statementModeLocked}<p class="dark:text-warning-300 px-2 text-xs text-amber-900">
 							This draft contains statement lines, so its verification mode cannot be changed to
 							balance-only.
 						</p>{/if}
@@ -1741,7 +1746,7 @@
 								>
 									{#each workspaceFeedCandidates as item (item.id)}
 										<label
-											class="hover:bg-surface-500/5 flex cursor-pointer items-center gap-2 p-2 text-xs"
+											class="hover:bg-surface-500/5 flex min-h-11 cursor-pointer items-center gap-2 px-3 py-2 text-xs"
 											><input
 												class="checkbox"
 												type="checkbox"
@@ -1750,7 +1755,7 @@
 												onchange={markWorkspaceDirty}
 											/><span class="min-w-0 flex-1 truncate">{feedLabel(item)}</span></label
 										>
-									{:else}<p class="text-surface-500 p-3 text-xs">
+									{:else}<p class="text-surface-700-300 p-3 text-xs">
 											No eligible bank activity for this account and period.
 										</p>{/each}
 								</div>
@@ -1762,7 +1767,7 @@
 								>
 									{#each workspaceLedgerCandidates as entry (entry.id)}
 										<label
-											class="hover:bg-surface-500/5 flex cursor-pointer items-center gap-2 p-2 text-xs"
+											class="hover:bg-surface-500/5 flex min-h-11 cursor-pointer items-center gap-2 px-3 py-2 text-xs"
 											><input
 												class="checkbox"
 												type="checkbox"
@@ -1771,7 +1776,7 @@
 												onchange={markWorkspaceDirty}
 											/><span class="min-w-0 flex-1 truncate">{ledgerLabel(entry)}</span></label
 										>
-									{:else}<p class="text-surface-500 p-3 text-xs">
+									{:else}<p class="text-surface-700-300 p-3 text-xs">
 											No eligible ledger activity for this account and period.
 										</p>{/each}
 								</div>
@@ -1848,7 +1853,7 @@
 
 			<ManageActionRow class="border-surface-500/10 border-t pt-4">
 				{#snippet lead()}
-					<p class="text-surface-500 text-xs">
+					<p class="text-surface-700-300 text-xs">
 						Save your review as a draft before approving it. A draft can be reopened and edited
 						later.
 					</p>
@@ -1930,6 +1935,10 @@
 								<button
 									class="btn btn-sm preset-tonal-surface font-semibold"
 									type="button"
+									aria-expanded={expandedReconciliationId === reconciliation.id}
+									aria-controls={expandedReconciliationId === reconciliation.id
+										? `reconciliation-history-${reconciliation.id}`
+										: undefined}
 									onclick={() =>
 										(expandedReconciliationId =
 											expandedReconciliationId === reconciliation.id ? '' : reconciliation.id)}
@@ -1952,21 +1961,21 @@
 										>
 									</form>{/if}
 							{/snippet}
-							<p class="text-surface-500 mt-1 text-xs [overflow-wrap:anywhere]">
+							<p class="text-surface-700-300 mt-1 text-xs [overflow-wrap:anywhere]">
 								{reconciliation.period_start_date || reconciliation.statement_starting_date
 									? `${formatDate(reconciliation.period_start_date || reconciliation.statement_starting_date)} – `
 									: ''}{formatDate(reconciliation.statement_ending_date)} · Statement {formatCents(
 									reconciliation.statement_ending_balance_cents
 								)} · Ledger {formatCents(reconciliation.book_balance_cents)}
 							</p>
-							<p class="text-surface-500 mt-1 text-xs [overflow-wrap:anywhere]">
+							<p class="text-surface-700-300 mt-1 text-xs [overflow-wrap:anywhere]">
 								Difference {formatCents(
 									reconciliation.difference_cents
 								)}{reconciliation.statement_file_name
 									? ` · ${reconciliation.statement_file_name}`
 									: ''}
 							</p>
-							<p class="text-surface-500 mt-1 text-xs">
+							<p class="text-surface-700-300 mt-1 text-xs">
 								Verification: {['balance_only', 'legacy'].includes(reconciliation.verification_mode)
 									? 'Balance-only · statement lines unverified'
 									: reconciliation.verification_status === 'qualified'
@@ -1979,7 +1988,10 @@
 							</p>
 						</ManageCardHeader>
 						{#if expandedReconciliationId === reconciliation.id}
-							<div class="bg-surface-500/5 mt-3 space-y-2 rounded-xl p-3">
+							<div
+								id={`reconciliation-history-${reconciliation.id}`}
+								class="bg-surface-500/5 mt-3 space-y-2 rounded-xl p-3"
+							>
 								<p class="text-xs font-bold">Saved statement lines and match history</p>
 								{#if storedLinesFor(reconciliation.id).length}
 									<div class="divide-surface-500/10 divide-y">
@@ -1989,14 +2001,14 @@
 												<span class="[overflow-wrap:anywhere]"
 													>{line.transactionDate ? formatDate(line.transactionDate) : 'No date'} · {line.description ||
 														'Statement line'} · {formatCents(amountToCents(line.amount))}</span
-												><span class="text-surface-500 [overflow-wrap:anywhere]"
+												><span class="text-surface-700-300 [overflow-wrap:anywhere]"
 													>{line.resolution}{line.feedItemId ? ' · feed matched' : ''}{line.entryId
 														? ' · ledger matched'
 														: ''}{line.excludeReason ? ` · ${line.excludeReason}` : ''}</span
 												>
 											</div>{/each}
 									</div>
-								{:else}<p class="text-surface-500 text-xs">
+								{:else}<p class="text-surface-700-300 text-xs">
 										No transaction lines were stored for this reconciliation.
 									</p>{/if}
 								{#if reconciliation.status === 'completed'}
