@@ -533,6 +533,43 @@ test('src/3fp.css theme tokens meet WCAG 2.1 AA contrast for all light/dark repl
 			fg: color('surface-300'),
 			bg: darkSurfaceCard,
 			min: 4.5
+		},
+		// Newsletter studio subject field
+		{
+			label: 'Newsletter subject input text (light surface-50)',
+			fg: color('surface-950'),
+			bg: color('surface-50'),
+			min: 4.5
+		},
+		{
+			label: 'Newsletter subject input text (dark surface-950)',
+			fg: color('surface-50'),
+			bg: color('surface-950'),
+			min: 4.5
+		},
+		{
+			label: 'Newsletter subject label & counter (light surface-50)',
+			fg: color('surface-700'),
+			bg: color('surface-50'),
+			min: 4.5
+		},
+		{
+			label: 'Newsletter subject label & counter (dark surface-950)',
+			fg: color('surface-300'),
+			bg: color('surface-950'),
+			min: 4.5
+		},
+		{
+			label: 'Newsletter subject placeholder (light surface-50)',
+			fg: color('surface-600'),
+			bg: color('surface-50'),
+			min: 4.5
+		},
+		{
+			label: 'Newsletter subject placeholder (dark surface-950)',
+			fg: color('surface-400'),
+			bg: color('surface-950'),
+			min: 4.5
 		}
 	);
 
@@ -767,4 +804,22 @@ test('accounting page uses WCAG AA tokens, toggle ARIA semantics, and coarse-poi
 	);
 	assert.match(addReceiptButton, /\bbtn\b[^"]*\bbtn-sm\b/);
 	assert.match(addReceiptButton, /\btext-secondary-700 dark:text-primary-500\b/);
+});
+
+test('newsletter studio subject field uses adaptive contrast tokens instead of hardcoded dark fill and opacity dimming', () => {
+	const emailPage = readRepoFile('src/routes/groups/[slug]/manage/email/+page.svelte');
+	const subjectField = sliceAround(emailPage, 'class="email-subject-field', 40, 820);
+
+	assert.match(subjectField, /\bbg-surface-50-950\b/);
+	assert.match(subjectField, /\btext-surface-950-50\b/);
+	assert.match(subjectField, /\bborder-surface-600-400\b/);
+	assert.match(subjectField, /\bfocus-within:border-surface-950\b/);
+	assert.match(subjectField, /\bdark:focus-within:border-primary-500\b/);
+	assert.match(subjectField, /\btext-surface-700-300\b/);
+	assert.match(subjectField, /\bplaceholder:text-surface-600-400\b/);
+	assert.match(subjectField, /\bbg-surface-300-700\b/);
+
+	assert.doesNotMatch(subjectField, /\bbg-surface-950\/70\b/);
+	assert.doesNotMatch(subjectField, /\bopacity-75\b/);
+	assert.doesNotMatch(subjectField, /\bopacity-50\b/);
 });

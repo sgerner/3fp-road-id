@@ -1193,23 +1193,23 @@
 		<section aria-label="Email setup" class="card preset-tonal-surface grid min-w-0 gap-3 p-3">
 			<div class="flex min-w-0 flex-wrap items-center gap-2">
 				<div
-					class="email-subject-field border-surface-500 bg-surface-950/70 focus-within:border-primary-500 flex max-w-full min-w-0 flex-1 basis-52 items-center gap-2 rounded-lg border px-2.5 py-1.5 sm:basis-64 sm:px-3"
+					class="email-subject-field border-surface-600-400 bg-surface-50-950 text-surface-950-50 focus-within:border-surface-950 dark:focus-within:border-primary-500 flex max-w-full min-w-0 flex-1 basis-52 items-center gap-2 rounded-lg border px-2.5 py-1.5 sm:basis-64 sm:px-3"
 				>
 					<label
 						for="email-subject-input"
-						class="shrink-0 text-xs font-semibold whitespace-nowrap opacity-75"
+						class="text-surface-700-300 shrink-0 text-xs font-semibold whitespace-nowrap"
 					>
 						Subject line
 					</label>
-					<span class="bg-surface-700 h-4 w-px shrink-0" aria-hidden="true"></span>
+					<span class="bg-surface-300-700 h-4 w-px shrink-0" aria-hidden="true"></span>
 					<input
 						id="email-subject-input"
-						class="min-w-0 flex-1 border-0 bg-transparent p-0 text-sm focus:ring-0 focus:outline-none"
+						class="placeholder:text-surface-600-400 min-w-0 flex-1 border-0 bg-transparent p-0 text-sm focus:ring-0 focus:outline-none"
 						bind:value={draft.subject}
 						maxlength="300"
 						placeholder="A useful reason to open"
 					/>
-					<span class="hidden shrink-0 text-xs tabular-nums opacity-50 sm:inline"
+					<span class="text-surface-700-300 hidden shrink-0 text-xs tabular-nums sm:inline"
 						>{draft.subject.length}/300</span
 					>
 				</div>
