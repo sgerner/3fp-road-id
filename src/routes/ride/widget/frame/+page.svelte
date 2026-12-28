@@ -664,11 +664,15 @@
 		<!-- ── Filters ── -->
 		{#if showFilters}
 			<div class="widget-filters" transition:slide={{ duration: 180 }}>
-				<label class="field search">
-					<span>Search</span>
+				<div class="field search">
+					<label for="widget-ride-search">Search</label>
 					<div class="search-input-wrap">
 						<IconSearch class="search-icon h-3.5 w-3.5" />
-						<input bind:value={search} placeholder="Title, location, host..." />
+						<input
+							id="widget-ride-search"
+							bind:value={search}
+							placeholder="Title, location, host..."
+						/>
 						{#if search}
 							<button
 								class="search-clear"
@@ -680,7 +684,7 @@
 							</button>
 						{/if}
 					</div>
-				</label>
+				</div>
 				<label class="field">
 					<span>Date</span>
 					<select bind:value={datePreset}>
@@ -715,9 +719,9 @@
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 	<main id="main-content" tabindex={-1} class="widget-body">
 		{#if frameNotice}
-			<div class="widget-notice geocode-notice" role="status">
+			<div class="widget-notice geocode-notice">
 				<IconMapPin class="h-4 w-4 shrink-0" />
-				<div class="widget-notice-content">
+				<div class="widget-notice-content" role="status">
 					<strong>{frameNotice.title}</strong>
 					<span>{frameNotice.message}</span>
 				</div>
@@ -1271,7 +1275,8 @@
 		flex-direction: column;
 		gap: 0.28rem;
 	}
-	.field span {
+	.field span,
+	.field > label {
 		font-size: 0.66rem;
 		font-weight: 700;
 		text-transform: uppercase;
@@ -1856,7 +1861,8 @@
 		background: var(--widget-accent-soft);
 	}
 	td.day-cell.out {
-		opacity: 0.4;
+		background: var(--widget-bg);
+		border-style: dashed;
 	}
 	.day-cell-inner {
 		height: 128px;

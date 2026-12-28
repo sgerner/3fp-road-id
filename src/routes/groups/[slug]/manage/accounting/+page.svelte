@@ -1753,17 +1753,13 @@
 	{:else if form?.accounting_success}
 		<div
 			class="card border-success-500/30 bg-success-500/10 text-success-900 dark:text-success-300 rounded-xl p-4 text-sm font-semibold"
-			role="status"
-			aria-live="polite"
 		>
-			<p>Saved successfully.</p>
+			<p role="status">Saved successfully.</p>
 			{#if form.accounting_warning}
-				<p
+				<div
 					class="card border-warning-500/30 bg-warning-500/10 dark:text-warning-300 mt-3 p-3 text-sm font-semibold text-amber-900"
-					role="alert"
-					aria-live="assertive"
 				>
-					{form.accounting_warning}
+					<p role="alert">{form.accounting_warning}</p>
 					<button
 						class="btn btn-sm preset-outlined-surface-500 mt-2 font-semibold"
 						type="button"
@@ -1771,7 +1767,7 @@
 					>
 						Attach receipt to saved transaction
 					</button>
-				</p>
+				</div>
 			{/if}
 		</div>
 	{/if}

@@ -4,6 +4,7 @@
 	import IconCheckCircle from '@lucide/svelte/icons/circle-check';
 	import AdminHero from '#lib/components/admin/AdminHero.svelte';
 	import AdminNotice from '#lib/components/admin/AdminNotice.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import ResponsiveTableScroll from '#lib/components/ui/ResponsiveTableScroll.svelte';
 
 	/** @type {Record<string, any>} */
@@ -12,12 +13,102 @@
 	const values = $derived(form?.values ?? data.initialValues);
 	const result = $derived(form?.result ?? null);
 	let isSubmitting = $state(false);
+	let confirmDialogOpen = $state(false);
+	/** @type {HTMLFormElement | null} */
+	let importFormEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let submitButtonEl = $state(null);
+	let confirmedLiveSubmit = false;
+	/** @type {(() => void) | null} */
+	let pendingConfirmResolve = null;
+	/** @type {{ publish: boolean; slugPrefix: string; createdByUserId: string }} */
+	let pendingImport = $state({
+		publish: false,
+		slugPrefix: '',
+		createdByUserId: ''
+	});
 
-	function handleEnhance() {
+	const confirmDetails = $derived([
+		{
+			label: 'Publish mode',
+			value: pendingImport.publish ? 'Publish immediately' : 'Save as drafts (unpublished)'
+		},
+		{
+			label: 'Slug prefix',
+			value: pendingImport.slugPrefix || '(none)'
+		},
+		{
+			label: 'Created by user ID',
+			value: pendingImport.createdByUserId || data.initialValues.createdByUserId || '(default)'
+		}
+	]);
+
+	function handleConfirmCancel() {
+		confirmedLiveSubmit = false;
+	}
+
+	/**
+	 * @returns {Promise<void>}
+	 */
+	function confirmLiveImport() {
+		if (!importFormEl || !importFormEl.isConnected || isSubmitting) {
+			return Promise.resolve();
+		}
+		return new Promise((resolve) => {
+			confirmedLiveSubmit = true;
+			pendingConfirmResolve = resolve;
+			try {
+				importFormEl?.requestSubmit();
+			} catch (error) {
+				confirmedLiveSubmit = false;
+				pendingConfirmResolve = null;
+				resolve();
+				throw error;
+			}
+			if (confirmedLiveSubmit) {
+				confirmedLiveSubmit = false;
+				pendingConfirmResolve = null;
+				resolve();
+			}
+		});
+	}
+
+	/**
+	 * @param {{ formData: FormData; cancel: () => void }} input
+	 */
+	function handleEnhance({ formData, cancel }) {
+		const rawJson = String(formData.get('json') ?? '').trim();
+		const publish = formData.get('publish') === 'on';
+		const dryRun = formData.get('dryRun') === 'on';
+		const slugPrefix = String(formData.get('slugPrefix') ?? '').trim();
+		const createdByUserId = String(formData.get('createdByUserId') ?? '').trim();
+
+		if (!dryRun && rawJson.length > 0 && !confirmedLiveSubmit) {
+			cancel();
+			if (confirmDialogOpen || isSubmitting) return;
+			pendingImport = {
+				publish,
+				slugPrefix,
+				createdByUserId
+			};
+			confirmDialogOpen = true;
+			return;
+		}
+
+		confirmedLiveSubmit = false;
+		const resolvePending = pendingConfirmResolve;
+		pendingConfirmResolve = null;
 		isSubmitting = true;
-		return async ({ update }) => {
-			await update();
-			isSubmitting = false;
+		return async (
+			/** @type {{ update: (options?: { reset?: boolean }) => Promise<void> }} */ { update }
+		) => {
+			try {
+				// A form reset would untick "Dry run only" after a preview.
+				await update({ reset: false });
+			} finally {
+				isSubmitting = false;
+				resolvePending?.();
+			}
 		};
 	}
 </script>
@@ -40,7 +131,12 @@
 </AdminHero>
 
 <div class="flex min-w-0 flex-col gap-10 px-6 py-10 sm:px-10 lg:px-14 lg:py-14">
-	<form method="POST" use:enhance={handleEnhance} class="flex max-w-4xl min-w-0 flex-col gap-10">
+	<form
+		bind:this={importFormEl}
+		method="POST"
+		use:enhance={handleEnhance}
+		class="flex max-w-4xl min-w-0 flex-col gap-10"
+	>
 		<section class="flex min-w-0 flex-col gap-5" aria-labelledby="import-settings-heading">
 			<div class="flex items-center gap-3">
 				<span
@@ -78,11 +174,15 @@
 			</div>
 
 			<div class="flex flex-wrap gap-x-8 gap-y-3">
-				<label class="flex cursor-pointer items-center gap-3 text-sm font-bold">
+				<label
+					class="flex cursor-pointer items-center gap-3 text-sm font-bold pointer-coarse:min-h-11"
+				>
 					<input type="checkbox" name="publish" checked={values.publish} class="checkbox" />
 					<span>Publish imported rides</span>
 				</label>
-				<label class="flex cursor-pointer items-center gap-3 text-sm font-bold">
+				<label
+					class="flex cursor-pointer items-center gap-3 text-sm font-bold pointer-coarse:min-h-11"
+				>
 					<input type="checkbox" name="dryRun" checked={values.dryRun} class="checkbox" />
 					<span>Dry run only</span>
 				</label>
@@ -111,6 +211,7 @@
 		{/if}
 
 		<button
+			bind:this={submitButtonEl}
 			class="btn preset-filled-primary-500 w-full self-start px-7 py-4 sm:w-auto"
 			type="submit"
 			disabled={isSubmitting}
@@ -258,3 +359,23 @@
 		</section>
 	{/if}
 </div>
+
+<ConfirmDialog
+	bind:open={confirmDialogOpen}
+	title={pendingImport.publish ? 'Import and publish rides?' : 'Import rides as drafts?'}
+	description={pendingImport.publish
+		? 'This live import will write rides to the database and publish them immediately.'
+		: 'This live import will write unpublished draft rides to the database.'}
+	details={confirmDetails}
+	warning={pendingImport.publish
+		? 'Published rides become visible on the public ride calendar right away. Run a dry run first if you want to preview the batch.'
+		: 'This will write new draft rides to the database. Enable "Dry run only" if you only want a preview.'}
+	confirmLabel={pendingImport.publish ? 'Import and publish' : 'Import drafts'}
+	busyLabel="Importing…"
+	cancelLabel="Cancel"
+	tone={pendingImport.publish ? 'danger' : 'warning'}
+	busy={isSubmitting}
+	returnFocusEl={submitButtonEl}
+	onConfirm={confirmLiveImport}
+	onCancel={handleConfirmCancel}
+/>

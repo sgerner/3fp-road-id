@@ -532,8 +532,8 @@
 
 <section
 	class={embedded
-		? 'min-w-0 space-y-4'
-		: 'border-surface-700 bg-surface-900 min-w-0 space-y-4 border-2 p-4 sm:p-5'}
+		? 'min-w-0 space-y-4 [color-scheme:dark]'
+		: 'border-surface-700 bg-surface-900 min-w-0 space-y-4 border-2 p-4 [color-scheme:dark] sm:p-5'}
 >
 	<div class="flex min-w-0 flex-wrap items-start justify-between gap-4">
 		<div class="min-w-0 space-y-1">
@@ -751,7 +751,7 @@
 
 			{#if totalPages > 1}
 				<div class="flex min-w-0 flex-wrap items-center justify-between gap-3">
-					<p class="text-surface-400 m-0 text-xs">
+					<p class="text-surface-300 m-0 text-xs">
 						Showing {(currentPage - 1) * PAGE_SIZE + 1}–{Math.min(
 							currentPage * PAGE_SIZE,
 							filteredItems.length
@@ -797,7 +797,7 @@
 {#if previewAsset}
 	<dialog
 		bind:this={previewDialog}
-		class="border-surface-700 border-t-primary-500 bg-surface-950 text-surface-50 backdrop:bg-surface-950/80 fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-[min(56rem,calc(100vw-2rem))] min-w-0 overflow-hidden border-2 border-t-4 p-0"
+		class="border-surface-700 border-t-primary-500 bg-surface-950 text-surface-50 backdrop:bg-surface-950/80 fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-[min(56rem,calc(100vw-2rem))] min-w-0 overflow-hidden border-2 border-t-4 p-0 [color-scheme:dark]"
 		aria-label={`Preview ${previewAsset.fileName}`}
 		onclose={handlePreviewClose}
 		oncancel={unlockPreviewScroll}

@@ -1503,7 +1503,7 @@
 	separator=" | "
 />
 
-<div class="membership-manage">
+<div class="membership-manage dark">
 	<!-- View Switcher Header -->
 	<div class="view-header">
 		<RovingTabList
@@ -2911,6 +2911,8 @@
 
 <style>
 	.membership-manage {
+		color-scheme: dark;
+		color: var(--color-surface-50);
 		--color-error-contrast-500: var(--color-surface-950);
 		--card-bg: var(--color-surface-900);
 		--card-border: var(--color-surface-800);
@@ -2945,6 +2947,7 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 0.75rem;
+		background: var(--color-surface-950);
 		border-bottom: 2px solid var(--card-border);
 	}
 

@@ -1000,12 +1000,11 @@
 	{/if}
 	{#if isSponsorshipPreview}
 		<section
-			role="status"
 			aria-label="Draft sponsorship preview"
 			class="bg-warning-500 text-surface-950 border-surface-950 border-b-[3px] px-6 py-4 sm:px-10 lg:px-14"
 		>
 			<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-				<div class="space-y-1">
+				<div role="status" class="space-y-1">
 					<p class="m-0 flex items-center gap-2 text-xs font-black tracking-[0.2em] uppercase">
 						<span class="bg-surface-950 text-warning-400 px-2 py-0.5">Draft</span>
 						<span>Read-only sponsorship preview</span>
@@ -1019,7 +1018,7 @@
 				{#if sponsorshipPreviewRequest?.groupSlug}
 					<a
 						href={`/groups/${encodeURIComponent(sponsorshipPreviewRequest.groupSlug)}/manage#sponsorship-requests`}
-						class="bg-surface-950 text-warning-400 hover:bg-secondary-500 hover:text-surface-50 inline-flex shrink-0 items-center justify-center px-4 py-2.5 text-xs font-black tracking-wide uppercase transition hover:no-underline"
+						class="bg-surface-950 text-warning-400 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 shrink-0 items-center justify-center px-4 py-2.5 text-xs font-black tracking-wide uppercase transition hover:no-underline"
 					>
 						Back to sponsorship queue
 					</a>
@@ -1234,7 +1233,7 @@
 				{:else if !currentUser}
 					<button
 						type="button"
-						class="border-surface-950 bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 shrink-0 border-[3px] px-4 py-2.5 text-xs font-black tracking-[0.16em] uppercase transition"
+						class="border-surface-950 bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 inline-flex min-h-11 shrink-0 items-center justify-center border-[3px] px-4 py-2.5 text-xs font-black tracking-[0.16em] uppercase transition"
 						onclick={() => window.dispatchEvent(new Event('open-login'))}
 					>
 						Log in to claim this ride
