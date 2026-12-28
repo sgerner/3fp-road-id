@@ -929,13 +929,13 @@
 					<div class="grid grid-cols-2 gap-2">
 						<a
 							href="/merch"
-							class="border-surface-400 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline"
+							class="border-surface-400 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline pointer-coarse:min-h-11"
 						>
 							Browse the shop
 						</a>
 						<a
 							href="/donate"
-							class="border-surface-400 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline"
+							class="border-surface-400 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline pointer-coarse:min-h-11"
 						>
 							Donate to street safety
 						</a>
@@ -1534,7 +1534,7 @@
 							<button
 								type="button"
 								aria-pressed={Number(donationAmount) === 0}
-								class="border-surface-950 cursor-pointer border-[3px] px-4 py-2.5 text-xs font-black tracking-wide uppercase transition {Number(
+								class="border-surface-950 cursor-pointer border-[3px] px-4 py-2.5 text-xs font-black tracking-wide uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 {Number(
 									donationAmount
 								) === 0
 									? 'bg-surface-950 text-primary-500'
@@ -1551,7 +1551,7 @@
 								<button
 									type="button"
 									aria-pressed={Number(donationAmount) === preset}
-									class="border-surface-950 cursor-pointer border-[3px] px-4 py-2.5 text-xs font-black tracking-wide uppercase tabular-nums transition {Number(
+									class="border-surface-950 cursor-pointer border-[3px] px-4 py-2.5 text-xs font-black tracking-wide uppercase tabular-nums transition pointer-coarse:min-h-11 pointer-coarse:min-w-11 {Number(
 										donationAmount
 									) === preset
 										? 'bg-surface-950 text-primary-500'
@@ -1740,13 +1740,13 @@
 							<div class="grid grid-cols-2 gap-3">
 								<a
 									href="/merch"
-									class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2.5 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline"
+									class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2.5 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline pointer-coarse:min-h-11"
 								>
 									Browse the shop
 								</a>
 								<a
 									href="/donate"
-									class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2.5 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline"
+									class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:text-primary-500 flex items-center justify-center border-2 px-3 py-2.5 text-center text-xs font-black tracking-wider uppercase transition hover:no-underline pointer-coarse:min-h-11"
 								>
 									Donate to street safety
 								</a>

@@ -1642,7 +1642,7 @@
 						{#if hasProfileFieldConflicts}
 							<button
 								type="button"
-								class="border-surface-950 bg-surface-950 text-primary-500 hover:bg-surface-900 focus-visible:outline-surface-950 min-h-9 shrink-0 rounded-none border-2 px-3 py-1 text-xs font-black tracking-wide uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+								class="border-surface-950 bg-surface-950 text-primary-500 hover:bg-surface-900 focus-visible:outline-surface-950 min-h-9 shrink-0 rounded-none border-2 px-3 py-1 text-xs font-black tracking-wide uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 								onclick={() =>
 									selectedProfile && applyProfileToForm(selectedProfile, { overwriteManual: true })}
 							>
