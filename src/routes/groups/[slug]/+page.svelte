@@ -1001,7 +1001,6 @@
 				class="bg-warning-500 text-surface-950 border-surface-950 border-t-[3px] px-6 py-8 sm:px-10 lg:px-14"
 				in:fade={{ duration: 200 }}
 				aria-labelledby="claim-heading"
-				role="status"
 			>
 				<div class="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
 					<div class="flex min-w-0 items-start gap-4">
@@ -1011,7 +1010,7 @@
 						>
 							<IconInfo class="h-6 w-6" />
 						</div>
-						<div class="min-w-0">
+						<div class="min-w-0" role="status">
 							<h2
 								id="claim-heading"
 								class="text-surface-950! m-0 scroll-mt-[calc(var(--app-header-height,4.5rem)+5.5rem)] text-2xl font-black wrap-anywhere uppercase"

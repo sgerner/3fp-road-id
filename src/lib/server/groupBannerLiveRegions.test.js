@@ -113,6 +113,9 @@ const { default: NewGroupPage } = await import('../../routes/groups/new/+page.sv
 const { default: GroupProfilePage } = await import('../../routes/groups/[slug]/+page.svelte');
 const { default: GroupMembershipPage } =
 	await import('../../routes/groups/[slug]/membership/+page.svelte');
+const { default: GroupAccountingPage } =
+	await import('../../routes/groups/[slug]/manage/accounting/+page.svelte');
+const { default: RideDetailPage } = await import('../../routes/ride/[slug]/+page.svelte');
 
 /**
  * @param {any} component
@@ -135,6 +138,39 @@ function findTags(doc, predicate) {
  */
 function getText(node) {
 	return DomUtils.textContent(node).replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * @param {any} doc
+ * @param {string} routeLabel
+ */
+function assertCleanLiveRegions(doc, routeLabel) {
+	const liveRegions = findTags(
+		doc,
+		(el) => el.attribs?.role === 'status' || el.attribs?.role === 'alert'
+	);
+	for (const region of liveRegions) {
+		const interactiveDescendants = DomUtils.findAll(
+			(node) => node.type === 'tag' && (node.name === 'a' || node.name === 'button'),
+			region.children || []
+		);
+		assert.equal(
+			interactiveDescendants.length,
+			0,
+			`Expected no <a> or <button> inside [role="${region.attribs.role}"] on ${routeLabel}`
+		);
+
+		const nestedLiveRegions = DomUtils.findAll(
+			(node) =>
+				node.type === 'tag' && (node.attribs?.role === 'status' || node.attribs?.role === 'alert'),
+			region.children || []
+		);
+		assert.equal(
+			nestedLiveRegions.length,
+			0,
+			`Expected no nested live region inside [role="${region.attribs.role}"] on ${routeLabel}`
+		);
+	}
 }
 
 const BASE_MEMBERSHIP_DATA = {
@@ -441,4 +477,246 @@ test('/groups/[slug] renders follow success with role="status" and follow errors
 		1,
 		'Expected ?follow=error with follow_msg on /groups/[slug] to render inside role="alert"'
 	);
+});
+
+const BASE_RIDE_DETAIL_DATA = {
+	ride: {
+		activity: {
+			id: 'ride-1',
+			slug: 'tempe-sunrise-loop',
+			title: 'Tempe Sunrise Loop',
+			summary: 'Friendly morning spin around Tempe Town Lake.',
+			description: 'Meet near the boathouse for a steady social pace.',
+			timezone: 'America/Phoenix',
+			start_location_name: 'Tempe Town Lake Marina',
+			start_location_address: '550 E Tempe Town Lake, Tempe, AZ',
+			host_user_id: null,
+			host_group_id: null
+		},
+		rideDetails: {
+			image_urls: []
+		},
+		occurrences: [
+			{
+				id: 'occ-1',
+				starts_at: '2026-12-28T14:00:00.000Z',
+				ends_at: '2026-12-28T16:00:00.000Z',
+				status: 'scheduled'
+			}
+		],
+		difficultyLevels: [],
+		ridingDisciplines: [],
+		recurrenceRule: null
+	},
+	canManage: false,
+	initialOccurrenceId: 'occ-1',
+	isSponsorshipPreview: false,
+	sponsorshipPreviewRequest: null,
+	currentUser: null
+};
+
+test('/ride/[slug] scopes sponsorship preview live region to text and enforces min-h-11 on ride actions', () => {
+	mockPageState.url = new URL('https://3fp.org/ride/tempe-sunrise-loop?preview=1');
+	const previewData = {
+		...BASE_RIDE_DETAIL_DATA,
+		isSponsorshipPreview: true,
+		sponsorshipPreviewRequest: {
+			groupName: 'Tempe Bicycle Action Group',
+			groupSlug: 'tempe-bicycle-action-group'
+		}
+	};
+	mockPageState.data = previewData;
+
+	const { body: previewBody } = renderComponent(RideDetailPage, {
+		data: previewData
+	});
+	const previewDoc = parseDocument(previewBody);
+	assertCleanLiveRegions(previewDoc, '/ride/[slug] (sponsorship preview)');
+
+	const previewSections = findTags(
+		previewDoc,
+		(el) => el.name === 'section' && el.attribs['aria-label'] === 'Draft sponsorship preview'
+	);
+	assert.equal(previewSections.length, 1, 'Expected Draft sponsorship preview landmark section');
+	assert.equal(
+		previewSections[0].attribs.role,
+		undefined,
+		'Expected outer Draft sponsorship preview section not to carry role="status"'
+	);
+
+	const previewStatusBlocks = findTags(
+		previewDoc,
+		(el) =>
+			el.name === 'div' &&
+			el.attribs.role === 'status' &&
+			getText(el).includes('Read-only sponsorship preview')
+	);
+	assert.equal(
+		previewStatusBlocks.length,
+		1,
+		'Expected inner status div with role="status" inside Draft sponsorship preview'
+	);
+
+	const backLinks = findTags(
+		previewDoc,
+		(el) => el.name === 'a' && getText(el).includes('Back to sponsorship queue')
+	);
+	assert.equal(backLinks.length, 1, 'Expected Back to sponsorship queue link');
+	assert.match(
+		backLinks[0].attribs.class || '',
+		/\bmin-h-11\b/,
+		'Expected Back to sponsorship queue link to include min-h-11'
+	);
+
+	mockPageState.url = new URL('https://3fp.org/ride/tempe-sunrise-loop');
+	mockPageState.data = BASE_RIDE_DETAIL_DATA;
+	const { body: unclaimedBody } = renderComponent(RideDetailPage, {
+		data: BASE_RIDE_DETAIL_DATA
+	});
+	const unclaimedDoc = parseDocument(unclaimedBody);
+	assertCleanLiveRegions(unclaimedDoc, '/ride/[slug] (unclaimed)');
+
+	const loginClaimButtons = findTags(
+		unclaimedDoc,
+		(el) => el.name === 'button' && getText(el) === 'Log in to claim this ride'
+	);
+	assert.equal(loginClaimButtons.length, 1, 'Expected Log in to claim this ride button');
+	const loginClaimClasses = loginClaimButtons[0].attribs.class || '';
+	assert.match(loginClaimClasses, /\bmin-h-11\b/, 'Expected claim button to include min-h-11');
+	assert.match(
+		loginClaimClasses,
+		/\binline-flex\b/,
+		'Expected claim button to include inline-flex'
+	);
+	assert.match(
+		loginClaimClasses,
+		/\bitems-center\b/,
+		'Expected claim button to include items-center'
+	);
+	assert.match(
+		loginClaimClasses,
+		/\bjustify-center\b/,
+		'Expected claim button to include justify-center'
+	);
+});
+
+test('/groups/[slug] scopes already-claimed banner role="status" to text block outside Manage Group link', () => {
+	mockPageState.url = new URL('https://3fp.org/groups/oakland-bike-east-bay-ca?claim=1');
+	const claimedManagerData = {
+		...BASE_GROUP_PROFILE_DATA,
+		is_claimed: true,
+		can_edit: true,
+		user: { id: 'user-1', email: 'manager@example.com' }
+	};
+	mockPageState.data = claimedManagerData;
+
+	const { body } = renderComponent(GroupProfilePage, {
+		data: claimedManagerData
+	});
+	const doc = parseDocument(body);
+	assertCleanLiveRegions(doc, '/groups/[slug]?claim=1');
+
+	const claimSections = findTags(
+		doc,
+		(el) => el.name === 'section' && el.attribs['aria-labelledby'] === 'claim-heading'
+	);
+	assert.equal(claimSections.length, 1, 'Expected already-claimed section landmark');
+	assert.equal(
+		claimSections[0].attribs.role,
+		undefined,
+		'Expected outer already-claimed section not to carry role="status"'
+	);
+
+	const claimStatusBlocks = findTags(
+		doc,
+		(el) =>
+			el.name === 'div' &&
+			el.attribs.role === 'status' &&
+			getText(el).includes('This group already has an owner')
+	);
+	assert.equal(
+		claimStatusBlocks.length,
+		1,
+		'Expected inner status div with role="status" for already-claimed message'
+	);
+
+	const manageLinks = DomUtils.findAll(
+		(el) => el.type === 'tag' && el.name === 'a' && getText(el).includes('Manage Group'),
+		claimSections[0].children || []
+	);
+	assert.equal(
+		manageLinks.length,
+		1,
+		'Expected Manage Group link to remain rendered inside already-claimed section'
+	);
+});
+
+test('/groups/[slug]/manage/accounting separates status, alert, and receipt button with no nested live regions', () => {
+	mockPageState.url = new URL('https://3fp.org/groups/oakland-bike-east-bay-ca/manage/accounting');
+	const accountingData = {
+		group: {
+			id: 'group-oakland',
+			slug: 'oakland-bike-east-bay-ca',
+			name: 'Bike East Bay'
+		},
+		settings: {
+			currency: 'usd',
+			public_visibility: {}
+		},
+		accounts: [],
+		entries: [],
+		feed_items: [],
+		provider_accounts: [],
+		receipts: [],
+		audit_events: [],
+		stripe_connection: null,
+		accounting_error: null
+	};
+	mockPageState.data = accountingData;
+
+	const { body } = renderComponent(GroupAccountingPage, {
+		data: accountingData,
+		form: {
+			accounting_success: true,
+			accounting_warning: 'Receipt upload failed; please attach it manually.'
+		}
+	});
+	const doc = parseDocument(body);
+	assertCleanLiveRegions(doc, '/groups/[slug]/manage/accounting');
+
+	const statusParagraphs = findTags(
+		doc,
+		(el) => el.name === 'p' && el.attribs.role === 'status' && getText(el) === 'Saved successfully.'
+	);
+	assert.equal(
+		statusParagraphs.length,
+		1,
+		'Expected <p role="status">Saved successfully.</p> in accounting success banner'
+	);
+
+	const warningAlerts = findTags(
+		doc,
+		(el) =>
+			el.name === 'p' &&
+			el.attribs.role === 'alert' &&
+			getText(el) === 'Receipt upload failed; please attach it manually.'
+	);
+	assert.equal(
+		warningAlerts.length,
+		1,
+		'Expected <p role="alert"> for accounting_warning in accounting success banner'
+	);
+
+	const attachButtons = findTags(
+		doc,
+		(el) => el.name === 'button' && getText(el) === 'Attach receipt to saved transaction'
+	);
+	assert.equal(
+		attachButtons.length,
+		1,
+		'Expected Attach receipt to saved transaction button as sibling of warning alert'
+	);
+	const attachBtnClasses = attachButtons[0].attribs.class || '';
+	assert.match(attachBtnClasses, /\bbtn\b/, 'Expected receipt button to keep .btn class');
+	assert.match(attachBtnClasses, /\bbtn-sm\b/, 'Expected receipt button to keep .btn-sm class');
 });
