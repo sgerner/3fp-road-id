@@ -577,7 +577,7 @@
 							<div class="flex flex-1 items-center justify-between gap-4 px-6 py-4 sm:px-8">
 								<div class="flex flex-col gap-0.5">
 									<span
-										class="text-surface-400 text-[0.65rem] font-bold tracking-[0.2em] uppercase"
+										class="text-surface-300 text-[0.65rem] font-bold tracking-[0.2em] uppercase"
 									>
 										0{idx + 1} / Metric
 									</span>
@@ -1024,9 +1024,7 @@
 						</p>
 					{:else}
 						{#each mobileMonthDays as day (day.key)}
-							<div
-								class={`py-4 ${day.inMonth ? 'text-surface-50' : 'text-surface-300 opacity-60'}`}
-							>
+							<div class={`py-4 ${day.inMonth ? 'text-surface-50' : 'text-surface-300'}`}>
 								<div class="flex items-center justify-between">
 									<div class="text-xs font-black tracking-wide uppercase">
 										{new Intl.DateTimeFormat(undefined, {
@@ -1090,7 +1088,7 @@
 										class={`border-surface-800 border-r border-b p-0 text-left align-top ${
 											day.inMonth
 												? 'bg-surface-950 text-surface-50'
-												: 'bg-surface-900 text-surface-300 opacity-50'
+												: 'bg-surface-900 text-surface-300'
 										}`}
 									>
 										<div
