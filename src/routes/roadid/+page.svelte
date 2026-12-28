@@ -151,7 +151,7 @@
 					<p
 						class="border-surface-200-800 text-surface-700-300 m-0 border-t pt-3 text-xs leading-relaxed"
 					>
-						<strong class="text-tertiary-700 dark:text-tertiary-500 uppercase"
+						<strong class="text-tertiary-800 dark:text-tertiary-400 uppercase"
 							>Production Update:</strong
 						>
 						New wristband orders are paused; existing bracelets and digital QR stickers remain active.
