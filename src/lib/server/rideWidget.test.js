@@ -3298,3 +3298,98 @@ test('projectCompactWidgetRide preserves compact ridingDisciplines/paceNotes and
 		['w-phx-casual-road']
 	);
 });
+
+test('widget frame scopes role=status outside Open builder, keeps one control per <label>, and avoids opacity dimming on td.day-cell.out', () => {
+	const frameSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/ride/widget/frame/+page.svelte'),
+		'utf8'
+	);
+
+	// 1. Live region stays on .widget-notice-content and excludes the interactive Open builder link
+	assert.doesNotMatch(frameSource, /<div\s+class="widget-notice geocode-notice"[^>]*role="status"/);
+	const noticeContentMatch = frameSource.match(
+		/<div\s+class="widget-notice-content"\s+role="status">([\s\S]*?)<\/div>/
+	);
+	assert.ok(noticeContentMatch, 'expected .widget-notice-content to carry role="status"');
+	assert.doesNotMatch(noticeContentMatch[1], /Open builder|widget-notice-cta|<a\b/);
+
+	// 2. Search field separates explicit <label> from Clear search button and no <label> wraps >1 control
+	assert.doesNotMatch(frameSource, /<label\s+class="field search">/);
+	assert.match(
+		frameSource,
+		/<div\s+class="field search">\s*<label\s+for="widget-ride-search">Search<\/label>/
+	);
+	assert.match(frameSource, /<input[\s\S]*?id="widget-ride-search"[\s\S]*?\/>/);
+	assert.match(frameSource, /\.field span,\s*\.field > label\s*\{/);
+
+	const labelBlocks = [...frameSource.matchAll(/<label\b[^>]*>([\s\S]*?)<\/label>/g)];
+	assert.ok(labelBlocks.length > 0, 'expected <label> elements in widget frame');
+	for (const [, innerHtml] of labelBlocks) {
+		const controlMatches = innerHtml.match(/<(input|select|textarea|button)\b/g) ?? [];
+		assert.ok(
+			controlMatches.length <= 1,
+			`expected <label> to wrap at most one form control, found ${controlMatches.length}: ${innerHtml}`
+		);
+	}
+
+	// 3. td.day-cell.out uses surface/border styling instead of opacity dimming
+	const outCellRuleMatch = frameSource.match(/td\.day-cell\.out\s*\{([\s\S]*?)\}/);
+	assert.ok(outCellRuleMatch, 'expected td.day-cell.out CSS rule');
+	assert.doesNotMatch(outCellRuleMatch[1], /\bopacity\s*:/);
+	assert.match(outCellRuleMatch[1], /background:\s*var\(--widget-bg\);/);
+	assert.match(outCellRuleMatch[1], /border-style:\s*dashed;/);
+
+	// 4. Verify light and dark theme contrast ratios for out-of-month day numbers and ride links
+	/** @param {string} hex */
+	const relativeLuminance = (hex) => {
+		const normalized = hex.replace('#', '');
+		const channels = [0, 2, 4].map((offset) => {
+			const srgb = parseInt(normalized.slice(offset, offset + 2), 16) / 255;
+			return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+		});
+		return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+	};
+	/**
+	 * @param {string} fg
+	 * @param {string} bg
+	 */
+	const contrastRatio = (fg, bg) => {
+		const l1 = relativeLuminance(fg);
+		const l2 = relativeLuminance(bg);
+		return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+	};
+	/**
+	 * @param {string} block
+	 * @param {string} token
+	 */
+	const extractHexToken = (block, token) => {
+		const match = block.match(new RegExp(`${token}:\\s*(#[0-9a-fA-F]{6})`));
+		assert.ok(match, `expected ${token} hex token`);
+		return match[1];
+	};
+
+	const lightBlock = frameSource.match(/\.ride-widget-shell\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+	const darkBlock =
+		frameSource.match(/\.ride-widget-shell\.theme-dark\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+	assert.ok(lightBlock && darkBlock, 'expected light and dark widget token blocks');
+
+	for (const [theme, block] of [
+		['light', lightBlock],
+		['dark', darkBlock]
+	]) {
+		const bg = extractHexToken(block, '--widget-bg');
+		const surfaceAlt = extractHexToken(block, '--widget-surface-alt');
+		const text = extractHexToken(block, '--widget-text');
+		const textMuted = extractHexToken(block, '--widget-text-muted');
+		const dayNumberRatio = contrastRatio(textMuted, bg);
+		const rideLinkRatio = contrastRatio(text, surfaceAlt);
+		assert.ok(
+			Number(dayNumberRatio.toFixed(2)) >= 5.15,
+			`expected ${theme} out-of-month day-number contrast >= 5.15:1, got ${dayNumberRatio.toFixed(2)}:1`
+		);
+		assert.ok(
+			Number(rideLinkRatio.toFixed(2)) >= 12.68,
+			`expected ${theme} out-of-month ride-link contrast >= 12.68:1, got ${rideLinkRatio.toFixed(2)}:1`
+		);
+	}
+});
