@@ -1787,9 +1787,8 @@
 		{#if sponsorshipWarning}
 			<div
 				class="bg-warning-500 text-surface-950 relative z-10 mx-6 mb-4 flex flex-col gap-3 p-4 text-sm sm:flex-row sm:items-center sm:justify-between"
-				role="alert"
 			>
-				<div class="min-w-0 space-y-1">
+				<div class="min-w-0 space-y-1" role="alert">
 					<p class="m-0 font-black uppercase">
 						{#if cancelPendingSponsorship}
 							Ride saved — pending sponsorship request could not be cancelled

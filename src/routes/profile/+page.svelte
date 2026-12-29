@@ -2097,8 +2097,11 @@
 					</div>
 
 					{#if smsStatus === 'blocked'}
-						<div class="bg-surface-950 border-t-error-500 max-w-2xl border-t-4 p-5" role="status">
-							<p class="text-primary-500 m-0 text-xs font-black tracking-[0.18em] uppercase">
+						<div class="bg-surface-950 border-t-error-500 max-w-2xl border-t-4 p-5">
+							<p
+								class="text-primary-500 m-0 text-xs font-black tracking-[0.18em] uppercase"
+								role="status"
+							>
 								SMS cannot be enabled for this number
 							</p>
 							<p class="text-surface-200 m-0 mt-1 text-sm leading-relaxed">
@@ -2340,9 +2343,8 @@
 					<div class="border-surface-800 border-b-2 px-6 py-5 sm:px-10 lg:px-14">
 						<div
 							class="bg-primary-500 text-surface-950 flex flex-wrap items-center justify-between gap-4 p-5"
-							role="status"
 						>
-							<div class="min-w-0 flex-1">
+							<div class="min-w-0 flex-1" role="status">
 								<p class="m-0 text-xs font-black tracking-[0.2em] uppercase">Bracelet Linked</p>
 								<p class="m-0 mt-1 text-sm font-bold">
 									Code <strong>{claimedNoticeCode}</strong> is linked to your Emergency ID. Review your
@@ -2964,10 +2966,9 @@
 								{#if hasUnsavedChanges}
 									<div
 										class="bg-warning-500 text-surface-950 flex flex-wrap items-center justify-between gap-4 p-4"
-										role="status"
 										data-testid="emergency-id-unsaved-banner"
 									>
-										<p class="m-0 min-w-0 flex-1 text-xs leading-snug font-bold">
+										<p class="m-0 min-w-0 flex-1 text-xs leading-snug font-bold" role="status">
 											<strong class="font-black tracking-wide uppercase">
 												Unsaved Emergency ID draft:
 											</strong>
