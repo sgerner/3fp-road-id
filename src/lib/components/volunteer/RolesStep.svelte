@@ -103,6 +103,7 @@
 					type="button"
 					class="text-surface-700-300 hover:text-surface-950-50 inline-flex min-h-11 items-center gap-2 py-2 text-sm font-medium transition-colors"
 					aria-expanded={Boolean(expandedSettings[opportunity.id])}
+					aria-controls={`advanced-settings-${opportunity.id}`}
 					onclick={() => toggleAdvanced(opportunity.id)}
 				>
 					{#if expandedSettings[opportunity.id]}
@@ -116,7 +117,10 @@
 			</div>
 
 			{#if expandedSettings[opportunity.id]}
-				<div class="bg-surface-500/5 mt-4 grid min-w-0 grid-cols-1 gap-4 p-4 md:grid-cols-3">
+				<div
+					id={`advanced-settings-${opportunity.id}`}
+					class="bg-surface-500/5 mt-4 grid min-w-0 grid-cols-1 gap-4 p-4 md:grid-cols-3"
+				>
 					<div class="flex min-w-0 flex-col gap-1.5">
 						<label class="text-surface-800-200 text-sm font-medium" for={`min-${opportunity.id}`}
 							>Min volunteers</label

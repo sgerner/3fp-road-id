@@ -43,6 +43,8 @@
 		}
 	}: Props = $props();
 
+	const uid = $props.id();
+	const detailsPanelId = `${uid}-details`;
 	let detailsExpanded = $state(false);
 </script>
 
@@ -70,6 +72,7 @@
 			class="bg-surface-200-800 text-surface-800-200 hover:bg-primary-500 hover:text-surface-950 flex min-h-11 min-w-11 items-center gap-1.5 rounded-none! px-3 py-2 text-xs font-bold uppercase transition-colors md:hidden"
 			onclick={() => (detailsExpanded = !detailsExpanded)}
 			aria-expanded={detailsExpanded}
+			aria-controls={detailsPanelId}
 		>
 			<IconCalendar class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 			<span>Details</span>
@@ -149,7 +152,7 @@
 
 	<!-- Mobile expandable details -->
 	{#if detailsExpanded}
-		<div class="text-surface-700-300 mt-1 flex flex-col gap-1.5 px-1 md:hidden">
+		<div id={detailsPanelId} class="text-surface-700-300 mt-1 flex flex-col gap-1.5 px-1 md:hidden">
 			{#if schedule}
 				<div class="flex items-center gap-1.5 text-xs">
 					<IconCalendar class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

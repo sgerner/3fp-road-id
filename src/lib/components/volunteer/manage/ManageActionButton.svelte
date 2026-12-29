@@ -24,6 +24,8 @@
 		tone?: ActionTone;
 		variant?: ActionVariant;
 		selected?: boolean;
+		ariaExpanded?: boolean;
+		ariaControls?: string;
 		fullWidth?: boolean;
 		type?: 'button' | 'submit' | 'reset';
 		disabled?: boolean;
@@ -40,6 +42,8 @@
 		tone = 'surface',
 		variant = 'filled',
 		selected = undefined,
+		ariaExpanded = undefined,
+		ariaControls = undefined,
 		fullWidth = false,
 		type = 'button',
 		disabled = false,
@@ -117,6 +121,8 @@
 	{title}
 	aria-label={showVisibleLabel ? undefined : computedAriaLabel}
 	aria-pressed={selected}
+	aria-expanded={ariaExpanded}
+	aria-controls={ariaControls}
 	{onclick}
 	class={`focus-visible:outline-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-none border-2 px-2.5 py-2 text-center text-xs leading-tight font-black tracking-wide uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${
 		fullWidth ? 'w-full' : ''
