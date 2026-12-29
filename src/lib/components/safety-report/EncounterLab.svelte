@@ -439,7 +439,7 @@
 	.mode-list button {
 		box-sizing: border-box;
 		min-height: 44px;
-		border: 2px solid var(--color-surface-500);
+		border: 2px solid var(--color-surface-300);
 		background: var(--color-secondary-800);
 		color: var(--color-surface-50);
 		padding: 0.9rem 1rem;
@@ -485,7 +485,7 @@
 		font-weight: 700;
 		letter-spacing: 0.02em;
 		text-transform: none;
-		color: var(--color-secondary-200);
+		color: var(--color-secondary-50);
 		white-space: nowrap;
 	}
 	.scene-stage {
