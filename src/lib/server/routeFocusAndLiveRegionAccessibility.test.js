@@ -8475,7 +8475,7 @@ test('/groups/[slug]/manage/membership gates Reject and cancelled status behind 
 				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
 				activeIsCancel:
 					document.activeElement instanceof HTMLButtonElement &&
-					document.activeElement.textContent?.trim() === 'Cancel',
+					document.activeElement.textContent?.trim() === 'Keep membership',
 				hasTitle: text.includes('Cancel membership?'),
 				hasMemberName: text.includes('Sam Cyclist'),
 				hasTierName: text.includes('Supporter')
@@ -8551,7 +8551,7 @@ test('/groups/[slug]/manage/membership gates Reject and cancelled status behind 
 		const stillOpenWhileCancelling = await page.evaluate(() => {
 			const dialog = document.querySelector('dialog.confirm-dialog[open]');
 			const cancelBtn = Array.from(dialog?.querySelectorAll('button') || []).find(
-				(button) => button.textContent?.trim() === 'Cancel'
+				(button) => button.textContent?.trim() === 'Keep membership'
 			);
 			return {
 				dialogOpen: Boolean(dialog),

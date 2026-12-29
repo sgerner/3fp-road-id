@@ -369,6 +369,7 @@
 		const restoreTarget = previousFocusEl;
 		const restoreVersion = ++focusRestoreVersion;
 		isOpen = false;
+		clearReplyAnnouncement();
 		previousFocusEl = null;
 		if (!restoreFocus) return;
 		void tick().then(() => {
@@ -1123,6 +1124,7 @@
 					message: 'Draft applied to the editor. You can undo before making conflicting edits.'
 				}
 			};
+			void announce(proposalStates[messageId].message);
 			return;
 		}
 
@@ -1147,6 +1149,7 @@
 					message: 'Website proposal applied as a draft. Review it, then publish when ready.'
 				}
 			};
+			void announce(proposalStates[messageId].message);
 		}
 	}
 
@@ -1174,6 +1177,7 @@
 				summaryMessage: 'Summary applied to article details.'
 			}
 		};
+		void announce(proposalStates[messageId].summaryMessage);
 	}
 
 	function dismissProposal(messageId) {
@@ -1181,6 +1185,7 @@
 			...proposalStates,
 			[messageId]: { status: 'dismissed', message: 'Kept your current editor content.' }
 		};
+		void announce(proposalStates[messageId].message);
 	}
 
 	async function handleUndoActiveDraft() {
@@ -1262,7 +1267,10 @@
 	 * @returns {string}
 	 */
 	function buildAssistantReplyAnnouncement(entry) {
-		const rawText = String(entry?.content || '')
+		const rawText = [entry?.content, entry?.followUpQuestion]
+			.filter(Boolean)
+			.join(' ')
+			.replace(/•\s*/g, '')
 			.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
 			.replace(/\*\*([^*]+)\*\*/g, '$1')
 			.replace(/\*([^*]+)\*/g, '$1')
@@ -1294,12 +1302,18 @@
 	/**
 	 * @param {AssistantMessage | null | undefined} entry
 	 */
-	async function announceAssistantReply(entry) {
-		const nextText = buildAssistantReplyAnnouncement(entry);
+	function announceAssistantReply(entry) {
+		return announce(buildAssistantReplyAnnouncement(entry));
+	}
+
+	/**
+	 * @param {string} nextText
+	 */
+	async function announce(nextText) {
 		replyAnnouncementVersion += 1;
 		const currentVersion = replyAnnouncementVersion;
 		replyAnnouncement = '';
-		if (!nextText) return;
+		if (!nextText || !isOpen) return;
 		await tick();
 		if (currentVersion !== replyAnnouncementVersion) return;
 		replyAnnouncement = nextText;

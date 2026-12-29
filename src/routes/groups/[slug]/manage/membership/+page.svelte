@@ -886,7 +886,7 @@
 			warning: 'This changes the member status to cancelled immediately.',
 			confirmLabel: 'Cancel membership',
 			busyLabel: 'Cancelling...',
-			cancelLabel: 'Cancel',
+			cancelLabel: 'Keep membership',
 			tone: 'danger',
 			returnFocusEl: resolveTriggerElement(event),
 			onConfirm: async () => {

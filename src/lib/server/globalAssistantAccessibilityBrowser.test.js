@@ -643,7 +643,8 @@ test('GlobalAssistant exposes disclosure semantics, live regions during loading 
 					reason: 'Weekly group ride'
 				}
 			],
-			followUpQuestion: null
+			followUpQuestion: '• Which day suits you?',
+			proposal: { kind: 'learn-draft', draft: 'Leave three feet.' }
 		});
 
 		await page.waitForFunction(() => {
@@ -652,7 +653,7 @@ test('GlobalAssistant exposes disclosure semantics, live regions during loading 
 			);
 			return Boolean(
 				announcer?.textContent?.includes('Here are safety resources for Tempe.') &&
-				announcer?.textContent?.includes('1 action and 2 recommendations attached.')
+				announcer?.textContent?.includes('2 actions and 2 recommendations attached.')
 			);
 		});
 
@@ -670,9 +671,17 @@ test('GlobalAssistant exposes disclosure semantics, live regions during loading 
 		});
 		assert.equal(
 			afterSecondReplyState.announcerText,
-			'Here are safety resources for Tempe. 1 action and 2 recommendations attached.'
+			'Here are safety resources for Tempe. Which day suits you? 2 actions and 2 recommendations attached.'
 		);
 		assert.equal(afterSecondReplyState.nestedLiveRegions, 0);
+
+		// 6c. Dismissing a proposal removes its buttons, so the outcome is announced
+		await page.getByRole('button', { name: 'Keep current' }).click();
+		await page.waitForFunction(
+			() =>
+				document.querySelector('[data-testid="assistant-reply-announcer"]')?.textContent?.trim() ===
+				'Kept your current editor content.'
+		);
 
 		// 7. Escape closes the dialog, restores focus to the hydrated trigger, and clears aria-controls
 		await page.keyboard.press('Escape');
