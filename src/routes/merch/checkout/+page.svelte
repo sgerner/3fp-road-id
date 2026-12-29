@@ -944,9 +944,8 @@
 			{:else if quoteError}
 				<div
 					class="bg-tertiary-500 text-surface-950 flex flex-wrap items-center justify-between gap-2 p-3 text-xs font-black uppercase"
-					role="alert"
 				>
-					<span class="min-w-0 flex-1">{quoteError}</span>
+					<span class="min-w-0 flex-1" role="alert">{quoteError}</span>
 					{#if quoteRetryable}
 						<button
 							type="button"
@@ -1755,9 +1754,8 @@
 					{:else if quoteError}
 						<div
 							class="bg-tertiary-500 text-surface-950 flex flex-wrap items-center justify-between gap-3 p-4 text-xs font-black uppercase"
-							role="alert"
 						>
-							<span class="min-w-0 flex-1">{quoteError}</span>
+							<span class="min-w-0 flex-1" role="alert">{quoteError}</span>
 							{#if quoteRetryable}
 								<button
 									type="button"
