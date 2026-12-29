@@ -2340,11 +2340,17 @@ test('Playwright verifies disconnected focused setup view, saved-items disclosur
 		await page.getByRole('button', { name: 'Sync & Refresh' }).waitFor();
 		assert.equal(await page.getByRole('button', { name: 'Sync & Refresh' }).count(), 1);
 		assert.ok(state.syncCalls >= 1, 'expected automatic comment sync after first account connects');
+		const connectionsToggle = page.locator('button', {
+			hasText: /^(Manage Connections|Hide Connections)$/
+		});
 		assert.equal(
 			await page.getByRole('button', { name: 'Manage Connections' }).count(),
 			1,
 			'expected connections panel to start collapsed after first account connects'
 		);
+		assert.equal(await connectionsToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(await connectionsToggle.getAttribute('aria-controls'), null);
+		assert.equal(await page.locator('#social-connections-panel').count(), 0);
 		assert.equal(
 			await page.getByRole('heading', { name: 'Connect your social accounts' }).count(),
 			0
@@ -2354,6 +2360,9 @@ test('Playwright verifies disconnected focused setup view, saved-items disclosur
 		await page.getByRole('button', { name: 'Manage Connections' }).click();
 		await page.getByRole('heading', { name: 'Connect your social accounts' }).waitFor();
 		assert.equal(await page.getByRole('button', { name: 'Hide Connections' }).count(), 1);
+		assert.equal(await connectionsToggle.getAttribute('aria-expanded'), 'true');
+		assert.equal(await connectionsToggle.getAttribute('aria-controls'), 'social-connections-panel');
+		assert.equal(await page.locator('section#social-connections-panel').count(), 1);
 		await assertZeroOverflow('connected toggle open desktop 1280x800');
 		if (screenshotDir) {
 			await page.waitForTimeout(400);
@@ -2366,9 +2375,89 @@ test('Playwright verifies disconnected focused setup view, saved-items disclosur
 		// Toggle closed -> Manage Connections
 		await page.getByRole('button', { name: 'Hide Connections' }).click();
 		await page.getByRole('button', { name: 'Manage Connections' }).waitFor();
+		assert.equal(await connectionsToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(await connectionsToggle.getAttribute('aria-controls'), null);
+		assert.equal(await page.locator('#social-connections-panel').count(), 0);
 		assert.equal(
 			await page.getByRole('heading', { name: 'Connect your social accounts' }).count(),
 			0
+		);
+
+		// 4. Desktop and mobile composer preview toggles expose aria-expanded and aria-controls
+		await page.getByRole('button', { name: 'Use in Composer' }).first().click();
+		const desktopPreviewToggle = page.locator('.composer-preview-toggle--desktop');
+		await desktopPreviewToggle.waitFor({ state: 'visible' });
+
+		const initialDesktopPreview = await page.evaluate(() => {
+			const button = document.querySelector('.composer-preview-toggle--desktop');
+			const controlsId = button?.getAttribute('aria-controls') || '';
+			const panel = controlsId ? document.getElementById(controlsId) : null;
+			return {
+				ariaExpanded: button?.getAttribute('aria-expanded'),
+				ariaControls: controlsId,
+				ariaLabel: button?.getAttribute('aria-label'),
+				panelMatchesComposerPreview: Boolean(panel?.classList.contains('composer-preview')),
+				isExpandedClass: Boolean(panel?.classList.contains('composer-preview--expanded'))
+			};
+		});
+		assert.equal(initialDesktopPreview.ariaExpanded, 'false');
+		assert.equal(initialDesktopPreview.ariaControls, 'social-composer-preview-panel');
+		assert.equal(initialDesktopPreview.ariaLabel, null);
+		assert.equal(initialDesktopPreview.panelMatchesComposerPreview, true);
+		assert.equal(initialDesktopPreview.isExpandedClass, false);
+
+		await desktopPreviewToggle.click();
+		assert.equal(await desktopPreviewToggle.getAttribute('aria-expanded'), 'true');
+		assert.equal(
+			await desktopPreviewToggle.getAttribute('aria-controls'),
+			'social-composer-preview-panel'
+		);
+		assert.equal(
+			await page.locator('#social-composer-preview-panel.composer-preview--expanded').count(),
+			1
+		);
+
+		await desktopPreviewToggle.click();
+		assert.equal(await desktopPreviewToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(
+			await page.locator('#social-composer-preview-panel.composer-preview--expanded').count(),
+			0
+		);
+
+		await page.setViewportSize({ width: 390, height: 844 });
+		const mobilePreviewToggle = page.locator('.composer-mobile-preview-toggle');
+		await mobilePreviewToggle.waitFor({ state: 'visible' });
+
+		const initialMobilePreview = await page.evaluate(() => {
+			const button = document.querySelector('.composer-mobile-preview-toggle');
+			const controlsId = button?.getAttribute('aria-controls') || '';
+			const panel = controlsId ? document.getElementById(controlsId) : null;
+			return {
+				ariaExpanded: button?.getAttribute('aria-expanded'),
+				ariaControls: controlsId,
+				ariaLabel: button?.getAttribute('aria-label'),
+				panelMatchesComposerPreview: Boolean(panel?.classList.contains('composer-preview'))
+			};
+		});
+		assert.equal(initialMobilePreview.ariaExpanded, 'false');
+		assert.equal(initialMobilePreview.ariaControls, 'social-composer-preview-panel');
+		assert.equal(initialMobilePreview.ariaLabel, null);
+		assert.equal(initialMobilePreview.panelMatchesComposerPreview, true);
+
+		await mobilePreviewToggle.click();
+		const backToEditorButton = page.locator('.composer-preview-toggle--mobile');
+		await backToEditorButton.waitFor({ state: 'visible' });
+		assert.equal(
+			await page.locator('#social-composer-preview-panel.composer-preview--mobile-open').count(),
+			1
+		);
+
+		await backToEditorButton.click();
+		await mobilePreviewToggle.waitFor({ state: 'visible' });
+		assert.equal(await mobilePreviewToggle.getAttribute('aria-expanded'), 'false');
+		assert.equal(
+			await mobilePreviewToggle.getAttribute('aria-controls'),
+			'social-composer-preview-panel'
 		);
 
 		assert.deepEqual(pageErrors, [], `Unexpected browser errors: ${pageErrors.join('\n')}`);
