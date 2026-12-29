@@ -1159,6 +1159,51 @@ test('Playwright verifies 0px horizontal scroll on 375x667, 360x800, and 320x568
 			// Close AI assistant before dialog check
 			await page.locator('.ai-header button').click();
 
+			// Verify .btn-show-more exposes aria-expanded and aria-controls wired to #manage-updates-posts-list
+			const showMoreButton = page.locator('.btn-show-more');
+			const initialShowMore = await page.evaluate(() => {
+				const button = document.querySelector('.btn-show-more');
+				const controlsId = button?.getAttribute('aria-controls') || '';
+				const controlledEl = controlsId ? document.getElementById(controlsId) : null;
+				return {
+					ariaExpanded: button?.getAttribute('aria-expanded'),
+					ariaControls: controlsId,
+					ariaLabel: button?.getAttribute('aria-label'),
+					controlledMatchesPostsContainer: Boolean(
+						controlledEl?.classList.contains('posts-container')
+					),
+					postCount: document.querySelectorAll('.posts-container .post-row').length
+				};
+			});
+			assert.equal(initialShowMore.ariaExpanded, 'false');
+			assert.equal(initialShowMore.ariaControls, 'manage-updates-posts-list');
+			assert.equal(initialShowMore.ariaLabel, null);
+			assert.equal(initialShowMore.controlledMatchesPostsContainer, true);
+			assert.equal(initialShowMore.postCount, 3);
+
+			await showMoreButton.click();
+			const expandedShowMore = await page.evaluate(() => {
+				const button = document.querySelector('.btn-show-more');
+				return {
+					ariaExpanded: button?.getAttribute('aria-expanded'),
+					ariaControls: button?.getAttribute('aria-controls'),
+					postCount: document.querySelectorAll('.posts-container .post-row').length
+				};
+			});
+			assert.equal(expandedShowMore.ariaExpanded, 'true');
+			assert.equal(expandedShowMore.ariaControls, 'manage-updates-posts-list');
+			assert.ok(
+				expandedShowMore.postCount > initialShowMore.postCount,
+				`Expected expanded post count > ${initialShowMore.postCount}, got ${expandedShowMore.postCount}`
+			);
+
+			await showMoreButton.click();
+			assert.equal(await showMoreButton.getAttribute('aria-expanded'), 'false');
+			assert.equal(
+				await page.locator('.posts-container .post-row').count(),
+				initialShowMore.postCount
+			);
+
 			// 3. Open native delete confirmation modal on the post with an unbroken headline and verify wrapping & bounds
 			await page.locator('.btn-delete-inline').nth(1).click();
 			await page.locator('dialog[open]').waitFor({ state: 'visible' });

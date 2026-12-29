@@ -355,7 +355,7 @@
 		{#if postsOpen}
 			<div class="updates-list">
 				{#if sortedPosts.length}
-					<div class="posts-container">
+					<div id="manage-updates-posts-list" class="posts-container">
 						{#each visiblePosts as post (post.id)}
 							{@const postDateParts = formatDateParts(
 								post.is_published ? post.published_at : post.updated_at
@@ -440,6 +440,8 @@
 								class="btn-show-more"
 								type="button"
 								onclick={() => (showAllPosts = !showAllPosts)}
+								aria-expanded={showAllPosts}
+								aria-controls="manage-updates-posts-list"
 							>
 								{#if canShowMore}
 									<span>Show {sortedPosts.length - 3} more</span>

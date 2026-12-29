@@ -2575,6 +2575,8 @@
 					<button
 						type="button"
 						class="btn btn-sm preset-outlined-secondary-500"
+						aria-expanded={shouldShowConnectionsPanel}
+						aria-controls={shouldShowConnectionsPanel ? 'social-connections-panel' : undefined}
 						onclick={() => (showConnectionsPanel = !showConnectionsPanel)}
 					>
 						{shouldShowConnectionsPanel ? 'Hide Connections' : 'Manage Connections'}
@@ -2614,6 +2616,7 @@
 
 			{#if shouldShowConnectionsPanel}
 				<section
+					id="social-connections-panel"
 					class="bg-surface-200-800 border-surface-300-700 rounded-xl border p-4 sm:p-5"
 					in:fade={{ duration: 250, delay: 100 }}
 				>
@@ -3429,6 +3432,8 @@
 								<button
 									type="button"
 									class="composer-mobile-preview-toggle"
+									aria-expanded={mobilePreviewOpenEffective}
+									aria-controls="social-composer-preview-panel"
 									onclick={toggleMobilePreview}
 								>
 									<IconMaximize2 class="h-3.5 w-3.5" />
@@ -3908,6 +3913,7 @@
 								class={`${mobilePreviewOpenEffective ? 'flex w-full flex-1' : 'hidden lg:flex'} ${composerPreviewExpandedEffective ? 'w-full' : 'lg:w-64 lg:shrink-0'} min-h-0`}
 							>
 								<div
+									id="social-composer-preview-panel"
 									class="composer-preview"
 									class:composer-preview--expanded={composerPreviewExpandedEffective}
 									class:composer-preview--mobile-open={mobilePreviewOpenEffective}
@@ -3923,6 +3929,8 @@
 											<button
 												type="button"
 												class="composer-preview-toggle composer-preview-toggle--desktop"
+												aria-expanded={composerPreviewExpandedEffective}
+												aria-controls="social-composer-preview-panel"
 												onclick={toggleComposerPreviewExpanded}
 											>
 												<IconMaximize2 class="h-3.5 w-3.5" />
