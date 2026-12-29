@@ -177,9 +177,8 @@
 	{#if sponsorshipWarning}
 		<div
 			class="bg-warning-500 text-surface-950 flex min-w-0 flex-col gap-3 p-4 text-sm sm:flex-row sm:items-center sm:justify-between"
-			role="alert"
 		>
-			<div class="min-w-0 space-y-1">
+			<div class="min-w-0 space-y-1" role="alert">
 				<p class="m-0 font-black uppercase">
 					Event saved under personal hosting — sponsorship request not sent
 				</p>

@@ -1175,6 +1175,26 @@ test('Playwright verifies unified asset manager forms, empty state copy, direct 
 			() => document.querySelector('dialog')?.open === true
 		);
 		assert.equal(showcaseDialogOpen, true);
+
+		const showcaseModeToggle = page.locator('dialog[open] button', { hasText: /Grid|Large/i });
+		await showcaseModeToggle.waitFor({ state: 'visible' });
+		// The label names the action, so a pressed state would contradict it.
+		assert.equal(await showcaseModeToggle.getAttribute('aria-pressed'), null);
+		assert.equal((await showcaseModeToggle.textContent())?.trim(), 'Grid');
+
+		await showcaseModeToggle.click();
+		assert.equal(await showcaseModeToggle.getAttribute('aria-label'), null);
+		assert.equal((await showcaseModeToggle.textContent())?.trim(), 'Large');
+
+		await page.locator('dialog[open] button[aria-label="Select Tempe Sunset Social"]').click();
+		assert.equal((await showcaseModeToggle.textContent())?.trim(), 'Grid');
+
+		await showcaseModeToggle.click();
+		assert.equal((await showcaseModeToggle.textContent())?.trim(), 'Large');
+
+		await showcaseModeToggle.click();
+		assert.equal((await showcaseModeToggle.textContent())?.trim(), 'Grid');
+
 		await page.getByRole('button', { name: 'Close lightbox' }).click();
 		const focusedAfterShowcaseClose = await page.evaluate(
 			() => document.activeElement?.getAttribute('aria-label') || ''

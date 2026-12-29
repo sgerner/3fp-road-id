@@ -422,7 +422,7 @@
 				<div class="flex items-center gap-2">
 					<button
 						type="button"
-						class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex cursor-pointer items-center gap-1.5 border-2 px-3 py-1.5 text-xs font-black uppercase transition"
+						class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex cursor-pointer items-center gap-1.5 border-2 px-3 py-1.5 text-xs font-black uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 						onclick={() => (photoLightboxMode = photoLightboxMode === 'grid' ? 'single' : 'grid')}
 					>
 						{#if photoLightboxMode === 'grid'}

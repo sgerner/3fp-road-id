@@ -871,8 +871,33 @@ test('GroupStripePaymentCard headings, status copy, alerts, and banners keep >=4
 			'[data-testid="group-stripe-payment-card"] .bg-surface-900 span',
 			'[data-testid="group-stripe-payment-card"] .bg-surface-900 .text-xs',
 			'[data-testid="stripe-disconnect-guard-alert"] p',
+			'[data-testid="stripe-disconnect-guard-alert"] a',
 			'[data-testid="group-stripe-payment-card"] [role="alert"]'
 		];
+
+		// Verify role="alert" is scoped to the warning text and excludes the recovery link
+		const guardBanner = page.locator('[data-testid="stripe-disconnect-guard-alert"]');
+		assert.equal(
+			await guardBanner.getAttribute('role'),
+			null,
+			'expected outer stripe-disconnect-guard-alert container not to carry role="alert"'
+		);
+		assert.equal(
+			await guardBanner.locator('[role="alert"]').count(),
+			1,
+			'expected inner role="alert" wrapper for warning text'
+		);
+		assert.equal(
+			await guardBanner.locator('[role="alert"] a').count(),
+			0,
+			'expected recovery link to sit outside role="alert"'
+		);
+		const recoveryLink = page.locator('[data-testid="stripe-disconnect-guard-alert"] a');
+		assert.equal(
+			await recoveryLink.count(),
+			1,
+			'expected visible recovery link inside stripe-disconnect-guard-alert'
+		);
 
 		for (const isDark of [true, false]) {
 			await setColorMode(page, isDark);
@@ -887,6 +912,35 @@ test('GroupStripePaymentCard headings, status copy, alerts, and banners keep >=4
 					);
 				}
 			}
+
+			// Also guard any dark-alert .anchor elements against light-mode contrast regressions
+			const darkAlertAnchors = await auditElements(
+				page,
+				'[data-testid="group-stripe-payment-card"] .bg-surface-950 .anchor, [data-testid="stripe-disconnect-guard-alert"] .anchor'
+			);
+			for (const entry of darkAlertAnchors) {
+				assert.ok(
+					entry.contrastRatio >= 4.5,
+					`expected dark alert anchor "${entry.text}" contrast >= 4.5 in ${mode} mode, got ${entry.contrastRatio.toFixed(2)} (${entry.color} on ${entry.backgroundColor})`
+				);
+			}
+
+			// Verify recovery link hover contrast in both themes
+			await recoveryLink.hover();
+			const hoveredLinkEntries = await auditElements(
+				page,
+				'[data-testid="stripe-disconnect-guard-alert"] a'
+			);
+			assert.equal(
+				hoveredLinkEntries.length,
+				1,
+				`expected 1 hovered recovery link in ${mode} mode`
+			);
+			assert.ok(
+				hoveredLinkEntries[0].contrastRatio >= 4.5,
+				`expected hovered recovery link "${hoveredLinkEntries[0].text}" contrast >= 4.5 in ${mode} mode, got ${hoveredLinkEntries[0].contrastRatio.toFixed(2)} (${hoveredLinkEntries[0].color} on ${hoveredLinkEntries[0].backgroundColor})`
+			);
+			await page.mouse.move(0, 0);
 		}
 
 		// Disconnected state + connected success banner

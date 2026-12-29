@@ -365,7 +365,7 @@
 			<Tabs.Content value="profile" class="flex-1 [color-scheme:dark]">
 				{#if isLookupError}
 					<div class="bg-surface-950 flex-1 px-5 py-8 sm:px-10 sm:py-12 lg:px-14 lg:py-16">
-						<section class="flex max-w-xl flex-col gap-5 sm:gap-6" role="status" aria-live="polite">
+						<section class="flex max-w-xl flex-col gap-5 sm:gap-6">
 							<div class="flex flex-col gap-2">
 								<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">
 									Lookup Interrupted
@@ -376,7 +376,7 @@
 									Temporarily Unavailable
 								</h2>
 							</div>
-							<div class="flex flex-col gap-3">
+							<div class="flex flex-col gap-3" role="status" aria-live="polite" aria-atomic="true">
 								<p class="text-surface-100 m-0 text-lg leading-relaxed">
 									{#if code}
 										We could not load the emergency profile for code

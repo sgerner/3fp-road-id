@@ -839,6 +839,7 @@
 	/**
 	 * @param {any} member
 	 * @param {any} newStatus
+	 * @returns {Promise<boolean>}
 	 */
 	async function updateMemberStatus(member, newStatus) {
 		try {
@@ -850,11 +851,51 @@
 			setMessage('Member status updated');
 			await refreshMembers();
 			expandedMemberId = null;
+			return true;
 		} catch (/** @type {any} */ e) {
 			setMessage('', e?.message || 'Unable to update member');
+			return false;
 		} finally {
 			busy = false;
 		}
+	}
+
+	/**
+	 * @param {any} member
+	 * @param {string} status
+	 * @param {Event | null} [event]
+	 */
+	function requestMemberStatusChange(member, status, event = null) {
+		if (status !== 'cancelled') {
+			void updateMemberStatus(member, status);
+			return;
+		}
+
+		const memberName =
+			String(member?.profile?.full_name || member?.profile?.email || '').trim() || 'Member';
+		const tierName = String(member?.tier?.name || '').trim() || 'No tier';
+
+		openConfirmDialog({
+			title: 'Cancel membership?',
+			description:
+				'Mark this member as cancelled? Their membership status will be updated immediately.',
+			details: [
+				{ label: 'Member', value: memberName },
+				{ label: 'Tier', value: tierName }
+			],
+			warning: 'This changes the member status to cancelled immediately.',
+			confirmLabel: 'Cancel membership',
+			busyLabel: 'Cancelling...',
+			cancelLabel: 'Keep membership',
+			tone: 'danger',
+			returnFocusEl: resolveTriggerElement(event),
+			onConfirm: async () => {
+				const updated = await updateMemberStatus(member, 'cancelled');
+				if (updated) {
+					setConfirmReturnFocus('member-roster-heading');
+				}
+			}
+		});
 	}
 
 	/**
@@ -957,6 +998,7 @@
 
 	/**
 	 * @param {any} app
+	 * @returns {Promise<boolean>}
 	 */
 	async function rejectApplication(app) {
 		const reviewNotes = getApplicationReviewNotes(app).trim() || null;
@@ -968,11 +1010,45 @@
 			});
 			setMessage('Application rejected');
 			applications = await api(`/api/groups/${slug}/membership/applications`);
+			return true;
 		} catch (/** @type {any} */ e) {
 			setMessage('', e?.message || 'Unable to reject application');
+			return false;
 		} finally {
 			busy = false;
 		}
+	}
+
+	/**
+	 * @param {any} app
+	 * @param {Event | null} [event]
+	 */
+	function requestRejectApplication(app, event = null) {
+		const applicantName =
+			String(app?.applicant_profile?.full_name || app?.applicant_profile?.email || '').trim() ||
+			'Applicant';
+		const tierName = String(app?.selected_tier?.name || '').trim() || 'No tier';
+
+		openConfirmDialog({
+			title: 'Reject membership application?',
+			description: 'Reject this pending application? This decision is recorded immediately.',
+			details: [
+				{ label: 'Applicant', value: applicantName },
+				{ label: 'Tier', value: tierName }
+			],
+			warning: 'The applicant will receive a rejection email immediately.',
+			confirmLabel: 'Reject application',
+			busyLabel: 'Rejecting...',
+			cancelLabel: 'Cancel',
+			tone: 'danger',
+			returnFocusEl: resolveTriggerElement(event),
+			onConfirm: async () => {
+				const rejected = await rejectApplication(app);
+				if (rejected) {
+					setConfirmReturnFocus('membership-applications-heading');
+				}
+			}
+		});
 	}
 
 	async function addManualMembership() {
@@ -1623,7 +1699,7 @@
 		<!-- Member Roster -->
 		<section class="card" aria-labelledby="member-roster-heading">
 			<div class="card-accent" aria-hidden="true"></div>
-			<div id="member-roster-heading">
+			<div id="member-roster-heading" tabindex="-1">
 				<ManageCardHeader
 					title="Member Roster"
 					titleClass="text-[0.9375rem] font-semibold tracking-tight"
@@ -1793,7 +1869,7 @@
 														type="button"
 														class="btn btn-sm {isActive ? statusPreset : inactivePreset}"
 														disabled={isActive || busy}
-														onclick={() => updateMemberStatus(member, status)}
+														onclick={(event) => requestMemberStatusChange(member, status, event)}
 													>
 														{status}
 													</button>
@@ -1813,7 +1889,7 @@
 		{#if applications.length > 0}
 			<section class="card" aria-labelledby="membership-applications-heading">
 				<div class="card-accent warning" aria-hidden="true"></div>
-				<div id="membership-applications-heading">
+				<div id="membership-applications-heading" tabindex="-1">
 					<ManageCardHeader
 						title="Applications"
 						titleClass="text-[0.9375rem] font-semibold tracking-tight"
@@ -1958,7 +2034,7 @@
 														type="button"
 														class="btn preset-outlined-error-500"
 														disabled={busy}
-														onclick={() => rejectApplication(app)}
+														onclick={(event) => requestRejectApplication(app, event)}
 													>
 														<IconTrash class="h-4 w-4" />
 														Reject
@@ -3920,6 +3996,17 @@
 		border-radius: 0;
 		cursor: pointer;
 		color: var(--color-surface-200);
+	}
+
+	@media (pointer: coarse) {
+		.checkbox-label {
+			min-height: 2.75rem;
+		}
+
+		.btn-text {
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
 	}
 
 	.btn-text.danger:hover {

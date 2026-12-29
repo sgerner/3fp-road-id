@@ -1234,20 +1234,20 @@
 				</AdminNotice>
 			{:else if printfulReconnectRequired}
 				<AdminNotice tone="error" title="Printful Reconnection Required">
-					<div class="flex flex-wrap items-center justify-between gap-3">
-						<span class="min-w-0 [overflow-wrap:anywhere]">
-							Printful authorization has expired or disconnected. Apparel checkout is paused until
-							an administrator reconnects Printful{data.printfulAccount?.last_error
-								? ` (${data.printfulAccount.last_error})`
-								: '.'}
-						</span>
+					<span class="block min-w-0 [overflow-wrap:anywhere]">
+						Printful authorization has expired or disconnected. Apparel checkout is paused until an
+						administrator reconnects Printful{data.printfulAccount?.last_error
+							? ` (${data.printfulAccount.last_error})`
+							: '.'}
+					</span>
+					{#snippet actions()}
 						<a
 							class="btn btn-sm preset-filled-primary-500 shrink-0"
 							href="/api/merch/partners/printful/start?recipient=main"
 						>
 							Reconnect Printful
 						</a>
-					</div>
+					{/snippet}
 				</AdminNotice>
 			{/if}
 		</div>
@@ -1296,6 +1296,7 @@
 						type="button"
 						class="hover:bg-surface-800 flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left"
 						aria-expanded={settingsPrintfulOpen}
+						aria-controls="settings-printful-panel"
 						onclick={() => (settingsPrintfulOpen = !settingsPrintfulOpen)}
 					>
 						<span
@@ -1314,7 +1315,10 @@
 					</button>
 
 					{#if settingsPrintfulOpen}
-						<div class="border-surface-800 flex flex-col gap-5 border-t-2 p-5 sm:p-6">
+						<div
+							id="settings-printful-panel"
+							class="border-surface-800 flex flex-col gap-5 border-t-2 p-5 sm:p-6"
+						>
 							<p class="text-surface-300 m-0 max-w-3xl text-sm">
 								Authorize Printful with OAuth, choose the connected Printful store to mirror into
 								3FP, and keep imported products synced from Printful as the source of truth.
@@ -1503,6 +1507,7 @@
 						type="button"
 						class="hover:bg-surface-800 flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left"
 						aria-expanded={settingsTaxOpen}
+						aria-controls="settings-tax-panel"
 						onclick={() => (settingsTaxOpen = !settingsTaxOpen)}
 					>
 						<span
@@ -1519,7 +1524,7 @@
 					</button>
 
 					{#if settingsTaxOpen}
-						<div class="border-surface-800 border-t-2 p-5 sm:p-6">
+						<div id="settings-tax-panel" class="border-surface-800 border-t-2 p-5 sm:p-6">
 							<form
 								method="POST"
 								action="?/saveTax"
@@ -1597,6 +1602,7 @@
 						type="button"
 						class="hover:bg-surface-800 flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left"
 						aria-expanded={settingsFulfillmentOpen}
+						aria-controls="settings-fulfillment-panel"
 						onclick={() => (settingsFulfillmentOpen = !settingsFulfillmentOpen)}
 					>
 						<span
@@ -1615,7 +1621,10 @@
 					</button>
 
 					{#if settingsFulfillmentOpen}
-						<div class="border-surface-800 flex flex-col gap-6 border-t-2 p-5 sm:p-6">
+						<div
+							id="settings-fulfillment-panel"
+							class="border-surface-800 flex flex-col gap-6 border-t-2 p-5 sm:p-6"
+						>
 							<p class="text-surface-300 m-0 max-w-3xl text-sm">
 								For shipping methods, define United States flat rates or vary shipping fees by item
 								count or cart subtotal.

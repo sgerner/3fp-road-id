@@ -1686,7 +1686,7 @@
 								{/if}
 								<button
 									type="button"
-									class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex items-center justify-center px-4 py-2.5 text-xs font-black tracking-[0.16em] uppercase transition disabled:cursor-not-allowed disabled:opacity-50 {aiLoading
+									class="bg-primary-500 text-surface-950 hover:bg-surface-50 inline-flex items-center justify-center px-4 py-2.5 text-xs font-black tracking-[0.16em] uppercase transition disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11 {aiLoading
 										? 'motion-safe:animate-pulse'
 										: ''}"
 									onclick={suggestFromAI}

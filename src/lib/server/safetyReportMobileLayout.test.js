@@ -2009,9 +2009,9 @@ test('Playwright verifies GlobalAssistant coarse-pointer 44px touch targets, 8px
 					};
 				};
 
-				const inlineCitations = [...dialog.querySelectorAll('.assistant-message-copy p a')].map(
-					measure
-				);
+				const inlineCitations = [
+					...dialog.querySelectorAll('.assistant-message-copy p a:not(.assistant-link)')
+				].map(measure);
 				const inlineProseLinks = [
 					...dialog.querySelectorAll('.assistant-message-copy a.assistant-link')
 				].map(measure);
@@ -2067,12 +2067,12 @@ test('Playwright verifies GlobalAssistant coarse-pointer 44px touch targets, 8px
 				}
 			}
 
-			// Inline prose links and inline citations must stay compact (< 44px tall)
+			// Inline citation pills must reach >= 44x44px on coarse pointers, while prose links stay compact (< 36px)
 			assert.ok(metrics.inlineCitations.length >= 1, 'Expected inline safety-report citations');
 			for (const citation of metrics.inlineCitations) {
 				assert.ok(
-					citation.height < 36,
-					`Expected inline citation "${citation.text}" to stay compact (<36px), got ${citation.height.toFixed(1)}px`
+					citation.height >= 43.5 && citation.width >= 43.5,
+					`Expected inline citation "${citation.text}" >= 44x44px at ${vp.width}x${vp.height}, got ${citation.width.toFixed(1)}x${citation.height.toFixed(1)}`
 				);
 			}
 			assert.ok(metrics.inlineProseLinks.length >= 1, 'Expected inline .assistant-link prose link');

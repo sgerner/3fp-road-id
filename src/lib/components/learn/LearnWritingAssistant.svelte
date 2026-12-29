@@ -363,14 +363,18 @@
 				{#each altAuditProposals as item (item.index)}
 					<div class="border-surface-500/20 bg-surface-900 space-y-2 border p-3">
 						<div class="flex flex-wrap items-center justify-between gap-2">
-							<label class="flex items-center gap-2 text-xs font-semibold">
+							<label
+								class="flex min-w-0 cursor-pointer items-center gap-2 text-xs font-semibold pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+							>
 								<input
 									type="checkbox"
-									class="checkbox accent-secondary-500 border-surface-400 bg-surface-950 checked:border-primary-500 focus:border-primary-500 focus-visible:border-primary-500"
+									class="checkbox accent-secondary-500 border-surface-400 bg-surface-950 checked:border-primary-500 focus:border-primary-500 focus-visible:border-primary-500 shrink-0"
 									bind:checked={item.selected}
 								/>
-								<span>
-									Current alt: <code>{item.currentAlt || '(empty)'}</code>
+								<span class="min-w-0 wrap-anywhere">
+									Current alt:
+									<code class="wrap-anywhere whitespace-normal">{item.currentAlt || '(empty)'}</code
+									>
 								</span>
 							</label>
 							<div class="flex flex-wrap gap-1">
@@ -410,16 +414,18 @@
 							/>
 						</div>
 						{#if !item.isSoleLinkContent}
-							<label class="flex items-center gap-2 text-xs opacity-80">
+							<label
+								class="flex min-w-0 cursor-pointer items-center gap-2 text-xs opacity-80 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+							>
 								<input
 									type="checkbox"
-									class="checkbox accent-secondary-500 border-surface-400 bg-surface-950 checked:border-primary-500 focus:border-primary-500 focus-visible:border-primary-500"
+									class="checkbox accent-secondary-500 border-surface-400 bg-surface-950 checked:border-primary-500 focus:border-primary-500 focus-visible:border-primary-500 shrink-0"
 									bind:checked={item.isDecorative}
 									onchange={() => {
 										if (item.isDecorative) item.selected = true;
 									}}
 								/>
-								<span>Decorative image (use empty <code>alt=""</code>)</span>
+								<span class="min-w-0">Decorative image (use empty <code>alt=""</code>)</span>
 							</label>
 						{/if}
 					</div>
