@@ -270,17 +270,18 @@
 
 		{#if blockedReason}
 			<div
-				role="alert"
 				class="border-warning-500 bg-surface-950 text-surface-50 mt-3 border p-3 text-sm"
 				data-testid="stripe-disconnect-guard-alert"
 			>
-				<p class="font-medium">{blockedTitle}</p>
-				<p class="mt-1 opacity-90">{blockedReason}</p>
+				<div role="alert">
+					<p class="font-medium">{blockedTitle}</p>
+					<p class="mt-1 opacity-90">{blockedReason}</p>
+				</div>
 				{#if blockedManageUrl || defaultManageUrl}
 					<p class="mt-2">
 						<a
 							href={blockedManageUrl || defaultManageUrl}
-							class="anchor font-semibold underline"
+							class="text-primary-500 hover:text-surface-50 focus-visible:text-surface-50 inline-flex items-center font-semibold underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 							onclick={handleManageLinkClick}
 						>
 							Go to Program and Tiers
