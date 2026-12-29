@@ -29,6 +29,9 @@
 		class: className = ''
 	}: Props = $props();
 
+	const uid = $props.id();
+	const emergencyPanelId = `${uid}-emergency-contact`;
+
 	let localExpanded = $state(false);
 	const isEmergencyOpen = $derived(
 		emergencyExpanded !== undefined ? emergencyExpanded : localExpanded
@@ -95,6 +98,7 @@
 				<button
 					type="button"
 					aria-expanded={isEmergencyOpen}
+					aria-controls={emergencyPanelId}
 					onclick={handleToggleEmergency}
 					class="border-tertiary-400 bg-surface-950 text-surface-50 hover:bg-tertiary-500 hover:border-tertiary-500 hover:text-surface-950 focus-visible:outline-primary-500 inline-flex min-h-11 w-full min-w-11 items-center justify-between gap-2 rounded-none border-2 px-3 py-2 text-xs font-black tracking-wide uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 sm:w-auto"
 				>
@@ -110,6 +114,7 @@
 
 				{#if isEmergencyOpen}
 					<div
+						id={emergencyPanelId}
 						class="border-tertiary-500 bg-surface-950 flex flex-col gap-2 border-l-4 p-3"
 						transition:slide
 					>

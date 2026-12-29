@@ -218,6 +218,7 @@
 
 	const uid = $props.id();
 	const sectionHeadingId = `${uid}-heading`;
+	const addVolunteerDrawerId = `${uid}-add-volunteer`;
 
 	const rosterSourceVolunteers = $derived(allVolunteers ?? volunteers);
 	const shiftMap = $derived(new SvelteMap(shifts.map((shift) => [String(shift.id), shift])));
@@ -1435,7 +1436,8 @@
 						icon={IconUserPlus}
 						tone={addVolunteer ? 'tertiary' : 'primary'}
 						variant="filled"
-						selected={addVolunteer}
+						ariaExpanded={addVolunteer}
+						ariaControls={addVolunteerDrawerId}
 						fullWidth={true}
 						class="sm:w-auto"
 						onclick={() => (addVolunteer = !addVolunteer)}
@@ -1474,7 +1476,11 @@
 
 	<!-- ── Add volunteer drawer ─────────────────────────────────────────────── -->
 	{#if addVolunteer && !checkInMode}
-		<div class="no-print border-surface-800 bg-surface-950 border-b-2 px-4 py-4" transition:slide>
+		<div
+			id={addVolunteerDrawerId}
+			class="no-print border-surface-800 bg-surface-950 border-b-2 px-4 py-4"
+			transition:slide
+		>
 			<h3 class="text-surface-50! m-0 mb-3 text-left! text-sm font-black uppercase">
 				Add a volunteer
 			</h3>
