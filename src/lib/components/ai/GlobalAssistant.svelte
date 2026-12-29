@@ -107,6 +107,8 @@
 	let error = $state('');
 	/** @type {{ tone: string, text: string } | null} */
 	let statusBanner = $state(null);
+	let replyAnnouncement = $state('');
+	let replyAnnouncementVersion = 0;
 	/** @type {AssistantMessage[]} */
 	let messages = $state([DEFAULT_WELCOME]);
 	/** @type {Record<string, any>} */
@@ -232,6 +234,7 @@
 		learnComposerAction = 'write';
 		statusBanner = null;
 		error = '';
+		clearReplyAnnouncement();
 	});
 
 	$effect(() => {
@@ -385,6 +388,7 @@
 		syncSyntheticWelcome();
 		error = '';
 		statusBanner = null;
+		clearReplyAnnouncement();
 		void tick().then(() => {
 			resizeInputTextarea();
 			inputTextareaEl?.focus();
@@ -1248,6 +1252,59 @@
 		proposalStates = nextStates;
 	}
 
+	function clearReplyAnnouncement() {
+		replyAnnouncementVersion += 1;
+		replyAnnouncement = '';
+	}
+
+	/**
+	 * @param {AssistantMessage | null | undefined} entry
+	 * @returns {string}
+	 */
+	function buildAssistantReplyAnnouncement(entry) {
+		const rawText = String(entry?.content || '')
+			.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+			.replace(/\*\*([^*]+)\*\*/g, '$1')
+			.replace(/\*([^*]+)\*/g, '$1')
+			.replace(/`([^`]+)`/g, '$1')
+			.replace(/\s+/g, ' ')
+			.trim();
+		const actionCount =
+			(entry?.navigationTarget ? 1 : 0) +
+			(entry?.proposal ? 1 : 0) +
+			(Array.isArray(entry?.templates) ? entry.templates.length : 0);
+		const recommendationCount = Array.isArray(entry?.recommendations)
+			? entry.recommendations.length
+			: 0;
+		/** @type {string[]} */
+		const attachments = [];
+		if (actionCount > 0) {
+			attachments.push(`${actionCount} ${actionCount === 1 ? 'action' : 'actions'}`);
+		}
+		if (recommendationCount > 0) {
+			attachments.push(
+				`${recommendationCount} ${recommendationCount === 1 ? 'recommendation' : 'recommendations'}`
+			);
+		}
+		if (!attachments.length) return rawText;
+		const summary = `${attachments.join(' and ')} attached.`;
+		return rawText ? `${rawText} ${summary}` : summary;
+	}
+
+	/**
+	 * @param {AssistantMessage | null | undefined} entry
+	 */
+	async function announceAssistantReply(entry) {
+		const nextText = buildAssistantReplyAnnouncement(entry);
+		replyAnnouncementVersion += 1;
+		const currentVersion = replyAnnouncementVersion;
+		replyAnnouncement = '';
+		if (!nextText) return;
+		await tick();
+		if (currentVersion !== replyAnnouncementVersion) return;
+		replyAnnouncement = nextText;
+	}
+
 	/**
 	 * @param {{
 	 *   requestActorKey: string,
@@ -1301,6 +1358,7 @@
 			if (!assistantEntry.synthetic) {
 				queueArticleImpressions(assistantEntry);
 			}
+			void announceAssistantReply(assistantEntry);
 			await scrollAssistantMessageToTop(assistantEntry.id);
 		}
 	}
@@ -1328,6 +1386,7 @@
 		input = '';
 		error = '';
 		statusBanner = null;
+		clearReplyAnnouncement();
 
 		/** @type {AssistantMessage} */
 		const userEntry = {
@@ -1523,6 +1582,7 @@
 		}
 		error = '';
 		statusBanner = null;
+		clearReplyAnnouncement();
 		proposalStates = {};
 		messageShownAt.clear();
 		saveMessages();
@@ -1581,6 +1641,7 @@
 				input = '';
 				error = '';
 				statusBanner = null;
+				clearReplyAnnouncement();
 				proposalStates = {};
 				activeTopicOverride = '';
 			}
@@ -1787,10 +1848,7 @@
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 			<div
 				class="bg-surface-900 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3"
-				role="log"
-				aria-live="polite"
-				aria-relevant="additions"
-				aria-atomic="false"
+				role="region"
 				aria-label="Assistant conversation"
 				bind:this={chatBodyEl}
 				onclick={handleMessageBodyClick}
@@ -1817,7 +1875,7 @@
 											{#if segment.type === 'citation'}
 												<a
 													href={`#${segment.targetId}`}
-													class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 mx-0.5 inline-flex items-center px-1.5 py-0.5 text-[11px] font-black uppercase no-underline transition"
+													class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 mx-0.5 inline-flex items-center px-1.5 py-0.5 align-middle text-[11px] font-black uppercase no-underline transition pointer-coarse:my-1 pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:justify-center"
 													onclick={(event) => openTarget(segment.targetId, event)}
 													>{segment.label}</a
 												>
@@ -2232,6 +2290,16 @@
 				{/if}
 			</div>
 
+			<div
+				class="sr-only"
+				role="status"
+				aria-live="polite"
+				aria-atomic="true"
+				data-testid="assistant-reply-announcer"
+			>
+				{replyAnnouncement}
+			</div>
+
 			{#if statusBanner}
 				<div
 					class="shrink-0 px-4 py-2 text-xs font-bold {statusBanner.tone === 'warning'
@@ -2442,7 +2510,6 @@
 			min-width: 2.75rem;
 		}
 
-		.assistant-lane-dialog .assistant-message-copy p a,
 		.assistant-lane-dialog .assistant-message-copy :global(a.assistant-link) {
 			min-height: auto;
 			min-width: auto;

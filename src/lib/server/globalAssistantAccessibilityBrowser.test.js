@@ -427,19 +427,35 @@ test('GlobalAssistant exposes disclosure semantics, live regions during loading 
 		const openState = await page.evaluate(() => {
 			const triggerEl = document.querySelector('header .assistant-lane-root > button');
 			const dialogEl = document.getElementById('global-assistant-dialog');
-			const transcriptEl = dialogEl?.querySelector('[role="log"]');
+			const transcriptEl = dialogEl?.querySelector(
+				'[role="region"][aria-label="Assistant conversation"]'
+			);
+			const logEl = dialogEl?.querySelector('[role="log"]');
+			const announcerEl = dialogEl?.querySelector('[data-testid="assistant-reply-announcer"]');
+			const liveSelector = '[aria-live], [role="status"], [role="alert"], [role="log"]';
+			const nestedLiveRegions = [...(dialogEl?.querySelectorAll(liveSelector) ?? [])].filter((el) =>
+				Boolean(el.parentElement?.closest(liveSelector))
+			).length;
 			return {
 				triggerHaspopup: triggerEl?.getAttribute('aria-haspopup'),
 				triggerExpanded: triggerEl?.getAttribute('aria-expanded'),
 				triggerControls: triggerEl?.getAttribute('aria-controls'),
 				dialogRole: dialogEl?.getAttribute('role'),
 				dialogModal: dialogEl?.getAttribute('aria-modal'),
+				hasLogRole: Boolean(logEl),
 				transcriptRole: transcriptEl?.getAttribute('role'),
 				transcriptLive: transcriptEl?.getAttribute('aria-live'),
 				transcriptRelevant: transcriptEl?.getAttribute('aria-relevant'),
 				transcriptAtomic: transcriptEl?.getAttribute('aria-atomic'),
 				transcriptLabel: transcriptEl?.getAttribute('aria-label'),
-				transcriptBusy: transcriptEl?.getAttribute('aria-busy')
+				transcriptBusy: transcriptEl?.getAttribute('aria-busy'),
+				announcerRole: announcerEl?.getAttribute('role'),
+				announcerAtomic: announcerEl?.getAttribute('aria-atomic'),
+				announcerSrOnly: announcerEl?.classList.contains('sr-only') ?? false,
+				announcerOutsideTranscript:
+					Boolean(announcerEl) && !(transcriptEl?.contains(announcerEl) ?? false),
+				announcerText: announcerEl?.textContent?.trim() ?? '',
+				nestedLiveRegions
 			};
 		});
 
@@ -448,12 +464,19 @@ test('GlobalAssistant exposes disclosure semantics, live regions during loading 
 		assert.equal(openState.triggerControls, 'global-assistant-dialog');
 		assert.equal(openState.dialogRole, 'dialog');
 		assert.equal(openState.dialogModal, 'true');
-		assert.equal(openState.transcriptRole, 'log');
-		assert.equal(openState.transcriptLive, 'polite');
-		assert.equal(openState.transcriptRelevant, 'additions');
-		assert.equal(openState.transcriptAtomic, 'false');
+		assert.equal(openState.hasLogRole, false);
+		assert.equal(openState.transcriptRole, 'region');
+		assert.equal(openState.transcriptLive, null);
+		assert.equal(openState.transcriptRelevant, null);
+		assert.equal(openState.transcriptAtomic, null);
 		assert.equal(openState.transcriptLabel, 'Assistant conversation');
 		assert.equal(openState.transcriptBusy, null);
+		assert.equal(openState.announcerRole, 'status');
+		assert.equal(openState.announcerAtomic, 'true');
+		assert.equal(openState.announcerSrOnly, true);
+		assert.equal(openState.announcerOutsideTranscript, true);
+		assert.equal(openState.announcerText, '');
+		assert.equal(openState.nestedLiveRegions, 0);
 
 		// 3. Keyboard focus on #assistant-message-input shows a visible outline in standard mode
 		const textarea = page.locator('#assistant-message-input');
@@ -497,7 +520,7 @@ test('GlobalAssistant exposes disclosure semantics, live regions during loading 
 		assert.notEqual(forcedColorsOutline.outlineWidth, '0px');
 		await page.emulateMedia({ forcedColors: 'none' });
 
-		// 5. Submitting a prompt renders an in-flight role="status" live region with aria-hidden spinner
+		// 5. Submitting a prompt renders an un-nested in-flight role="status" live region with aria-hidden spinner
 		await textarea.fill('Find rides near Tempe, AZ');
 		await page.getByRole('button', { name: 'Send message' }).click();
 		await waitForAssistantRequest();
@@ -505,15 +528,22 @@ test('GlobalAssistant exposes disclosure semantics, live regions during loading 
 
 		const loadingState = await page.evaluate(() => {
 			const dialogEl = document.getElementById('global-assistant-dialog');
-			const transcriptEl = dialogEl?.querySelector('[role="log"]');
+			const transcriptEl = dialogEl?.querySelector(
+				'[role="region"][aria-label="Assistant conversation"]'
+			);
 			const statusEl = transcriptEl?.querySelector('[role="status"]');
 			const loaderSvg = statusEl?.querySelector('svg');
+			const liveSelector = '[aria-live], [role="status"], [role="alert"], [role="log"]';
+			const nestedLiveRegions = [...(dialogEl?.querySelectorAll(liveSelector) ?? [])].filter((el) =>
+				Boolean(el.parentElement?.closest(liveSelector))
+			).length;
 			return {
 				transcriptBusy: transcriptEl?.getAttribute('aria-busy'),
 				statusRole: statusEl?.getAttribute('role'),
 				statusLive: statusEl?.getAttribute('aria-live'),
 				statusText: statusEl?.textContent?.trim() ?? '',
-				loaderAriaHidden: loaderSvg?.getAttribute('aria-hidden')
+				loaderAriaHidden: loaderSvg?.getAttribute('aria-hidden'),
+				nestedLiveRegions
 			};
 		});
 
@@ -522,8 +552,10 @@ test('GlobalAssistant exposes disclosure semantics, live regions during loading 
 		assert.equal(loadingState.statusLive, 'polite');
 		assert.match(loadingState.statusText, /Searching 3 Feet Please/);
 		assert.equal(loadingState.loaderAriaHidden, 'true');
+		assert.equal(loadingState.nestedLiveRegions, 0);
 
-		// 6. Resolving the response appends the assistant reply inside [role="log"] and clears the loading status
+		// 6. Resolving the response appends the assistant reply inside the conversation region,
+		// clears the loading status, and announces the plain-text reply in the sibling sr-only announcer
 		const req = pendingRequests.shift();
 		assert.ok(req);
 		await req.fulfill({
@@ -534,21 +566,113 @@ test('GlobalAssistant exposes disclosure semantics, live regions during loading 
 		});
 
 		await page.waitForFunction(() => {
-			const log = document.querySelector('#global-assistant-dialog [role="log"]');
-			return Boolean(log?.textContent?.includes('Tempe Tuesday Roll departs at 6:30 PM'));
+			const region = document.querySelector(
+				'#global-assistant-dialog [role="region"][aria-label="Assistant conversation"]'
+			);
+			const announcer = document.querySelector(
+				'#global-assistant-dialog [data-testid="assistant-reply-announcer"]'
+			);
+			return (
+				Boolean(region?.textContent?.includes('Tempe Tuesday Roll departs at 6:30 PM')) &&
+				Boolean(announcer?.textContent?.includes('Tempe Tuesday Roll departs at 6:30 PM'))
+			);
 		});
 
 		const afterReplyState = await page.evaluate(() => {
-			const log = document.querySelector('#global-assistant-dialog [role="log"]');
+			const dialogEl = document.getElementById('global-assistant-dialog');
+			const region = dialogEl?.querySelector(
+				'[role="region"][aria-label="Assistant conversation"]'
+			);
+			const announcer = dialogEl?.querySelector('[data-testid="assistant-reply-announcer"]');
+			const liveSelector = '[aria-live], [role="status"], [role="alert"], [role="log"]';
+			const nestedLiveRegions = [...(dialogEl?.querySelectorAll(liveSelector) ?? [])].filter((el) =>
+				Boolean(el.parentElement?.closest(liveSelector))
+			).length;
 			return {
-				loadingStatusCount: log?.querySelectorAll('[role="status"]').length ?? -1,
+				loadingStatusCount: region?.querySelectorAll('[role="status"]').length ?? -1,
 				hasReply: Boolean(
-					log?.textContent?.includes('Tempe Tuesday Roll departs at 6:30 PM from Kiwanis Park.')
-				)
+					region?.textContent?.includes('Tempe Tuesday Roll departs at 6:30 PM from Kiwanis Park.')
+				),
+				announcerText: announcer?.textContent?.trim() ?? '',
+				nestedLiveRegions
 			};
 		});
 		assert.equal(afterReplyState.loadingStatusCount, 0);
 		assert.equal(afterReplyState.hasReply, true);
+		assert.equal(
+			afterReplyState.announcerText,
+			'Tempe Tuesday Roll departs at 6:30 PM from Kiwanis Park.'
+		);
+		assert.equal(afterReplyState.nestedLiveRegions, 0);
+
+		// 6b. Submitting another prompt clears the announcer, and replies with actions/recommendations include a concise count
+		await textarea.fill('Show safety guides and ride links');
+		await page.getByRole('button', { name: 'Send message' }).click();
+		await waitForAssistantRequest();
+		assert.equal(pendingRequests.length, 1);
+
+		const clearedAnnouncerText = await page.evaluate(() => {
+			const announcer = document.querySelector(
+				'#global-assistant-dialog [data-testid="assistant-reply-announcer"]'
+			);
+			return announcer?.textContent?.trim() ?? '';
+		});
+		assert.equal(clearedAnnouncerText, '');
+
+		const secondReq = pendingRequests.shift();
+		assert.ok(secondReq);
+		await secondReq.fulfill({
+			reply: 'Here are **safety** resources for Tempe.',
+			navigationTarget: {
+				url: '/rides',
+				label: 'Browse rides'
+			},
+			recommendations: [
+				{
+					id: 'rec-1',
+					type: 'guide',
+					title: 'Three-Foot Passing Guide',
+					url: '/learn/three-foot-passing',
+					reason: 'Covers passing distance laws'
+				},
+				{
+					id: 'rec-2',
+					type: 'ride',
+					title: 'Tempe Tuesday Roll',
+					url: '/rides/tempe-tuesday',
+					reason: 'Weekly group ride'
+				}
+			],
+			followUpQuestion: null
+		});
+
+		await page.waitForFunction(() => {
+			const announcer = document.querySelector(
+				'#global-assistant-dialog [data-testid="assistant-reply-announcer"]'
+			);
+			return Boolean(
+				announcer?.textContent?.includes('Here are safety resources for Tempe.') &&
+				announcer?.textContent?.includes('1 action and 2 recommendations attached.')
+			);
+		});
+
+		const afterSecondReplyState = await page.evaluate(() => {
+			const dialogEl = document.getElementById('global-assistant-dialog');
+			const announcer = dialogEl?.querySelector('[data-testid="assistant-reply-announcer"]');
+			const liveSelector = '[aria-live], [role="status"], [role="alert"], [role="log"]';
+			const nestedLiveRegions = [...(dialogEl?.querySelectorAll(liveSelector) ?? [])].filter((el) =>
+				Boolean(el.parentElement?.closest(liveSelector))
+			).length;
+			return {
+				announcerText: announcer?.textContent?.trim() ?? '',
+				nestedLiveRegions
+			};
+		});
+		assert.equal(
+			afterSecondReplyState.announcerText,
+			'Here are safety resources for Tempe. 1 action and 2 recommendations attached.'
+		);
+		assert.equal(afterSecondReplyState.nestedLiveRegions, 0);
 
 		// 7. Escape closes the dialog, restores focus to the hydrated trigger, and clears aria-controls
 		await page.keyboard.press('Escape');
