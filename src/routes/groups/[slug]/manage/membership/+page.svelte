@@ -3922,6 +3922,17 @@
 		color: var(--color-surface-200);
 	}
 
+	@media (pointer: coarse) {
+		.checkbox-label {
+			min-height: 2.75rem;
+		}
+
+		.btn-text {
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
+	}
+
 	.btn-text.danger:hover {
 		color: var(--color-error-300);
 		border-color: var(--color-error-500);
