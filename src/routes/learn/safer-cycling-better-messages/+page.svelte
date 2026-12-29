@@ -316,6 +316,13 @@
 			.sort((a, b) => b.score - a.score)
 			.slice(0, 12);
 	});
+	const searchStatusMessage = $derived(
+		searchOpen && query.trim()
+			? results.length
+				? `${results.length} matching ${results.length === 1 ? 'result' : 'results'}${results.length === 12 ? ' · closest matches' : ''}`
+				: 'No matches. Try a shorter phrase or a source ID like R42.'
+			: ''
+	);
 
 	function syncUrl(mode, hashId = '', { push = true } = {}) {
 		if (typeof window === 'undefined') return;
@@ -856,14 +863,14 @@
 					{/each}
 				</div>
 
+				<p class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+					{searchStatusMessage}
+				</p>
+
 				{#if searchOpen && query.trim()}
-					<div class="search-results" aria-live="polite">
+					<div class="search-results">
 						<div class="search-results-bar">
-							<p>
-								{results.length
-									? `${results.length} matching ${results.length === 1 ? 'result' : 'results'}${results.length === 12 ? ' · closest matches' : ''}`
-									: 'No matches. Try a shorter phrase or a source ID like R42.'}
-							</p>
+							<p>{searchStatusMessage}</p>
 							<button type="button" onclick={() => (searchOpen = false)}>Hide results</button>
 						</div>
 						{#each results as result (result.id)}
