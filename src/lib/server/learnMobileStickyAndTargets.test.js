@@ -2451,3 +2451,407 @@ test('Empty subcategory deletion gates behind ConfirmDialog and Delete + LearnEd
 		await fineContext.close();
 	}
 });
+
+test('LearnWritingAssistant alt-text audit checkboxes and xl: TOC sidebar controls reach 44px on coarse pointers and stay compact on fine pointers', async (t) => {
+	const browser = await getSharedBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const editorData = {
+		currentUser: { id: 'user-1', email: 'editor@3fp.org' },
+		categories: EIGHT_TOPICS.map(([name, slug]) => ({ name, slug })),
+		subcategories: [
+			{
+				slug: 'municipal-ordinances',
+				name: 'Municipal Ordinances',
+				category_slug: 'advocacy-policy',
+				sort_order: 0
+			}
+		],
+		recentAssets: [],
+		learnMediaAvailable: true,
+		archiveAssets: [],
+		initialValues: {
+			title: 'Corridor Safety Photo Audit',
+			slug: 'corridor-safety-photo-audit',
+			summary: 'Auditing photo alt text for accessibility.',
+			bodyMarkdown:
+				'Protected bike lane guidance.\n\n![corridor_photo_2026_sacramento_complete_streets_policy_draft_v2.jpg](https://3fp.org/files/corridor-photo.jpg)',
+			editorMode: 'wysiwyg',
+			categoryName: 'Advocacy & Policy',
+			subcategorySlug: 'municipal-ordinances',
+			coverImageUrl: '',
+			coverImageAlt: '',
+			linkedAssetIds: '[]'
+		}
+	};
+
+	const longTocHeadings = [
+		{ id: 'overview', text: 'Overview', depth: 2 },
+		{ id: 'family-coordination', text: 'Family Coordination', depth: 2 },
+		{
+			id: 'corridor-engineering-and-long-section-heading',
+			text: 'Corridor Engineering Standards and Multi-Line Section Heading Verification',
+			depth: 2
+		},
+		{ id: 'permitting', text: 'Permitting', depth: 2 },
+		{ id: 'stewardship', text: 'Stewardship', depth: 2 },
+		{ id: 'media-outreach', text: 'Media Outreach', depth: 2 },
+		{ id: 'city-council', text: 'City Council', depth: 2 },
+		{ id: 'budget-requests', text: 'Budget Requests', depth: 2 },
+		{ id: 'volunteer-roles', text: 'Volunteer Roles', depth: 2 },
+		{ id: 'maintenance', text: 'Maintenance', depth: 2 },
+		{ id: 'annual-remembrance', text: 'Annual Remembrance', depth: 2 },
+		{ id: 'appendix', text: 'Appendix', depth: 2 }
+	];
+
+	const longTocArticleData = {
+		...GHOST_BIKES_DATA,
+		article: {
+			...GHOST_BIKES_DATA.article,
+			headings: longTocHeadings,
+			bodyHtml: longTocHeadings
+				.map(
+					(h) =>
+						`<h2 id="${h.id}">${h.text}</h2><p>Guidance and field notes for ${h.text.toLowerCase()}.</p>`
+				)
+				.join('\n')
+		}
+	};
+
+	const mockAuditAi = async (/** @type {import('playwright').Route} */ route) => {
+		const payload = route.request().postDataJSON?.() ?? {};
+		if (payload.action === 'audit_alt') {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					totalImages: 1,
+					proposals: [
+						{
+							index: 0,
+							imageUrl: 'https://3fp.org/files/corridor-photo.jpg',
+							currentAlt: 'corridor_photo_2026_sacramento_complete_streets_policy_draft_v2.jpg',
+							proposedAlt: 'Protected bike lane separated by reflective bollards at dusk',
+							isDecorative: false,
+							isSoleLinkContent: false,
+							isCanvaLink: false,
+							sectionHeading: 'Corridor Safety',
+							status: 'filename'
+						}
+					]
+				})
+			});
+			return;
+		}
+		await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+	};
+
+	// 1. Coarse pointer (mobile 375x667) for /learn/new audit checkboxes
+	const coarseMobileContext = await browser.newContext({
+		viewport: { width: 375, height: 667 },
+		hasTouch: true,
+		isMobile: true
+	});
+	try {
+		await coarseMobileContext.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) =>
+			route.abort()
+		);
+		const page = await coarseMobileContext.newPage();
+		await page.route('**/api/learn/ai', mockAuditAi);
+		await page.goto(`${sharedHarness.origin}/learn/new`, { waitUntil: 'load' });
+		await page.waitForFunction(
+			() => Reflect.get(globalThis, '__LEARN_HARNESS_READY') === true,
+			null,
+			{ timeout: 30_000 }
+		);
+		assert.equal(await page.evaluate(() => window.matchMedia('(pointer: coarse)').matches), true);
+
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountLearnRoute');
+				await fn(payload);
+			},
+			{ routeKey: '/learn/new', pathname: '/learn/new', data: editorData }
+		);
+
+		await page.getByRole('button', { name: 'Audit image alt text' }).click();
+		await page.getByRole('button', { name: 'Apply alt text updates' }).waitFor();
+
+		const coarseCheckboxMetrics = await page.evaluate(() => {
+			const labels = Array.from(document.querySelectorAll('label')).filter((el) => {
+				const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+				return text.startsWith('Current alt:') || text.startsWith('Decorative image');
+			});
+			return {
+				docScrollWidth: document.documentElement.scrollWidth,
+				viewportWidth: window.innerWidth,
+				labels: labels.map((el) => {
+					const r = el.getBoundingClientRect();
+					const card = el.closest('.border.p-3');
+					const cardRect = card ? card.getBoundingClientRect() : null;
+					const codeEl = el.querySelector('code');
+					const codeRect = codeEl ? codeEl.getBoundingClientRect() : null;
+					return {
+						text: (el.textContent || '').replace(/\s+/g, ' ').trim(),
+						width: r.width,
+						height: r.height,
+						right: r.right,
+						cardRight: cardRect ? cardRect.right : null,
+						codeRight: codeRect ? codeRect.right : null
+					};
+				})
+			};
+		});
+		assert.equal(coarseCheckboxMetrics.labels.length, 2);
+		assert.ok(
+			coarseCheckboxMetrics.docScrollWidth <= coarseCheckboxMetrics.viewportWidth,
+			`Expected zero horizontal overflow for coarse-pointer audit checkboxes, got ${coarseCheckboxMetrics.docScrollWidth} > ${coarseCheckboxMetrics.viewportWidth}`
+		);
+		for (const item of coarseCheckboxMetrics.labels) {
+			assert.ok(
+				item.height >= 44 - 0.05 && item.width >= 44 - 0.05,
+				`Expected audit checkbox label "${item.text}" >= 44x44px under pointer: coarse, got ${item.width}x${item.height}`
+			);
+			if (item.cardRight !== null) {
+				assert.ok(
+					item.right <= item.cardRight + 1,
+					`Expected audit checkbox label "${item.text}" not to overflow its card (right=${item.right} > cardRight=${item.cardRight})`
+				);
+			}
+			if (item.cardRight !== null && item.codeRight !== null) {
+				assert.ok(
+					item.codeRight <= item.cardRight + 1,
+					`Expected code inside "${item.text}" not to overflow its card (codeRight=${item.codeRight} > cardRight=${item.cardRight})`
+				);
+			}
+		}
+
+		if (process.env.LEARN_TARGETS_SCREENSHOT_DIR) {
+			await page.evaluate(() => {
+				const label = Array.from(document.querySelectorAll('label')).find((el) =>
+					(el.textContent || '').includes('Current alt:')
+				);
+				label?.closest('.border.p-3')?.scrollIntoView({ block: 'center', behavior: 'instant' });
+			});
+			await page.screenshot({
+				path: resolve(process.env.LEARN_TARGETS_SCREENSHOT_DIR, 'learn-audit-checkboxes-coarse.png')
+			});
+		}
+	} finally {
+		await coarseMobileContext.close();
+	}
+
+	// 2. Coarse pointer at xl: width (1280x800 touch tablet) for /learn/[slug] sidebar TOC
+	const coarseTabletContext = await browser.newContext({
+		viewport: { width: 1280, height: 800 },
+		hasTouch: true,
+		isMobile: true
+	});
+	try {
+		await coarseTabletContext.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) =>
+			route.abort()
+		);
+		const page = await coarseTabletContext.newPage();
+		await page.goto(`${sharedHarness.origin}/learn/ghost-bikes`, { waitUntil: 'load' });
+		await page.waitForFunction(
+			() => Reflect.get(globalThis, '__LEARN_HARNESS_READY') === true,
+			null,
+			{ timeout: 30_000 }
+		);
+		assert.equal(await page.evaluate(() => window.matchMedia('(pointer: coarse)').matches), true);
+
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountLearnRoute');
+				await fn(payload);
+			},
+			{
+				routeKey: '/learn/ghost-bikes',
+				pathname: '/learn/ghost-bikes',
+				data: longTocArticleData
+			}
+		);
+
+		const coarseTocMetrics = await page.evaluate(() => {
+			const links = Array.from(
+				document.querySelectorAll('#learn-toc-desktop-list a.toc-sidebar-link')
+			);
+			const expandBtn = document.querySelector('button[aria-controls="learn-toc-desktop-list"]');
+			return {
+				docScrollWidth: document.documentElement.scrollWidth,
+				viewportWidth: window.innerWidth,
+				links: links.map((el) => {
+					const r = el.getBoundingClientRect();
+					const style = window.getComputedStyle(el);
+					return {
+						text: (el.textContent || '').trim(),
+						width: r.width,
+						height: r.height,
+						display: style.display
+					};
+				}),
+				expandBtn: expandBtn
+					? {
+							text: (expandBtn.textContent || '').trim(),
+							width: expandBtn.getBoundingClientRect().width,
+							height: expandBtn.getBoundingClientRect().height
+						}
+					: null
+			};
+		});
+		assert.equal(coarseTocMetrics.links.length, 10);
+		assert.ok(coarseTocMetrics.expandBtn, 'Expected xl: sidebar TOC expand button');
+		assert.ok(
+			coarseTocMetrics.docScrollWidth <= coarseTocMetrics.viewportWidth,
+			`Expected zero horizontal overflow on coarse xl: TOC sidebar, got ${coarseTocMetrics.docScrollWidth} > ${coarseTocMetrics.viewportWidth}`
+		);
+		for (const link of coarseTocMetrics.links) {
+			assert.equal(link.display, 'flex');
+			assert.ok(
+				link.height >= 44 - 0.05,
+				`Expected .toc-sidebar-link "${link.text}" >= 44px under pointer: coarse, got ${link.height}px`
+			);
+		}
+		assert.ok(
+			coarseTocMetrics.expandBtn.height >= 44 - 0.05,
+			`Expected sidebar TOC expand button >= 44px under pointer: coarse, got ${coarseTocMetrics.expandBtn.height}px`
+		);
+
+		await page.locator('button[aria-controls="learn-toc-desktop-list"]').click();
+		const expandedCoarseToc = await page.evaluate(() => {
+			const links = Array.from(
+				document.querySelectorAll('#learn-toc-desktop-list a.toc-sidebar-link')
+			);
+			const expandBtn = document.querySelector('button[aria-controls="learn-toc-desktop-list"]');
+			return {
+				count: links.length,
+				minHeight: Math.min(...links.map((el) => el.getBoundingClientRect().height)),
+				expandText: (expandBtn?.textContent || '').trim(),
+				expandHeight: expandBtn ? expandBtn.getBoundingClientRect().height : 0
+			};
+		});
+		assert.equal(expandedCoarseToc.count, 12);
+		assert.ok(expandedCoarseToc.minHeight >= 44 - 0.05);
+		assert.equal(expandedCoarseToc.expandText, 'Show fewer sections');
+		assert.ok(expandedCoarseToc.expandHeight >= 44 - 0.05);
+
+		if (process.env.LEARN_TARGETS_SCREENSHOT_DIR) {
+			await page.locator('#learn-toc-heading').scrollIntoViewIfNeeded();
+			await page.screenshot({
+				path: resolve(process.env.LEARN_TARGETS_SCREENSHOT_DIR, 'learn-toc-sidebar-coarse.png')
+			});
+		}
+	} finally {
+		await coarseTabletContext.close();
+	}
+
+	// 3. Fine pointer (desktop 1280x800 mouse) preserves compact (< 44px) sizing
+	const fineContext = await browser.newContext({
+		viewport: { width: 1280, height: 800 },
+		hasTouch: false,
+		isMobile: false
+	});
+	try {
+		await fineContext.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+		const page = await fineContext.newPage();
+		await page.route('**/api/learn/ai', mockAuditAi);
+		await page.goto(`${sharedHarness.origin}/learn/new`, { waitUntil: 'load' });
+		await page.waitForFunction(
+			() => Reflect.get(globalThis, '__LEARN_HARNESS_READY') === true,
+			null,
+			{ timeout: 30_000 }
+		);
+		assert.equal(await page.evaluate(() => window.matchMedia('(pointer: coarse)').matches), false);
+
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountLearnRoute');
+				await fn(payload);
+			},
+			{ routeKey: '/learn/new', pathname: '/learn/new', data: editorData }
+		);
+
+		await page.getByRole('button', { name: 'Audit image alt text' }).click();
+		await page.getByRole('button', { name: 'Apply alt text updates' }).waitFor();
+
+		const fineCheckboxMetrics = await page.evaluate(() => {
+			const labels = Array.from(document.querySelectorAll('label')).filter((el) => {
+				const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+				return text.startsWith('Current alt:') || text.startsWith('Decorative image');
+			});
+			return {
+				docScrollWidth: document.documentElement.scrollWidth,
+				viewportWidth: window.innerWidth,
+				labels: labels.map((el) => ({
+					text: (el.textContent || '').replace(/\s+/g, ' ').trim(),
+					height: el.getBoundingClientRect().height
+				}))
+			};
+		});
+		assert.equal(fineCheckboxMetrics.labels.length, 2);
+		assert.ok(fineCheckboxMetrics.docScrollWidth <= fineCheckboxMetrics.viewportWidth);
+		for (const item of fineCheckboxMetrics.labels) {
+			assert.ok(
+				item.height > 12 && item.height < 44,
+				`Expected audit checkbox label "${item.text}" to stay compact (< 44px) under fine pointer, got ${item.height}px`
+			);
+		}
+
+		await page.evaluate(
+			async (payload) => {
+				const fn = Reflect.get(globalThis, '__mountLearnRoute');
+				await fn(payload);
+			},
+			{
+				routeKey: '/learn/ghost-bikes',
+				pathname: '/learn/ghost-bikes',
+				data: longTocArticleData
+			}
+		);
+
+		const fineTocMetrics = await page.evaluate(() => {
+			const links = Array.from(
+				document.querySelectorAll('#learn-toc-desktop-list a.toc-sidebar-link')
+			);
+			const expandBtn = document.querySelector('button[aria-controls="learn-toc-desktop-list"]');
+			return {
+				docScrollWidth: document.documentElement.scrollWidth,
+				viewportWidth: window.innerWidth,
+				singleLineLinks: links
+					.filter(
+						(el) =>
+							(el.textContent || '').trim() === 'Overview' ||
+							(el.textContent || '').trim() === 'Permitting'
+					)
+					.map((el) => ({
+						text: (el.textContent || '').trim(),
+						height: el.getBoundingClientRect().height,
+						display: window.getComputedStyle(el).display
+					})),
+				expandBtnHeight: expandBtn ? expandBtn.getBoundingClientRect().height : 0
+			};
+		});
+		assert.equal(fineTocMetrics.singleLineLinks.length, 2);
+		assert.ok(fineTocMetrics.docScrollWidth <= fineTocMetrics.viewportWidth);
+		for (const link of fineTocMetrics.singleLineLinks) {
+			assert.equal(link.display, 'block');
+			assert.ok(
+				link.height > 20 && link.height < 44,
+				`Expected single-line .toc-sidebar-link "${link.text}" to stay compact (< 44px) under fine pointer, got ${link.height}px`
+			);
+		}
+		assert.ok(
+			fineTocMetrics.expandBtnHeight > 20 && fineTocMetrics.expandBtnHeight < 44,
+			`Expected sidebar TOC expand button to stay compact (< 44px) under fine pointer, got ${fineTocMetrics.expandBtnHeight}px`
+		);
+
+		if (process.env.LEARN_TARGETS_SCREENSHOT_DIR) {
+			await page.locator('#learn-toc-heading').scrollIntoViewIfNeeded();
+			await page.screenshot({
+				path: resolve(process.env.LEARN_TARGETS_SCREENSHOT_DIR, 'learn-toc-sidebar-fine.png')
+			});
+		}
+	} finally {
+		await fineContext.close();
+	}
+});
