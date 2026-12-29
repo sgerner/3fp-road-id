@@ -172,9 +172,8 @@
 		{#if viewingRevision && currentArticleSlug}
 			<div
 				class="bg-tertiary-500 text-surface-950 border-surface-950 flex flex-wrap items-center justify-between gap-3 border-b-2 px-6 py-2.5 text-xs font-bold sm:px-10 lg:px-14"
-				role="status"
 			>
-				<span class="flex flex-wrap items-center gap-2">
+				<span class="flex flex-wrap items-center gap-2" role="status" aria-live="polite">
 					<IconHistory class="h-4 w-4 shrink-0" aria-hidden="true" />
 					<span class="font-black tracking-[0.14em] uppercase">
 						Viewing revision {viewingRevision.revisionNumber}
