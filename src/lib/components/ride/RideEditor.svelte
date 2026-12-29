@@ -2285,10 +2285,12 @@
 									placeholder="Meet at..."
 								/>
 							</label>
-							<label class="block min-w-0 md:col-span-2">
-								<span class="label mb-1">Start address</span>
+							<div class="block min-w-0 md:col-span-2">
+								<label class="label mb-1 block" for="ride-editor-start-address">Start address</label
+								>
 								<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
 									<input
+										id="ride-editor-start-address"
 										class="input min-h-11 w-full min-w-0 sm:flex-1"
 										value={form.startLocationAddress}
 										oninput={(event) =>
@@ -2308,7 +2310,7 @@
 										{geocodeLoading === 'start' ? 'Locating...' : 'Geocode'}
 									</button>
 								</div>
-							</label>
+							</div>
 							<label class="block min-w-0">
 								<span class="label mb-1">End location</span>
 								<input
@@ -2319,10 +2321,11 @@
 									placeholder="Optional finish point"
 								/>
 							</label>
-							<label class="block min-w-0">
-								<span class="label mb-1">End address</span>
+							<div class="block min-w-0">
+								<label class="label mb-1 block" for="ride-editor-end-address">End address</label>
 								<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
 									<input
+										id="ride-editor-end-address"
 										class="input min-h-11 w-full min-w-0 sm:flex-1"
 										value={form.endLocationAddress}
 										oninput={(event) =>
@@ -2342,7 +2345,7 @@
 										{geocodeLoading === 'end' ? 'Locating...' : 'Geocode'}
 									</button>
 								</div>
-							</label>
+							</div>
 						</div>
 						{#if geocodeError}
 							<div class="card preset-tonal-warning mt-4 p-3 text-sm" role="alert">
@@ -3096,10 +3099,13 @@
 												)}
 										/>
 									</label>
-									<label class="block min-w-0 md:col-span-2">
-										<span class="label mb-1">Start address override</span>
+									<div class="block min-w-0 md:col-span-2">
+										<label class="label mb-1 block" for="ride-occurrence-start-address"
+											>Start address override</label
+										>
 										<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
 											<input
+												id="ride-occurrence-start-address"
 												class="input min-h-11 w-full min-w-0 sm:flex-1"
 												value={occurrenceDraft.startLocationAddress}
 												oninput={(event) =>
@@ -3118,7 +3124,7 @@
 												{occurrenceGeocodeLoading === 'start' ? 'Locating...' : 'Geocode'}
 											</button>
 										</div>
-									</label>
+									</div>
 									<label class="block min-w-0">
 										<span class="label mb-1">End location override</span>
 										<input
@@ -3132,10 +3138,13 @@
 												)}
 										/>
 									</label>
-									<label class="block min-w-0">
-										<span class="label mb-1">End address override</span>
+									<div class="block min-w-0">
+										<label class="label mb-1 block" for="ride-occurrence-end-address"
+											>End address override</label
+										>
 										<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
 											<input
+												id="ride-occurrence-end-address"
 												class="input min-h-11 w-full min-w-0 sm:flex-1"
 												value={occurrenceDraft.endLocationAddress}
 												oninput={(event) =>
@@ -3154,7 +3163,7 @@
 												{occurrenceGeocodeLoading === 'end' ? 'Locating...' : 'Geocode'}
 											</button>
 										</div>
-									</label>
+									</div>
 								</div>
 								{#if occurrenceGeocodeError}
 									<div

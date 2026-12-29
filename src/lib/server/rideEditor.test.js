@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import http, { createServer as createHttpServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -2060,7 +2060,9 @@ test('Playwright 360x800 and 375x667 verify stacked RideEditor inputs, 44px touc
 				/** @param {string} labelText */
 				const measureOverride = (labelText) => {
 					const label = labels.find((el) => (el.textContent || '').includes(labelText));
-					const input = label?.querySelector('input') ?? null;
+					const control =
+						label?.control ?? (label?.htmlFor ? document.getElementById(label.htmlFor) : null);
+					const input = control instanceof HTMLInputElement ? control : null;
 					const row = input?.parentElement ?? null;
 					const btn = row?.querySelector('button') ?? null;
 					if (!input || !row || !btn) return null;
@@ -3534,12 +3536,19 @@ test('RideEditor exposes live region roles on all six action feedback banners an
 		assert.ok(jsChunk, 'Expected compiled client bundle');
 
 		let emailRequestCount = 0;
+		let geocodeRequestCount = 0;
 
 		server = createHttpServer((req, res) => {
 			const url = new URL(req.url || '/', 'http://127.0.0.1');
 			if (url.pathname === '/ride-editor-a11y.js') {
 				res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
 				res.end(jsChunk.code);
+				return;
+			}
+			if (url.pathname === '/api/geocode') {
+				geocodeRequestCount += 1;
+				res.writeHead(200, { 'content-type': 'application/json' });
+				res.end(JSON.stringify({ data: { latitude: 33.4323, longitude: -111.9428 } }));
 				return;
 			}
 			if (url.pathname === '/api/rides/ride-1' && req.method === 'PUT') {
@@ -3646,7 +3655,49 @@ test('RideEditor exposes live region roles on all six action feedback banners an
 		await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
 		await page.locator('.editor-hero').waitFor({ state: 'visible' });
 
-		// 1. saveSuccess renders with role="status"
+		// 1. Series Details address labels: explicit for/id binding, no button nested in any label, clicking focuses input without geocoding
+		assert.equal(
+			await page.evaluate(() => document.querySelectorAll('label button').length),
+			0,
+			'Expected no <label> in Series Details to wrap a <button>'
+		);
+		for (const { text, id, sampleAddress } of [
+			{
+				text: 'Start address',
+				id: 'ride-editor-start-address',
+				sampleAddress: '80 W Rio Salado Pkwy, Tempe, AZ'
+			},
+			{
+				text: 'End address',
+				id: 'ride-editor-end-address',
+				sampleAddress: '730 S Mill Ave, Tempe, AZ'
+			}
+		]) {
+			const label = page.locator(`label[for="${id}"]`);
+			await label.waitFor({ state: 'visible' });
+			assert.equal((await label.textContent())?.trim(), text);
+			const input = page.getByLabel(text, { exact: true });
+			assert.equal(await input.getAttribute('id'), id);
+			await input.fill(sampleAddress);
+			await page.evaluate(() => {
+				if (document.activeElement instanceof HTMLElement) {
+					document.activeElement.blur();
+				}
+			});
+			await label.click();
+			assert.equal(
+				await page.evaluate(() => document.activeElement?.id),
+				id,
+				`Expected clicking "${text}" label to focus #${id}`
+			);
+		}
+		assert.equal(
+			geocodeRequestCount,
+			0,
+			'Expected clicking series address labels not to trigger Geocode'
+		);
+
+		// 2. saveSuccess renders with role="status"
 		await page.locator('.editor-hero button', { hasText: 'Save changes' }).click();
 		const saveStatus = page.locator('.editor-hero [role="status"]');
 		await saveStatus.waitFor({ state: 'visible' });
@@ -3699,6 +3750,47 @@ test('RideEditor exposes live region roles on all six action feedback banners an
 		await leaveEmailDialog.getByRole('button', { name: 'Leave tab' }).click();
 		await leaveEmailDialog.waitFor({ state: 'hidden' });
 		await page.getByLabel('Occurrence').selectOption('occ-1');
+		geocodeRequestCount = 0;
+		assert.equal(
+			await page.evaluate(() => document.querySelectorAll('label button').length),
+			0,
+			'Expected no <label> in Edit One Occurrence to wrap a <button>'
+		);
+		for (const { text, id, sampleAddress } of [
+			{
+				text: 'Start address override',
+				id: 'ride-occurrence-start-address',
+				sampleAddress: '80 W Rio Salado Pkwy, Tempe, AZ'
+			},
+			{
+				text: 'End address override',
+				id: 'ride-occurrence-end-address',
+				sampleAddress: '730 S Mill Ave, Tempe, AZ'
+			}
+		]) {
+			const label = page.locator(`label[for="${id}"]`);
+			await label.waitFor({ state: 'visible' });
+			assert.equal((await label.textContent())?.trim(), text);
+			const input = page.getByLabel(text, { exact: true });
+			assert.equal(await input.getAttribute('id'), id);
+			await input.fill(sampleAddress);
+			await page.evaluate(() => {
+				if (document.activeElement instanceof HTMLElement) {
+					document.activeElement.blur();
+				}
+			});
+			await label.click();
+			assert.equal(
+				await page.evaluate(() => document.activeElement?.id),
+				id,
+				`Expected clicking "${text}" label to focus #${id}`
+			);
+		}
+		assert.equal(
+			geocodeRequestCount,
+			0,
+			'Expected clicking occurrence address override labels not to trigger Geocode'
+		);
 		await page.getByRole('button', { name: 'Save occurrence' }).click();
 		const occurrenceAlert = page
 			.getByRole('alert')
@@ -3713,5 +3805,40 @@ test('RideEditor exposes live region roles on all six action feedback banners an
 			await new Promise((resolveClose) => server?.close(() => resolveClose(undefined)));
 		}
 		rmSync(clientCacheDir, { recursive: true, force: true });
+	}
+});
+
+test('RideEditor.svelte never wraps buttons inside labels and binds all four address labels with explicit for/id', () => {
+	const source = readFileSync(
+		resolve(ROOT_DIR, 'src/lib/components/ride/RideEditor.svelte'),
+		'utf8'
+	);
+	const doc = parseDocument(source, { lowerCaseTags: true, lowerCaseAttributeNames: true });
+	const labels = findElements(doc, (el) => el.name === 'label');
+	assert.ok(labels.length > 0, 'Expected <label> elements in RideEditor.svelte');
+
+	for (const label of labels) {
+		const nestedButtons = findElements(label, (el) => el.name === 'button');
+		assert.equal(
+			nestedButtons.length,
+			0,
+			`Expected no <button> inside <label> (${getTextContent(label).trim()})`
+		);
+	}
+
+	const expectedAddressFields = [
+		{ id: 'ride-editor-start-address', text: 'Start address' },
+		{ id: 'ride-editor-end-address', text: 'End address' },
+		{ id: 'ride-occurrence-start-address', text: 'Start address override' },
+		{ id: 'ride-occurrence-end-address', text: 'End address override' }
+	];
+
+	for (const { id, text } of expectedAddressFields) {
+		const matchingLabels = labels.filter((el) => el.attribs?.for === id);
+		assert.equal(matchingLabels.length, 1, `Expected one <label for="${id}">`);
+		assert.equal(getTextContent(matchingLabels[0]).trim(), text);
+
+		const matchingInputs = findElements(doc, (el) => el.name === 'input' && el.attribs?.id === id);
+		assert.equal(matchingInputs.length, 1, `Expected one <input id="${id}">`);
 	}
 });
