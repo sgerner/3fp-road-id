@@ -1005,6 +1005,12 @@ test('/profile readiness tiles navigate to target sections, Enter submits all pe
 
 		const unsavedBanner = page.getByTestId('emergency-id-unsaved-banner');
 		assert.equal(await unsavedBanner.isVisible(), true);
+		assert.equal(await unsavedBanner.getAttribute('role'), null);
+		const unsavedStatus = unsavedBanner.locator('[role="status"]');
+		assert.equal(await unsavedStatus.count(), 1);
+		assert.match(await unsavedStatus.innerText(), /Unsaved Emergency ID draft:/i);
+		assert.equal(await unsavedStatus.locator('a, button').count(), 0);
+		assert.equal(await unsavedStatus.locator('[role="status"], [role="alert"]').count(), 0);
 		assert.equal(await unsavedBanner.getByRole('button', { name: 'Save now' }).isVisible(), true);
 		assert.equal(await unsavedBanner.getByText('Jump to Save').count(), 0);
 

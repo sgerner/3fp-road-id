@@ -1480,10 +1480,16 @@ test('browser regressions: repeated Unhosted selection preserves cancellation th
 		const alertLocator = page.getByRole('alert');
 		await alertLocator.waitFor({ state: 'visible' });
 		assert.match(await alertLocator.innerText(), /Sponsorship queue temporarily unavailable/i);
+		assert.equal(await alertLocator.locator('a, button').count(), 0);
+		assert.equal(await alertLocator.locator('[role="status"], [role="alert"]').count(), 0);
 
 		const retryBtn = page.getByRole('button', { name: /Retry sponsorship request/i });
 		assert.equal(await retryBtn.isVisible(), true);
 		assert.equal(await retryBtn.isDisabled(), false);
+		assert.equal(
+			await retryBtn.evaluate((el) => Boolean(el.closest('[role="alert"], [role="status"]'))),
+			false
+		);
 
 		await retryBtn.click();
 		await page.waitForFunction(() => document.querySelectorAll('[role="alert"]').length === 0);

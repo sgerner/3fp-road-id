@@ -116,6 +116,7 @@ const { default: GroupMembershipPage } =
 const { default: GroupAccountingPage } =
 	await import('../../routes/groups/[slug]/manage/accounting/+page.svelte');
 const { default: RideDetailPage } = await import('../../routes/ride/[slug]/+page.svelte');
+const { default: ProfilePage } = await import('../../routes/profile/+page.svelte');
 
 /**
  * @param {any} component
@@ -719,4 +720,134 @@ test('/groups/[slug]/manage/accounting separates status, alert, and receipt butt
 	const attachBtnClasses = attachButtons[0].attribs.class || '';
 	assert.match(attachBtnClasses, /\bbtn\b/, 'Expected receipt button to keep .btn class');
 	assert.match(attachBtnClasses, /\bbtn-sm\b/, 'Expected receipt button to keep .btn-sm class');
+});
+
+const BASE_PROFILE_DATA = {
+	currentUser: { id: 'user-profile-1', email: 'maya@3fp.org' },
+	profile: {
+		full_name: 'Maya Chen',
+		phone: '+14805550101',
+		bio: '',
+		avatar_url: ''
+	},
+	roadIdProfile: {
+		user_id: 'user-profile-1',
+		full_name: 'Maya Chen',
+		phone: '+14805550101',
+		blood_type: 'O+',
+		allergies: '',
+		medication: ''
+	},
+	context: {
+		location: '',
+		interests: [],
+		recommendation_focus: []
+	},
+	emergencyContacts: [],
+	linkedCodes: [{ code: '3FP-TEST-101', created_at: '2026-12-01T00:00:00.000Z' }],
+	claimedCodes: ['3FP-TEST-101'],
+	claimedCode: null,
+	smsPreferences: {
+		phone: '+14805550101',
+		status: 'active',
+		ride_reminders: true,
+		volunteer_reminders: false,
+		admin_messages: false,
+		bike_valet_messages: false
+	},
+	hasSmsSubscription: true,
+	recommendationOptions: [],
+	interestSuggestions: [],
+	publicOrigin: 'https://3fp.org'
+};
+
+test('/profile scopes blocked SMS and Bracelet Linked role="status" live regions to text-only elements', () => {
+	mockPageState.url = new URL('https://3fp.org/profile#sms');
+	const blockedSmsData = {
+		...BASE_PROFILE_DATA,
+		smsPreferences: {
+			...BASE_PROFILE_DATA.smsPreferences,
+			status: 'blocked'
+		}
+	};
+	mockPageState.data = blockedSmsData;
+
+	const { body: blockedBody } = renderComponent(ProfilePage, {
+		data: blockedSmsData
+	});
+	const blockedDoc = parseDocument(blockedBody);
+	assertCleanLiveRegions(blockedDoc, '/profile#sms (blocked SMS)');
+
+	const blockedStatusHeadings = findTags(
+		blockedDoc,
+		(el) =>
+			el.name === 'p' &&
+			el.attribs.role === 'status' &&
+			getText(el) === 'SMS cannot be enabled for this number'
+	);
+	assert.equal(
+		blockedStatusHeadings.length,
+		1,
+		'Expected blocked SMS status heading <p role="status"> on /profile'
+	);
+	assert.equal(
+		blockedStatusHeadings[0].parent?.attribs?.role,
+		undefined,
+		'Expected outer blocked SMS card container not to carry role="status"'
+	);
+
+	const supportLinks = findTags(
+		blockedDoc,
+		(el) => el.name === 'a' && el.attribs.href === 'mailto:hi@3fp.org'
+	);
+	assert.equal(
+		supportLinks.length,
+		1,
+		'Expected mailto:hi@3fp.org support link to remain rendered outside role="status"'
+	);
+
+	mockPageState.url = new URL('https://3fp.org/profile?claimed=3FP-TEST-101');
+	const claimedData = {
+		...BASE_PROFILE_DATA,
+		claimedCode: '3FP-TEST-101'
+	};
+	mockPageState.data = claimedData;
+
+	const { body: claimedBody } = renderComponent(ProfilePage, {
+		data: claimedData
+	});
+	const claimedDoc = parseDocument(claimedBody);
+	assertCleanLiveRegions(claimedDoc, '/profile?claimed=3FP-TEST-101 (Bracelet Linked)');
+
+	const braceletStatusBlocks = findTags(
+		claimedDoc,
+		(el) =>
+			el.name === 'div' &&
+			el.attribs.role === 'status' &&
+			getText(el).includes('Bracelet Linked') &&
+			getText(el).includes('3FP-TEST-101')
+	);
+	assert.equal(
+		braceletStatusBlocks.length,
+		1,
+		'Expected inner <div role="status"> for Bracelet Linked message on /profile'
+	);
+	assert.equal(
+		braceletStatusBlocks[0].parent?.attribs?.role,
+		undefined,
+		'Expected outer Bracelet Linked banner container not to carry role="status"'
+	);
+
+	const previewLinks = findTags(
+		claimedDoc,
+		(el) =>
+			el.name === 'a' &&
+			el.attribs.href === '/roadid/3FP-TEST-101' &&
+			getText(el).includes('Preview bracelet')
+	);
+	assert.equal(
+		previewLinks.length,
+		1,
+		'Expected Preview bracelet link to remain rendered as a sibling outside role="status"'
+	);
 });
