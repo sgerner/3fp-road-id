@@ -8147,6 +8147,451 @@ test('/groups/[slug]/manage/membership uses ConfirmDialog for tier removal, star
 	}
 });
 
+test('/groups/[slug]/manage/membership gates Reject and cancelled status behind ConfirmDialog with immediate active/past_due, busy blocking, error recovery, and heading focus', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	/** @type {string[]} */
+	const nativeDialogs = [];
+	/** @param {import('playwright').Dialog} dialog */
+	const onNativeDialog = async (dialog) => {
+		nativeDialogs.push(dialog.message());
+		await dialog.dismiss();
+	};
+	page.on('dialog', onNativeDialog);
+
+	/** @type {Array<{ review_notes: string | null }>} */
+	const rejectRequests = [];
+	/** @type {Array<{ status: string }>} */
+	const statusRequests = [];
+	let currentMemberStatus = 'active';
+	let currentApplicationStatus = 'submitted';
+	let failNextReject = false;
+	let failNextStatus = false;
+	/** @type {(() => void) | null} */
+	let releaseRejectRequest = null;
+	/** @type {Promise<void> | null} */
+	let pendingRejectPromise = null;
+	/** @type {(() => void) | null} */
+	let releaseStatusRequest = null;
+	/** @type {Promise<void> | null} */
+	let pendingStatusPromise = null;
+
+	const membershipOverviewData = {
+		...GROUP_MANAGE_MEMBERSHIP_FIXTURE_DATA,
+		initial_view: 'overview'
+	};
+
+	await page.route(
+		'**/api/groups/tempe-bicycle-action-group/membership/applications/app-1/reject',
+		/** @param {import('playwright').Route} route */
+		async (route) => {
+			const payload = route.request().postDataJSON() || {};
+			rejectRequests.push({
+				review_notes: typeof payload.review_notes === 'string' ? payload.review_notes : null
+			});
+			if (pendingRejectPromise) {
+				await pendingRejectPromise;
+			}
+			if (failNextReject) {
+				failNextReject = false;
+				await route.fulfill({
+					status: 500,
+					contentType: 'application/json',
+					body: JSON.stringify({ error: 'Reject service unavailable' })
+				});
+				return;
+			}
+			currentApplicationStatus = 'rejected';
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ data: { ok: true } })
+			});
+		}
+	);
+
+	await page.route(
+		'**/api/groups/tempe-bicycle-action-group/membership/applications',
+		/** @param {import('playwright').Route} route */
+		async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					data: [
+						{
+							...GROUP_MANAGE_MEMBERSHIP_FIXTURE_DATA.applications[0],
+							status: currentApplicationStatus
+						}
+					]
+				})
+			});
+		}
+	);
+
+	await page.route(
+		'**/api/groups/tempe-bicycle-action-group/membership/members/mem-1/status',
+		/** @param {import('playwright').Route} route */
+		async (route) => {
+			const payload = route.request().postDataJSON() || {};
+			const nextStatus = String(payload.status || '');
+			statusRequests.push({ status: nextStatus });
+			if (pendingStatusPromise) {
+				await pendingStatusPromise;
+			}
+			if (failNextStatus) {
+				failNextStatus = false;
+				await route.fulfill({
+					status: 500,
+					contentType: 'application/json',
+					body: JSON.stringify({ error: 'Status update failed' })
+				});
+				return;
+			}
+			currentMemberStatus = nextStatus;
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ data: { ok: true } })
+			});
+		}
+	);
+
+	await page.route(
+		'**/api/groups/tempe-bicycle-action-group/membership/members?*',
+		/** @param {import('playwright').Route} route */
+		async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					data: [
+						{
+							...GROUP_MANAGE_MEMBERSHIP_FIXTURE_DATA.members[0],
+							status: currentMemberStatus
+						}
+					]
+				})
+			});
+		}
+	);
+
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() => Boolean(/** @type {any} */ (window).__ROUTE_HARNESS_READY));
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (window).__mountRoute({
+					pathname: '/groups/tempe-bicycle-action-group/manage/membership',
+					data
+				});
+			},
+			{ data: membershipOverviewData }
+		);
+
+		// 1. Reject application -> preserves review notes, Cancel-first focus, Escape dismisses with 0 POSTs and restores focus
+		const reviewNotesInput = page.locator('#review-notes-app-1');
+		await reviewNotesInput.waitFor({ state: 'visible' });
+		await reviewNotesInput.fill('Needs helmet policy confirmation');
+
+		const rejectBtn = page
+			.locator('[data-testid="membership-application-row"]')
+			.getByRole('button', { name: 'Reject', exact: true });
+		await rejectBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+
+		const rejectDialogState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const text = dialog?.textContent || '';
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel',
+				hasTitle: text.includes('Reject membership application?'),
+				hasApplicantName: text.includes('Pat Applicant'),
+				hasTierName: text.includes('Supporter'),
+				hasEmailWarning: text.includes('rejection email immediately')
+			};
+		});
+		assert.deepEqual(rejectDialogState, {
+			isModal: true,
+			activeIsCancel: true,
+			hasTitle: true,
+			hasApplicantName: true,
+			hasTierName: true,
+			hasEmailWarning: true
+		});
+
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(
+			() =>
+				!document.querySelector('dialog.confirm-dialog[open]') &&
+				!document.activeElement?.closest('dialog')
+		);
+		assert.equal(rejectRequests.length, 0, 'Escape must not send a reject POST');
+		assert.equal(
+			await reviewNotesInput.inputValue(),
+			'Needs helmet policy confirmation',
+			'Pending review notes must be preserved after Escape dismissal'
+		);
+		const afterRejectEscape = await page.evaluate(
+			() =>
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.textContent?.trim() === 'Reject'
+		);
+		assert.equal(afterRejectEscape, true, 'Escape must restore focus to Reject button');
+
+		// 1b. Failed reject POST -> error banner shown, review notes preserved, focus returns to still-mounted Reject button
+		failNextReject = true;
+		await rejectBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Reject application' })
+			.click();
+		await page.waitForFunction(
+			() =>
+				!document.querySelector('dialog.confirm-dialog[open]') &&
+				!document.activeElement?.closest('dialog')
+		);
+		assert.equal(rejectRequests.length, 1);
+		assert.equal(rejectRequests[0].review_notes, 'Needs helmet policy confirmation');
+		await page.getByText('Reject service unavailable').waitFor({ state: 'visible' });
+		assert.equal(
+			await reviewNotesInput.inputValue(),
+			'Needs helmet policy confirmation',
+			'Pending review notes must be preserved after failed reject POST'
+		);
+		const afterRejectErrorFocus = await page.evaluate(
+			() =>
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.textContent?.trim() === 'Reject'
+		);
+		assert.equal(
+			afterRejectErrorFocus,
+			true,
+			'Failed reject POST must restore focus to the still-mounted Reject button'
+		);
+
+		// 1c. Successful reject POST -> busy state blocks Escape dismissal, then unmounts Reject button and focuses #membership-applications-heading
+		pendingRejectPromise = new Promise((resolve) => {
+			releaseRejectRequest = resolve;
+		});
+		await rejectBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Reject application' })
+			.click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const busyBtn = dialog?.querySelector('button[aria-busy="true"]');
+			return Boolean(busyBtn && dialog?.textContent?.includes('Rejecting...'));
+		});
+		await page.keyboard.press('Escape');
+		const stillOpenWhileRejecting = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const cancelBtn = Array.from(dialog?.querySelectorAll('button') || []).find(
+				(button) => button.textContent?.trim() === 'Cancel'
+			);
+			return {
+				dialogOpen: Boolean(dialog),
+				cancelDisabled: cancelBtn instanceof HTMLButtonElement && cancelBtn.disabled
+			};
+		});
+		assert.deepEqual(stillOpenWhileRejecting, {
+			dialogOpen: true,
+			cancelDisabled: true
+		});
+
+		releaseRejectRequest?.();
+		pendingRejectPromise = null;
+		await page.waitForFunction(
+			() =>
+				!document.querySelector('dialog.confirm-dialog[open]') &&
+				!document.activeElement?.closest('dialog')
+		);
+		assert.equal(rejectRequests.length, 2);
+		await rejectBtn.waitFor({ state: 'detached' });
+		assert.equal(await rejectBtn.count(), 0, 'Reject button should unmount once rejected');
+		const afterRejectSuccessFocus = await page.evaluate(() => ({
+			connected: Boolean(document.activeElement?.isConnected),
+			notBody: document.activeElement !== document.body,
+			activeId: document.activeElement?.id || ''
+		}));
+		assert.deepEqual(afterRejectSuccessFocus, {
+			connected: true,
+			notBody: true,
+			activeId: 'membership-applications-heading'
+		});
+
+		// 2. Member status changes: past_due and active execute immediately without ConfirmDialog
+		const memberRowHeader = page.locator('.member-row-header', { hasText: 'Sam Cyclist' });
+		await memberRowHeader.click();
+		const pastDueBtn = page.locator('.status-actions button', { hasText: 'past_due' });
+		await pastDueBtn.waitFor({ state: 'visible' });
+		await pastDueBtn.click();
+		await page.waitForFunction(() => !document.querySelector('.status-actions'));
+		assert.equal(
+			await page.locator('dialog.confirm-dialog[open]').count(),
+			0,
+			'past_due must not open ConfirmDialog'
+		);
+		assert.deepEqual(statusRequests, [{ status: 'past_due' }]);
+
+		await memberRowHeader.click();
+		const activeBtn = page.locator('.status-actions button', { hasText: 'active' });
+		await activeBtn.waitFor({ state: 'visible' });
+		await activeBtn.click();
+		await page.waitForFunction(() => !document.querySelector('.status-actions'));
+		assert.equal(
+			await page.locator('dialog.confirm-dialog[open]').count(),
+			0,
+			'active must not open ConfirmDialog'
+		);
+		assert.deepEqual(statusRequests, [{ status: 'past_due' }, { status: 'active' }]);
+
+		// 3. cancelled status -> ConfirmDialog with Cancel-first focus, Escape restores focus with 0 POSTs
+		await memberRowHeader.click();
+		const cancelledBtn = page.locator('.status-actions button', { hasText: 'cancelled' });
+		await cancelledBtn.waitFor({ state: 'visible' });
+		await cancelledBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+
+		const cancelDialogState = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const text = dialog?.textContent || '';
+			return {
+				isModal: dialog instanceof HTMLDialogElement && dialog.matches(':modal'),
+				activeIsCancel:
+					document.activeElement instanceof HTMLButtonElement &&
+					document.activeElement.textContent?.trim() === 'Cancel',
+				hasTitle: text.includes('Cancel membership?'),
+				hasMemberName: text.includes('Sam Cyclist'),
+				hasTierName: text.includes('Supporter')
+			};
+		});
+		assert.deepEqual(cancelDialogState, {
+			isModal: true,
+			activeIsCancel: true,
+			hasTitle: true,
+			hasMemberName: true,
+			hasTierName: true
+		});
+
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(
+			() =>
+				!document.querySelector('dialog.confirm-dialog[open]') &&
+				!document.activeElement?.closest('dialog')
+		);
+		assert.equal(statusRequests.length, 2, 'Escape must not send a cancelled status POST');
+		const afterCancelEscape = await page.evaluate(
+			() =>
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.textContent?.trim() === 'cancelled'
+		);
+		assert.equal(afterCancelEscape, true, 'Escape must restore focus to cancelled button');
+
+		// 3b. Failed cancelled POST -> error banner shown, row stays expanded, focus returns to cancelled button
+		failNextStatus = true;
+		await cancelledBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Cancel membership' })
+			.click();
+		await page.waitForFunction(
+			() =>
+				!document.querySelector('dialog.confirm-dialog[open]') &&
+				!document.activeElement?.closest('dialog')
+		);
+		assert.equal(statusRequests.length, 3);
+		assert.equal(statusRequests[2].status, 'cancelled');
+		await page.getByText('Status update failed').waitFor({ state: 'visible' });
+		const afterCancelErrorFocus = await page.evaluate(
+			() =>
+				document.activeElement instanceof HTMLButtonElement &&
+				document.activeElement.textContent?.trim() === 'cancelled'
+		);
+		assert.equal(
+			afterCancelErrorFocus,
+			true,
+			'Failed cancelled POST must restore focus to the still-mounted cancelled button'
+		);
+
+		// 3c. Successful cancelled POST -> busy state blocks Escape dismissal, collapses row, focuses #member-roster-heading
+		pendingStatusPromise = new Promise((resolve) => {
+			releaseStatusRequest = resolve;
+		});
+		await cancelledBtn.click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page
+			.locator('dialog.confirm-dialog[open] button', { hasText: 'Cancel membership' })
+			.click();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const busyBtn = dialog?.querySelector('button[aria-busy="true"]');
+			return Boolean(busyBtn && dialog?.textContent?.includes('Cancelling...'));
+		});
+		await page.keyboard.press('Escape');
+		const stillOpenWhileCancelling = await page.evaluate(() => {
+			const dialog = document.querySelector('dialog.confirm-dialog[open]');
+			const cancelBtn = Array.from(dialog?.querySelectorAll('button') || []).find(
+				(button) => button.textContent?.trim() === 'Cancel'
+			);
+			return {
+				dialogOpen: Boolean(dialog),
+				cancelDisabled: cancelBtn instanceof HTMLButtonElement && cancelBtn.disabled
+			};
+		});
+		assert.deepEqual(stillOpenWhileCancelling, {
+			dialogOpen: true,
+			cancelDisabled: true
+		});
+
+		releaseStatusRequest?.();
+		pendingStatusPromise = null;
+		await page.waitForFunction(
+			() =>
+				!document.querySelector('dialog.confirm-dialog[open]') &&
+				!document.activeElement?.closest('dialog')
+		);
+		assert.equal(statusRequests.length, 4);
+		assert.equal(statusRequests[3].status, 'cancelled');
+		await cancelledBtn.waitFor({ state: 'detached' });
+		assert.equal(await cancelledBtn.count(), 0, 'Row should collapse once cancelled');
+		const afterCancelSuccessFocus = await page.evaluate(() => ({
+			connected: Boolean(document.activeElement?.isConnected),
+			notBody: document.activeElement !== document.body,
+			activeId: document.activeElement?.id || ''
+		}));
+		assert.deepEqual(afterCancelSuccessFocus, {
+			connected: true,
+			notBody: true,
+			activeId: 'member-roster-heading'
+		});
+		assert.equal(nativeDialogs.length, 0, 'Must not trigger native window.confirm()');
+	} finally {
+		page.off('dialog', onNativeDialog);
+		await page.unroute('**/api/groups/tempe-bicycle-action-group/**').catch(() => {});
+		await page.close();
+	}
+});
+
 test('GroupAssetManager uses ConfirmDialog for list and lightbox asset deletion with Cancel-first focus, lightbox Escape preservation, and requestSubmit execution', async (t) => {
 	const browser = await getBrowserOrSkip(t);
 	if (!browser || !sharedHarness) return;
