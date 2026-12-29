@@ -791,7 +791,7 @@
 								type="button"
 								aria-expanded={tocExpanded}
 								aria-controls="learn-toc-desktop-list"
-								class="border-surface-800 text-primary-500 hover:bg-primary-500 hover:text-surface-950 mt-3 w-full border-t-2 pt-3 pb-1 text-left text-xs font-black tracking-[0.16em] wrap-anywhere uppercase transition"
+								class="border-surface-800 text-primary-500 hover:bg-primary-500 hover:text-surface-950 mt-3 w-full border-t-2 pt-3 pb-1 text-left text-xs font-black tracking-[0.16em] wrap-anywhere uppercase transition pointer-coarse:min-h-11 pointer-coarse:py-2.5"
 								onclick={toggleTocExpanded}
 							>
 								{tocExpanded
@@ -1170,6 +1170,14 @@
 		border-left-color: var(--color-tertiary-500);
 		color: var(--color-primary-500);
 		background: var(--color-surface-900);
+	}
+
+	@media (pointer: coarse) {
+		.toc-sidebar-link {
+			display: flex;
+			align-items: center;
+			min-height: 2.75rem;
+		}
 	}
 
 	/* ── Prose styles ── */
