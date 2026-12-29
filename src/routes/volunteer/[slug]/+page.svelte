@@ -2520,12 +2520,11 @@
 
 		{#if isSponsorshipPreview}
 			<section
-				role="status"
 				aria-label="Draft sponsorship preview"
 				class="bg-warning-500 text-surface-950 border-surface-950 border-b-[3px] px-6 py-4 sm:px-10 lg:px-14"
 			>
 				<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-					<div class="space-y-1">
+					<div class="space-y-1" role="status">
 						<p class="m-0 flex items-center gap-2 text-xs font-black tracking-[0.2em] uppercase">
 							<span class="bg-surface-950 text-warning-400 px-2 py-0.5">Draft</span>
 							<span>Read-only sponsorship preview</span>
@@ -2900,18 +2899,15 @@
 					</div>
 					{#if bulkSubmit.emailWarning}
 						<div
-							class="border-surface-950 bg-surface-950 text-warning-300 border-2 px-4 py-3 text-sm font-medium"
-							role="status"
+							class="border-surface-950 bg-surface-950 text-warning-300 flex flex-wrap items-center gap-x-2 gap-y-1 border-2 px-4 py-3 text-sm font-medium"
 						>
-							<p class="m-0">
-								{bulkSubmit.emailWarning}
-								<a
-									href="/volunteer/shifts"
-									class="text-primary-400 ml-1 inline-flex items-center py-1 font-bold underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-								>
-									Manage your shifts
-								</a>
-							</p>
+							<p class="m-0" role="status">{bulkSubmit.emailWarning}</p>
+							<a
+								href="/volunteer/shifts"
+								class="text-primary-400 inline-flex items-center py-1 font-bold underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+							>
+								Manage your shifts
+							</a>
 						</div>
 					{/if}
 					{#if volunteerSmsSuccess}

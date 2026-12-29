@@ -1321,17 +1321,14 @@
 
 	<!-- ── Inline Status Email Retry Feedback ──────────────────────────────── -->
 	{#if statusEmailFailures.length > 0}
-		<div
-			role="alert"
-			class="no-print border-surface-800 bg-surface-950 flex flex-col divide-y border-b-2"
-		>
+		<div class="no-print border-surface-800 bg-surface-950 flex flex-col divide-y border-b-2">
 			{#each statusEmailFailures as failure (failure.id)}
 				<div
 					class="border-l-error-500 flex flex-col gap-3 border-l-4 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
 				>
 					<div class="flex min-w-0 items-start gap-2.5">
 						<IconAlertCircle class="text-error-400 mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-						<div class="min-w-0 text-xs">
+						<div class="min-w-0 text-xs" role="alert">
 							<p class="text-surface-50 m-0 font-black">
 								Status saved, but email to {failure.volunteerName} ({failure.volunteerEmail}) failed
 							</p>

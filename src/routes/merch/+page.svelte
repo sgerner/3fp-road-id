@@ -607,10 +607,9 @@
 		<section
 			class="bg-warning-500 text-surface-950 border-surface-950 border-b-2 px-6 py-4 sm:px-10 lg:px-12"
 			aria-label="Print fulfillment status"
-			role="status"
 		>
 			<div class="flex flex-wrap items-center justify-between gap-4">
-				<div class="max-w-3xl">
+				<div class="max-w-3xl" role="status">
 					<p class="m-0 text-xs font-black tracking-[0.16em] uppercase">
 						Apparel print fulfillment temporarily paused
 					</p>

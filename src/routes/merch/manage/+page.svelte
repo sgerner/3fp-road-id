@@ -1234,20 +1234,20 @@
 				</AdminNotice>
 			{:else if printfulReconnectRequired}
 				<AdminNotice tone="error" title="Printful Reconnection Required">
-					<div class="flex flex-wrap items-center justify-between gap-3">
-						<span class="min-w-0 [overflow-wrap:anywhere]">
-							Printful authorization has expired or disconnected. Apparel checkout is paused until
-							an administrator reconnects Printful{data.printfulAccount?.last_error
-								? ` (${data.printfulAccount.last_error})`
-								: '.'}
-						</span>
+					<span class="block min-w-0 [overflow-wrap:anywhere]">
+						Printful authorization has expired or disconnected. Apparel checkout is paused until an
+						administrator reconnects Printful{data.printfulAccount?.last_error
+							? ` (${data.printfulAccount.last_error})`
+							: '.'}
+					</span>
+					{#snippet actions()}
 						<a
 							class="btn btn-sm preset-filled-primary-500 shrink-0"
 							href="/api/merch/partners/printful/start?recipient=main"
 						>
 							Reconnect Printful
 						</a>
-					</div>
+					{/snippet}
 				</AdminNotice>
 			{/if}
 		</div>
