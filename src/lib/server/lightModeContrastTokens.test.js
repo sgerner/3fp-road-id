@@ -274,22 +274,100 @@ test('src/3fp.css theme tokens meet WCAG 2.1 AA contrast for all light/dark repl
 			min: 3.0
 		},
 
-		// HostOrganizationSelector inactive status legend
+		// HostOrganizationSelector inactive status legend & active state panels
 		{
-			label: 'HostOrganizationSelector legend (light surface-100)',
+			label: 'HostOrganizationSelector legend & status text (light surface-100)',
 			fg: color('surface-700'),
 			bg: lightSurfaceCard,
 			min: 4.5
 		},
 		{
-			label: 'HostOrganizationSelector legend (light surface-50)',
+			label: 'HostOrganizationSelector legend & status text (light surface-50)',
 			fg: color('surface-700'),
 			bg: color('surface-50'),
 			min: 4.5
 		},
 		{
-			label: 'HostOrganizationSelector legend (dark surface-900)',
+			label: 'HostOrganizationSelector legend & status text (dark surface-900)',
 			fg: color('surface-300'),
+			bg: darkSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'HostOrganizationSelector active panel org name (light surface-100)',
+			fg: color('surface-950'),
+			bg: lightSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'HostOrganizationSelector active panel org name (dark surface-900)',
+			fg: color('surface-50'),
+			bg: darkSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'HostOrganizationSelector active panel body & note label (light surface-100)',
+			fg: color('surface-800'),
+			bg: lightSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'HostOrganizationSelector active panel body & note label (dark surface-900)',
+			fg: color('surface-200'),
+			bg: darkSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'HostOrganizationSelector secondary button text (light surface-100)',
+			fg: color('surface-900'),
+			bg: lightSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'HostOrganizationSelector secondary button text (dark surface-900)',
+			fg: color('surface-100'),
+			bg: darkSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'HostOrganizationSelector secondary button border (light surface-100)',
+			fg: color('surface-600'),
+			bg: lightSurfaceCard,
+			min: 3.0
+		},
+		{
+			label: 'HostOrganizationSelector secondary button border (dark surface-900)',
+			fg: color('surface-400'),
+			bg: darkSurfaceCard,
+			min: 3.0
+		},
+		{
+			label: 'HostOrganizationSelector Cancel request hover text & border (light surface-100)',
+			fg: color('error-800'),
+			bg: lightSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'HostOrganizationSelector Cancel request hover text (dark surface-900)',
+			fg: color('error-400'),
+			bg: darkSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'HostOrganizationSelector Cancel request hover border (dark surface-900)',
+			fg: color('error-500'),
+			bg: darkSurfaceCard,
+			min: 3.0
+		},
+		{
+			label: 'HostOrganizationSelector secondary action hover (light surface-100)',
+			fg: color('secondary-700'),
+			bg: lightSurfaceCard,
+			min: 4.5
+		},
+		{
+			label: 'HostOrganizationSelector secondary action hover (dark surface-900)',
+			fg: color('primary-500'),
 			bg: darkSurfaceCard,
 			min: 4.5
 		},
@@ -693,6 +771,82 @@ test('HostOrganizationSelector, membership Change Tier heading, and GroupEmailCa
 	const legend = sliceAround(hostSelector, 'statusLegendItems as item', 80, 420);
 	assert.match(legend, /text-surface-700-300/);
 	assert.doesNotMatch(legend, /\btext-surface-300\b/);
+
+	// Active state panels (pending, selected/unclaimed/staged/attached, sponsorship note, declined)
+	const activePanelsStart = hostSelector.indexOf(
+		"{#if activeSponsorshipRequest?.status === 'pending'}"
+	);
+	const activePanelsEnd = hostSelector.indexOf('<ConfirmDialog');
+	assert.ok(activePanelsStart >= 0 && activePanelsEnd > activePanelsStart);
+	const activePanels = hostSelector.slice(activePanelsStart, activePanelsEnd);
+
+	// Adaptive dividers and text across all active state panels
+	assert.match(activePanels, /\bborder-surface-300-700\b/);
+	assert.match(activePanels, /\btext-surface-950-50\b/);
+	assert.match(activePanels, /\btext-surface-900-100\b/);
+	assert.match(activePanels, /\btext-surface-800-200\b/);
+	assert.match(activePanels, /\btext-surface-700-300\b/);
+	assert.doesNotMatch(activePanels, /\bborder-surface-800\b/);
+
+	// Secondary buttons use adaptive borders, text, and light/dark hover pairs
+	const cancelRequestBtn = sliceAround(activePanels, 'Cancel request', 560, 80);
+	assert.match(cancelRequestBtn, /\bborder-surface-600-400\b/);
+	assert.match(cancelRequestBtn, /\btext-surface-900-100\b/);
+	assert.match(cancelRequestBtn, /\bhover:border-error-800\b/);
+	assert.match(cancelRequestBtn, /\bhover:text-error-800\b/);
+	assert.match(cancelRequestBtn, /\bdark:hover:border-error-500\b/);
+	assert.match(cancelRequestBtn, /\bdark:hover:text-error-400\b/);
+	assert.doesNotMatch(
+		cancelRequestBtn,
+		/(?<!dark:)hover:border-error-500\b|(?<!dark:)hover:text-error-400\b/
+	);
+
+	const hostIndependentlyBtn = sliceAround(activePanels, 'Host independently', 480, 60);
+	assert.match(hostIndependentlyBtn, /\bborder-surface-600-400\b/);
+	assert.match(hostIndependentlyBtn, /\btext-surface-900-100\b/);
+	assert.match(hostIndependentlyBtn, /\bhover:border-secondary-700\b/);
+	assert.match(hostIndependentlyBtn, /\bhover:text-secondary-700\b/);
+	assert.match(hostIndependentlyBtn, /\bdark:hover:border-primary-500\b/);
+	assert.match(hostIndependentlyBtn, /\bdark:hover:text-primary-500\b/);
+	assert.doesNotMatch(
+		hostIndependentlyBtn,
+		/(?<!dark:)hover:border-primary-500\b|(?<!dark:)hover:text-primary-500\b/
+	);
+
+	const cancelStagingBtn = sliceAround(activePanels, 'onclick={cancelStaging}', 420, 80);
+	assert.match(cancelStagingBtn, /\bborder-surface-600-400\b/);
+	assert.match(cancelStagingBtn, /\btext-surface-800-200\b/);
+	assert.match(cancelStagingBtn, /\bhover:border-secondary-700\b/);
+	assert.match(cancelStagingBtn, /\bhover:text-secondary-700\b/);
+	assert.match(cancelStagingBtn, /\bdark:hover:border-primary-500\b/);
+	assert.match(cancelStagingBtn, /\bdark:hover:text-primary-500\b/);
+	assert.doesNotMatch(
+		cancelStagingBtn,
+		/(?<!dark:)hover:border-primary-500\b|(?<!dark:)hover:text-primary-500\b/
+	);
+
+	// Sponsorship note textarea keeps its dark-background high-contrast tokens
+	const noteTextarea = sliceAround(activePanels, '<textarea', 40, 560);
+	assert.match(noteTextarea, /\bbg-surface-950\b/);
+	assert.match(noteTextarea, /\btext-surface-50\b/);
+
+	// Reject unadapted text-surface-50/100/200/300 outside the dark-background textarea
+	const activePanelsWithoutDarkTextarea = activePanels.replace(
+		/<textarea[\s\S]*?<\/textarea>/g,
+		''
+	);
+	assert.doesNotMatch(
+		activePanelsWithoutDarkTextarea,
+		/(?<!-)\btext-surface-(?:50|100|200|300)\b(?!-)/
+	);
+
+	// Dark-background combobox bar, listbox, and empty status banner remain intact
+	const comboboxBar = sliceAround(hostSelector, 'bind:this={comboboxBarEl}', 40, 2600);
+	assert.match(comboboxBar, /\bbg-surface-950\b/);
+	assert.match(comboboxBar, /role="listbox"/);
+	const emptyStatusBanner = sliceAround(hostSelector, 'comboboxAria.showEmptyStatus', 40, 240);
+	assert.match(emptyStatusBanner, /\bbg-surface-950\b/);
+	assert.match(emptyStatusBanner, /\btext-surface-300\b/);
 
 	const changeTier = sliceAround(membership, 'change-tiers-section', 40, 200);
 	assert.match(changeTier, /<h3 class="h3 change-tiers-title">Change Tier<\/h3>/);
