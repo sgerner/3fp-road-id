@@ -609,7 +609,7 @@ test('public financial report page uses light-safe contrast pairs on summary car
 	assert.match(reportUnavailable, /<IconAlertCircle[^>]*text-error-800\b[^"]*dark:text-error-400/);
 	assert.match(
 		reportUnavailable,
-		/<h3[^>]*text-error-800\b[^"]*dark:text-error-400[^>]*>Report Unavailable<\/h3>/
+		/<h1[^>]*text-error-800\b[^"]*dark:text-error-400[^>]*>Report Unavailable<\/h1>/
 	);
 	assert.doesNotMatch(reportUnavailable, /(?<!dark:)text-error-500\b/);
 
