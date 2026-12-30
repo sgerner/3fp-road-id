@@ -824,6 +824,19 @@ test('newsletter studio subject field uses adaptive contrast tokens instead of h
 	assert.doesNotMatch(subjectField, /\bopacity-50\b/);
 });
 
+test('Shared Assets All-view bucket headers use adaptive contrast tokens', () => {
+	const assetsPage = readRepoFile('src/routes/groups/[slug]/assets/+page.svelte');
+	const bucketHeader = sliceAround(assetsPage, 'id={`bucket-heading-${bucket.slug}`}', 420, 260);
+
+	assert.match(bucketHeader, /\bborder-surface-200-800\b/);
+	assert.match(bucketHeader, /\btext-surface-950-50!/);
+	assert.match(bucketHeader, /\btext-tertiary-800-200\b/);
+
+	assert.doesNotMatch(bucketHeader, /\bborder-surface-800\b/);
+	assert.doesNotMatch(bucketHeader, /\btext-surface-50!/);
+	assert.doesNotMatch(bucketHeader, /\btext-tertiary-500\b/);
+});
+
 test('FileUploadTrigger, ResponsiveTableScroll, and CoverMediaField adopt adaptive --control-border-focus outlines', () => {
 	const themeCss = readRepoFile('src/3fp.css');
 	const tokens = parseThemeLinearRgb(themeCss);
