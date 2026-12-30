@@ -94,7 +94,13 @@ registerHooks({
 		}
 		if (url.endsWith('.svelte') && url.startsWith('file://')) {
 			const filename = fileURLToPath(url);
-			const source = fs.readFileSync(filename, 'utf8');
+			let source = fs.readFileSync(filename, 'utf8');
+			if (filename.endsWith(path.join('groups', '[slug]', 'membership', '+page.svelte'))) {
+				source = source.replace(
+					"let paymentPrepareError = $state('');",
+					"let paymentPrepareError = $state(globalThis.__GROUP_BANNER_LIVE_REGIONS_PAYMENT_PREPARE_ERROR__ || '');"
+				);
+			}
 			const compiled = compile(source, { generate: 'server', filename });
 			return { format: 'module', shortCircuit: true, source: compiled.js.code };
 		}
@@ -113,6 +119,8 @@ const { default: NewGroupPage } = await import('../../routes/groups/new/+page.sv
 const { default: GroupProfilePage } = await import('../../routes/groups/[slug]/+page.svelte');
 const { default: GroupMembershipPage } =
 	await import('../../routes/groups/[slug]/membership/+page.svelte');
+const { default: GroupManageMembershipPage } =
+	await import('../../routes/groups/[slug]/manage/membership/+page.svelte');
 const { default: GroupAccountingPage } =
 	await import('../../routes/groups/[slug]/manage/accounting/+page.svelte');
 const { default: RideDetailPage } = await import('../../routes/ride/[slug]/+page.svelte');
@@ -361,7 +369,7 @@ const BASE_GROUP_PROFILE_DATA = {
 	asset_buckets: []
 };
 
-test('/groups/[slug] renders auth notice banners with role="alert" and hides ?auth=required when signed in', () => {
+test('/groups/[slug] scopes auth notice role="alert" to text-only elements and hides ?auth=required when signed in', () => {
 	mockPageState.url = new URL('https://3fp.org/groups/oakland-bike-east-bay-ca?auth=required');
 	mockPageState.data = BASE_GROUP_PROFILE_DATA;
 
@@ -369,17 +377,44 @@ test('/groups/[slug] renders auth notice banners with role="alert" and hides ?au
 		data: BASE_GROUP_PROFILE_DATA
 	});
 	const requiredDoc = parseDocument(requiredBody);
+	assertCleanLiveRegions(requiredDoc, '/groups/[slug]?auth=required');
+
+	const requiredSections = findTags(
+		requiredDoc,
+		(el) => el.name === 'section' && getText(el).includes('Sign in to manage this group')
+	);
+	assert.equal(
+		requiredSections.length,
+		1,
+		'Expected ?auth=required section to render on /groups/[slug]'
+	);
+	assert.equal(
+		requiredSections[0].attribs.role,
+		undefined,
+		'Expected outer ?auth=required section not to carry role="alert"'
+	);
+
 	const requiredAlerts = findTags(
 		requiredDoc,
 		(el) =>
-			el.name === 'section' &&
+			el.name === 'div' &&
 			el.attribs.role === 'alert' &&
 			getText(el).includes('Sign in to manage this group')
 	);
 	assert.equal(
 		requiredAlerts.length,
 		1,
-		'Expected ?auth=required banner on /groups/[slug] to expose role="alert"'
+		'Expected text-only <div role="alert"> for ?auth=required banner on /groups/[slug]'
+	);
+
+	const signInButtons = DomUtils.findAll(
+		(el) => el.type === 'tag' && el.name === 'button' && getText(el) === 'Sign in',
+		requiredSections[0].children || []
+	);
+	assert.equal(
+		signInButtons.length,
+		1,
+		'Expected Sign in button to remain rendered outside role="alert" inside auth notice section'
 	);
 
 	const signedInData = {
@@ -406,17 +441,35 @@ test('/groups/[slug] renders auth notice banners with role="alert" and hides ?au
 		data: signedInData
 	});
 	const forbiddenDoc = parseDocument(forbiddenBody);
+	assertCleanLiveRegions(forbiddenDoc, '/groups/[slug]?auth=forbidden');
+
+	const forbiddenSections = findTags(
+		forbiddenDoc,
+		(el) =>
+			el.name === 'section' && getText(el).includes("You don't have permission to edit this group.")
+	);
+	assert.equal(
+		forbiddenSections.length,
+		1,
+		'Expected ?auth=forbidden section to render on /groups/[slug]'
+	);
+	assert.equal(
+		forbiddenSections[0].attribs.role,
+		undefined,
+		'Expected outer ?auth=forbidden section not to carry role="alert"'
+	);
+
 	const forbiddenAlerts = findTags(
 		forbiddenDoc,
 		(el) =>
-			el.name === 'section' &&
+			el.name === 'div' &&
 			el.attribs.role === 'alert' &&
 			getText(el).includes("You don't have permission to edit this group.")
 	);
 	assert.equal(
 		forbiddenAlerts.length,
 		1,
-		'Expected ?auth=forbidden banner on /groups/[slug] to expose role="alert"'
+		'Expected text-only <div role="alert"> for ?auth=forbidden banner on /groups/[slug]'
 	);
 });
 
@@ -850,4 +903,191 @@ test('/profile scopes blocked SMS and Bracelet Linked role="status" live regions
 		1,
 		'Expected Preview bracelet link to remain rendered as a sibling outside role="status"'
 	);
+});
+
+test('/groups/[slug]/manage/membership scopes stripe-connect-banner role="alert" to text outside Connect Stripe link', () => {
+	mockPageState.url = new URL(
+		'https://3fp.org/groups/tempe-bicycle-action-group/manage/membership?view=program'
+	);
+	const manageMembershipData = {
+		slug: 'tempe-bicycle-action-group',
+		program_data: {
+			group: {
+				id: 'group-tempe',
+				slug: 'tempe-bicycle-action-group',
+				name: 'Tempe Bicycle Action Group'
+			},
+			program: {
+				id: 'program-tempe',
+				group_id: 'group-tempe',
+				enabled: true,
+				access_mode: 'public',
+				cta_label: 'Join',
+				contribution_mode: 'paid',
+				default_tier_id: 'tier-supporter',
+				policy_markdown: null,
+				policy_version: 1
+			},
+			tiers: [
+				{
+					id: 'tier-supporter',
+					name: 'Supporter',
+					description: 'Support local advocacy.',
+					monthly_amount_cents: 1000,
+					annual_amount_cents: 10000,
+					allow_custom_amount: false,
+					is_active: true,
+					is_default: true,
+					sort_order: 0
+				}
+			],
+			form_fields: [],
+			stripe_connection: {
+				connected: false,
+				charges_enabled: false
+			}
+		},
+		members_data: {
+			members: [],
+			applications: [],
+			tier_change_requests: []
+		}
+	};
+	mockPageState.data = manageMembershipData;
+
+	const { body } = renderComponent(GroupManageMembershipPage, {
+		data: manageMembershipData
+	});
+	const doc = parseDocument(body);
+	assertCleanLiveRegions(doc, '/groups/[slug]/manage/membership (Stripe connect warning)');
+
+	const banners = findTags(
+		doc,
+		(el) => el.name === 'div' && /\bstripe-connect-banner\b/.test(el.attribs.class || '')
+	);
+	assert.equal(banners.length, 1, 'Expected .stripe-connect-banner container to render');
+	assert.equal(
+		banners[0].attribs.role,
+		undefined,
+		'Expected outer .stripe-connect-banner container not to carry role="alert"'
+	);
+
+	const alertWrappers = DomUtils.findAll(
+		(el) =>
+			el.type === 'tag' &&
+			el.name === 'div' &&
+			el.attribs.role === 'alert' &&
+			getText(el).includes('Connect Stripe to accept paid memberships') &&
+			getText(el).includes('Members cannot complete payment until Stripe is connected.'),
+		banners[0].children || []
+	);
+	assert.equal(
+		alertWrappers.length,
+		1,
+		'Expected text-only <div role="alert"> inside .stripe-connect-banner'
+	);
+
+	const connectLinks = DomUtils.findAll(
+		(el) =>
+			el.type === 'tag' &&
+			el.name === 'a' &&
+			/\bstripe-connect-action\b/.test(el.attribs.class || '') &&
+			getText(el).includes('Connect Stripe'),
+		banners[0].children || []
+	);
+	assert.equal(
+		connectLinks.length,
+		1,
+		'Expected Connect Stripe link to remain rendered outside role="alert"'
+	);
+});
+
+test('/groups/[slug]/membership scopes stripe-error role="alert" to .stripe-error-message outside Retry Payment Setup button', () => {
+	mockPageState.url = new URL('https://3fp.org/groups/tempe-bicycle-action-group/membership');
+	const paidMembershipData = {
+		...BASE_MEMBERSHIP_DATA,
+		current_user_id: 'user-member-1',
+		current_user_email: 'member@example.com',
+		current_user_profile: {
+			full_name: 'Alex Rider',
+			email: 'member@example.com',
+			phone: '+14805550199'
+		},
+		program_data: {
+			...BASE_MEMBERSHIP_DATA.program_data,
+			program: {
+				...BASE_MEMBERSHIP_DATA.program_data.program,
+				default_tier_id: 'tier-supporter',
+				contribution_mode: 'paid'
+			},
+			tiers: [
+				{
+					id: 'tier-supporter',
+					name: 'Supporter',
+					description: 'Support local rides and advocacy.',
+					billing_type: 'recurring',
+					amount_cents: 1000,
+					monthly_amount_cents: 1000,
+					annual_amount_cents: 10000,
+					allow_custom_amount: false,
+					is_active: true,
+					sort_order: 0
+				}
+			],
+			stripe_connection: {
+				connected: true,
+				charges_enabled: true
+			}
+		}
+	};
+	mockPageState.data = paidMembershipData;
+
+	const globalScope = /** @type {any} */ (globalThis);
+	globalScope.__GROUP_BANNER_LIVE_REGIONS_PAYMENT_PREPARE_ERROR__ =
+		'Unable to load Stripe payment form.';
+	try {
+		const { body } = renderComponent(GroupMembershipPage, {
+			data: paidMembershipData
+		});
+		const doc = parseDocument(body);
+		assertCleanLiveRegions(doc, '/groups/[slug]/membership (payment prepare error)');
+
+		const stripeErrors = findTags(
+			doc,
+			(el) => el.name === 'div' && (el.attribs.class || '').split(/\s+/).includes('stripe-error')
+		);
+		assert.equal(stripeErrors.length, 1, 'Expected .stripe-error container to render');
+		assert.equal(
+			stripeErrors[0].attribs.role,
+			undefined,
+			'Expected outer .stripe-error container not to carry role="alert"'
+		);
+
+		const errorMessages = DomUtils.findAll(
+			(el) =>
+				el.type === 'tag' &&
+				el.name === 'div' &&
+				/\bstripe-error-message\b/.test(el.attribs.class || '') &&
+				el.attribs.role === 'alert' &&
+				getText(el).includes('Unable to load Stripe payment form.'),
+			stripeErrors[0].children || []
+		);
+		assert.equal(
+			errorMessages.length,
+			1,
+			'Expected .stripe-error-message to carry role="alert" with error text'
+		);
+
+		const retryButtons = DomUtils.findAll(
+			(el) => el.type === 'tag' && el.name === 'button' && getText(el) === 'Retry Payment Setup',
+			stripeErrors[0].children || []
+		);
+		assert.equal(
+			retryButtons.length,
+			1,
+			'Expected Retry Payment Setup button to remain rendered as a sibling outside role="alert"'
+		);
+	} finally {
+		globalScope.__GROUP_BANNER_LIVE_REGIONS_PAYMENT_PREPARE_ERROR__ = '';
+	}
 });

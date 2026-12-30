@@ -1965,8 +1965,8 @@
 					</button>
 				</div>
 			{:else if paymentPrepareError && !preparingPayment && !paymentFormReady}
-				<div class="stripe-error" role="alert">
-					<div class="stripe-error-message">
+				<div class="stripe-error">
+					<div class="stripe-error-message" role="alert">
 						<IconAlertCircle class="h-4 w-4 shrink-0" aria-hidden="true" />
 						<span>{paymentPrepareError}</span>
 					</div>

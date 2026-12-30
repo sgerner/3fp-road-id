@@ -1645,12 +1645,12 @@
 	{/if}
 
 	{#if hasPaidTiers && !stripeReady}
-		<div class="banner warning stripe-connect-banner" role="alert">
+		<div class="banner warning stripe-connect-banner">
 			<div class="banner-content">
 				<div class="banner-icon warning" aria-hidden="true">
 					<IconCreditCard class="h-4 w-4" />
 				</div>
-				<div class="min-w-0 flex-1">
+				<div class="min-w-0 flex-1" role="alert">
 					<p class="banner-title">Connect Stripe to accept paid memberships</p>
 					<p class="banner-subtitle">
 						You have paid tiers configured. Members cannot complete payment until Stripe is
@@ -1663,7 +1663,7 @@
 						slug
 					)}&return_to={encodeURIComponent(`/groups/${slug}/manage/membership?view=program`)}"
 				>
-					<IconCreditCard class="h-4 w-4" />
+					<IconCreditCard class="h-4 w-4" aria-hidden="true" />
 					Connect Stripe
 				</a>
 			</div>
