@@ -823,3 +823,99 @@ test('newsletter studio subject field uses adaptive contrast tokens instead of h
 	assert.doesNotMatch(subjectField, /\bopacity-75\b/);
 	assert.doesNotMatch(subjectField, /\bopacity-50\b/);
 });
+
+test('FileUploadTrigger, ResponsiveTableScroll, and CoverMediaField adopt adaptive --control-border-focus outlines', () => {
+	const themeCss = readRepoFile('src/3fp.css');
+	const tokens = parseThemeLinearRgb(themeCss);
+	const white = /** @type {[number, number, number]} */ ([1, 1, 1]);
+
+	/**
+	 * @param {string} name
+	 */
+	const color = (name) => {
+		const value = tokens[name];
+		assert.ok(value, `Missing color token --color-${name} in src/3fp.css`);
+		return value;
+	};
+
+	assert.match(
+		themeCss,
+		/--control-border-focus:\s*light-dark\(\s*var\(--color-surface-950\),\s*var\(--color-primary-500\)\s*\);/
+	);
+
+	// Verify WCAG 2.1 SC 1.4.11 (>= 3.0:1) for adaptive focus outlines across light, dark, and dark-panel surfaces
+	const focusPairs = [
+		{
+			label: 'Adaptive focus ring on light surface-50',
+			fg: color('surface-950'),
+			bg: color('surface-50')
+		},
+		{
+			label: 'Adaptive focus ring on light surface-100',
+			fg: color('surface-950'),
+			bg: color('surface-100')
+		},
+		{
+			label: 'Adaptive focus ring on dark surface-950',
+			fg: color('primary-500'),
+			bg: color('surface-950')
+		},
+		{
+			label: 'Adaptive focus ring on dark surface-900',
+			fg: color('primary-500'),
+			bg: color('surface-900')
+		},
+		{
+			label: 'CoverMediaField photo-overlay dark halo over white image',
+			fg: color('surface-950'),
+			bg: white
+		}
+	];
+	for (const pair of focusPairs) {
+		const ratio = contrastRatio(pair.fg, pair.bg);
+		assert.ok(ratio >= 3.0, `${pair.label} contrast ${ratio.toFixed(2)}:1 is below required 3.0:1`);
+	}
+
+	const fileUploadTrigger = readRepoFile('src/lib/components/ui/FileUploadTrigger.svelte');
+	assert.match(fileUploadTrigger, /focus-visible:outline-\[color:var\(--control-border-focus\)\]/);
+	assert.match(
+		fileUploadTrigger,
+		/button:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(\s*--control-border-focus,\s*light-dark\(\s*var\(--color-surface-950\),\s*var\(--color-primary-500\)\s*\)\s*\);/s
+	);
+	assert.doesNotMatch(fileUploadTrigger, /\bfocus-visible:outline-primary-500\b/);
+	assert.doesNotMatch(fileUploadTrigger, /outline:\s*2px\s+solid\s+var\(--color-primary-500\)/);
+
+	const responsiveTableScroll = readRepoFile('src/lib/components/ui/ResponsiveTableScroll.svelte');
+	const tableFocusMatch = responsiveTableScroll.match(
+		/\.responsive-table-scroll:focus-visible\s*\{([^}]*)\}/s
+	);
+	assert.ok(
+		tableFocusMatch,
+		'Expected .responsive-table-scroll:focus-visible rule in ResponsiveTableScroll.svelte'
+	);
+	assert.match(
+		tableFocusMatch[1],
+		/outline:\s*2px\s+solid\s+var\(\s*--control-border-focus,\s*light-dark\(\s*var\(--color-surface-950\),\s*var\(--color-primary-500\)\s*\)\s*\);/s
+	);
+	assert.doesNotMatch(responsiveTableScroll, /outline:\s*2px\s+solid\s+var\(--color-primary-500\)/);
+
+	const coverMediaField = readRepoFile('src/lib/components/ai/CoverMediaField.svelte');
+	const coverFocusMatches = coverMediaField.match(
+		/focus-visible:outline-\[color:var\(--control-border-focus\)\]/g
+	);
+	assert.equal(
+		coverFocusMatches?.length,
+		4,
+		'Expected studio button, both remove buttons, and alt-text input in CoverMediaField.svelte to use --control-border-focus'
+	);
+	assert.doesNotMatch(coverMediaField, /\bfocus-visible:outline-primary-500\b/);
+	assert.doesNotMatch(coverMediaField, /outline:\s*2px\s+solid\s+var\(--color-primary-500\)/);
+	assert.match(
+		coverMediaField,
+		/\.cover-media-field\s*\{[^}]*--control-border-focus:\s*var\(--color-primary-500\);/s
+	);
+	assert.match(
+		coverMediaField,
+		/\.cover-media-preview-actions\s+button:focus-visible\s*\{[^}]*box-shadow:\s*0\s+0\s+0\s+\d+px\s+var\(--color-surface-950\);/s
+	);
+});

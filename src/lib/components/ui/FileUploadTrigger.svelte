@@ -125,7 +125,7 @@
 	}
 
 	const focusClasses =
-		'focus-visible:outline-primary-500 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50';
+		'cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[color:var(--control-border-focus)] focus-visible:outline-solid disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50';
 
 	const buttonClasses = $derived.by(() => {
 		if (variant === 'dropzone') {
@@ -185,7 +185,8 @@
 
 <style>
 	button:focus-visible {
-		outline: 2px solid var(--color-primary-500);
+		outline: 2px solid
+			var(--control-border-focus, light-dark(var(--color-surface-950), var(--color-primary-500)));
 		outline-offset: 2px;
 	}
 </style>
