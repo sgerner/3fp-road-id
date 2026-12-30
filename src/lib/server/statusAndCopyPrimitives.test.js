@@ -445,7 +445,12 @@ test('all directory, map, merch cart, and clipboard copy studio templates wire s
 		],
 		['src/routes/groups/[slug]/manage/email/+page.svelte', 2, /\bcopiedDns\b|\bcopyDns\b/],
 		['src/routes/admin/signature/+page.svelte', 1, /\blet\s+copied\b|\bcopyTimer\b|\bcopyHtml\b/],
-		['src/routes/admin/groups/outreach/+page.svelte', 2, /\bcopiedGroupId\b|\bcopyClaimLink\b/]
+		['src/routes/admin/groups/outreach/+page.svelte', 2, /\bcopiedGroupId\b|\bcopyClaimLink\b/],
+		[
+			'src/routes/learn/safer-cycling-better-messages/+page.svelte',
+			1,
+			/\bpretestCopied\b|\bcopyPretest\b/
+		]
 	];
 
 	for (const [relPath, expectedCount, forbiddenStatePattern] of copyStudios) {
@@ -478,6 +483,26 @@ test('all directory, map, merch cart, and clipboard copy studio templates wire s
 		/goto\(target,\s*\{\s*(?:replace:\s*true|replaceState:\s*true|replace),\s*reset:\s*false\s*\}\)/
 	);
 	assert.doesNotMatch(directoryUrlStateSource, /keepFocus|noScroll/);
+
+	// Guardrail: /learn/safer-cycling-better-messages mounts CopyStatusButton with explicit messages and restores focus to #report-search
+	const safetyReportSource = readRepoFile(
+		'src/routes/learn/safer-cycling-better-messages/+page.svelte'
+	);
+	assert.match(
+		safetyReportSource,
+		/<CopyStatusButton[\s\S]*?class="primary-link"[\s\S]*?label="Copy these questions"[\s\S]*?copiedLabel="Copied ✓"[\s\S]*?errorLabel="Copy failed"[\s\S]*?showIcon=\{false\}[\s\S]*?successMessage="[^"]+"[\s\S]*?errorMessage="[^"]+"[\s\S]*?\/>/,
+		'safer-cycling-better-messages/+page.svelte must configure CopyStatusButton with explicit labels and live status messages'
+	);
+	assert.match(
+		safetyReportSource,
+		/<p class="sr-only" role="status" aria-live="polite" aria-atomic="true">/,
+		'safer-cycling-better-messages/+page.svelte must preserve its persistent search role="status" element'
+	);
+	assert.match(
+		safetyReportSource,
+		/bind:this=\{searchInputEl\}/,
+		'safer-cycling-better-messages/+page.svelte must bind searchInputEl to #report-search'
+	);
 
 	// Guardrail: microsite host layout wrapper resolution remains intact
 	const hostSource = readRepoFile('src/lib/microsites/host.js');
