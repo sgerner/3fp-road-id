@@ -140,6 +140,10 @@
 	let requestIds = $state({});
 	let requestIdsReady = $state(false);
 	let mercuryEditMode = $state(false);
+	/** @type {HTMLButtonElement | null} */
+	let mercuryEditButton = $state(null);
+	/** @type {HTMLInputElement | null} */
+	let mercuryApiKeyInput = $state(null);
 	let transactionSearch = $state('');
 	let transactionViewMode = $state('recent');
 	let transactionPeriodKey = $state('all');
@@ -1350,6 +1354,18 @@
 				}
 			});
 		};
+	}
+
+	async function openMercuryEdit() {
+		mercuryEditMode = true;
+		await tick();
+		mercuryApiKeyInput?.focus?.();
+	}
+
+	async function cancelMercuryEdit() {
+		mercuryEditMode = false;
+		await tick();
+		mercuryEditButton?.focus?.();
 	}
 
 	function enhanceSaveConnections() {
@@ -3882,11 +3898,13 @@
 													{/if}
 												</div>
 												<button
+													bind:this={mercuryEditButton}
 													class="btn btn-sm preset-tonal-surface shrink-0 font-semibold"
 													type="button"
 													aria-label="Edit Mercury connection"
 													title="Edit Mercury connection"
-													onclick={() => (mercuryEditMode = true)}
+													aria-expanded={mercuryEditMode}
+													onclick={openMercuryEdit}
 												>
 													<IconPencil class="h-3.5 w-3.5" />
 												</button>
@@ -3899,6 +3917,7 @@
 												class="flex flex-wrap items-center gap-2"
 											>
 												<input
+													bind:this={mercuryApiKeyInput}
 													class="input preset-tonal-surface min-w-[min(100%,11rem)] flex-1 text-sm"
 													type="password"
 													aria-label="Mercury API key"
@@ -3920,7 +3939,7 @@
 														<button
 															class="btn btn-sm preset-tonal-surface"
 															type="button"
-															onclick={() => (mercuryEditMode = false)}>Cancel</button
+															onclick={cancelMercuryEdit}>Cancel</button
 														>
 													{/if}
 												</ManageActionRow>

@@ -1910,6 +1910,10 @@
 								<button
 									class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 border-2"
 									type="button"
+									aria-expanded={editingSenderId === sender.id}
+									aria-controls={editingSenderId === sender.id
+										? `${uid}-edit-sender-${sender.id}`
+										: undefined}
 									onclick={() =>
 										editingSenderId === sender.id ? cancelEditSender() : startEditSender(sender)}
 									disabled={mutatingSenderId === sender.id}
@@ -1929,7 +1933,10 @@
 							{/snippet}
 						</ManageCardHeader>
 						{#if editingSenderId === sender.id}
-							<div class="border-surface-700 bg-surface-950 grid gap-3 border p-3">
+							<div
+								id="{uid}-edit-sender-{sender.id}"
+								class="border-surface-700 bg-surface-950 grid gap-3 border p-3"
+							>
 								<div class="grid gap-3 sm:grid-cols-2">
 									<div class="flex flex-col gap-1.5">
 										<label for="{uid}-edit-from-name-{sender.id}" class={eyebrowLabelClass}>

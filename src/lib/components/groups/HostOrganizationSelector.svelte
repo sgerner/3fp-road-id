@@ -559,6 +559,8 @@
 				type="button"
 				class="border-surface-700 text-surface-200 hover:bg-surface-800 flex min-h-11 min-w-11 items-center justify-center border-l px-3 disabled:opacity-60 sm:min-h-10 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 				aria-label="Toggle organization directory"
+				aria-expanded={comboboxAria.ariaExpanded}
+				aria-controls={comboboxAria.ariaControls}
 				disabled={disabled || !directoryGroups.length}
 				onclick={() => {
 					if (isOpen) isOpen = false;
