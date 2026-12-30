@@ -567,7 +567,9 @@
 						aria-labelledby={`bucket-heading-${bucket.slug}`}
 						in:fade={{ duration: 180 }}
 					>
-						<div class="border-surface-800 flex items-center justify-between gap-3 border-b-2 pb-3">
+						<div
+							class="border-surface-200-800 flex items-center justify-between gap-3 border-b-2 pb-3"
+						>
 							<div class="flex min-w-0 items-center gap-3">
 								<div
 									class="bg-primary-500 text-surface-950 flex h-8 w-8 shrink-0 items-center justify-center"
@@ -576,12 +578,12 @@
 								</div>
 								<h2
 									id={`bucket-heading-${bucket.slug}`}
-									class="text-surface-50! m-0 text-xl font-black uppercase"
+									class="text-surface-950-50! m-0 text-xl font-black uppercase"
 								>
 									{bucket.label}
 								</h2>
 							</div>
-							<span class="text-tertiary-500 text-xs font-black tabular-nums">
+							<span class="text-tertiary-800-200 text-xs font-black tabular-nums">
 								{bucket.filteredAssets.length}
 							</span>
 						</div>
