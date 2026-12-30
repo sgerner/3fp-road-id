@@ -811,14 +811,15 @@
 			<section
 				class="bg-tertiary-500 text-surface-950 border-surface-950 border-t-[3px] px-6 py-5 sm:px-10 lg:px-14"
 				in:fade={{ duration: 180 }}
-				role="alert"
 			>
 				<div class="flex items-start gap-3">
-					<IconInfo class="mt-0.5 h-5 w-5 shrink-0" />
+					<IconInfo class="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
 					<div class="text-sm font-medium">
 						{#if authFlag === 'required'}
-							<strong class="font-black uppercase">Sign in to manage this group</strong>
-							<div class="mt-0.5">We'll return you to the page you requested.</div>
+							<div role="alert">
+								<strong class="font-black uppercase">Sign in to manage this group</strong>
+								<div class="mt-0.5">We'll return you to the page you requested.</div>
+							</div>
 							<button
 								type="button"
 								class="bg-surface-950 text-primary-500 hover:bg-secondary-500 hover:text-surface-50 mt-3 min-h-11 px-4 text-xs font-black tracking-wide uppercase transition"
@@ -827,16 +828,18 @@
 								Sign in
 							</button>
 						{:else}
-							<strong class="font-black uppercase"
-								>You don't have permission to edit this group.</strong
-							>
-							{#if !data?.is_claimed}
-								<div class="mt-0.5">
-									If you represent this group, claim it below to become an owner.
-								</div>
-							{:else}
-								<div class="mt-0.5">Ask an existing owner to add you as an owner.</div>
-							{/if}
+							<div role="alert">
+								<strong class="font-black uppercase"
+									>You don't have permission to edit this group.</strong
+								>
+								{#if !data?.is_claimed}
+									<div class="mt-0.5">
+										If you represent this group, claim it below to become an owner.
+									</div>
+								{:else}
+									<div class="mt-0.5">Ask an existing owner to add you as an owner.</div>
+								{/if}
+							</div>
 						{/if}
 					</div>
 				</div>
@@ -1699,7 +1702,7 @@
 					</div>
 					{#if latestAccountingReport.slug && data.group?.slug}
 						<a
-							class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex items-center gap-2 border-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline"
+							class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex items-center gap-2 border-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline pointer-coarse:min-h-11"
 							href="/groups/{encodeURIComponent(data.group.slug)}/reports/{encodeURIComponent(
 								latestAccountingReport.slug
 							)}"
@@ -1892,7 +1895,7 @@
 							{#each accountingReports.slice(1) as report (report.slug ?? report.title)}
 								{#if report.slug && data.group?.slug}
 									<a
-										class="border-surface-700 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex items-center gap-2 border-2 px-4 py-2 text-xs font-black uppercase transition hover:no-underline"
+										class="border-surface-700 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex items-center gap-2 border-2 px-4 py-2 text-xs font-black uppercase transition hover:no-underline pointer-coarse:min-h-11"
 										href="/groups/{encodeURIComponent(data.group.slug)}/reports/{encodeURIComponent(
 											report.slug
 										)}"

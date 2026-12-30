@@ -391,6 +391,40 @@ test('SSR /learn/safer-cycling-better-messages mounts persistent visually hidden
 		'',
 		'expected search status live region to start empty when search is closed'
 	);
+
+	const pretestActions = findAll(
+		(el) => el.type === 'tag' && (el.attribs?.class ?? '').split(/\s+/).includes('pretest-actions'),
+		doc.children
+	);
+	assert.equal(pretestActions.length, 1, 'expected .pretest-actions container');
+	const copyButtons = findAll(
+		(el) =>
+			el.type === 'tag' &&
+			el.name === 'button' &&
+			el.attribs?.['data-copy-state'] === 'idle' &&
+			textContent(el).replace(/\s+/g, ' ').trim() === 'Copy these questions',
+		pretestActions[0].children
+	);
+	assert.equal(
+		copyButtons.length,
+		1,
+		'expected CopyStatusButton to render "Copy these questions" inside .pretest-actions'
+	);
+	const copyLiveRegions = findAll(
+		(el) =>
+			el.type === 'tag' &&
+			el.name === 'span' &&
+			(el.attribs?.class ?? '').split(/\s+/).includes('sr-only') &&
+			el.attribs?.role === 'status' &&
+			el.attribs?.['aria-live'] === 'polite' &&
+			el.attribs?.['aria-atomic'] === 'true',
+		pretestActions[0].children
+	);
+	assert.equal(
+		copyLiveRegions.length,
+		1,
+		'expected CopyStatusButton to mount its sr-only polite status region inside .pretest-actions'
+	);
 });
 
 test('Svelte template AST across all three safety views keeps every button and link outside live regions and isolates Safety Report search results', () => {
@@ -498,5 +532,122 @@ test('Svelte template AST across all three safety views keeps every button and l
 		firstExpressionIdentifier(searchResultsBarParagraph),
 		'searchStatusMessage',
 		'.search-results-bar <p> should render the same searchStatusMessage'
+	);
+});
+
+test('Safety Report template mounts CopyStatusButton outside live regions and restores focus to #report-search on Clear, Hide results, and Escape without reopening results', () => {
+	const reportSource = fs.readFileSync(
+		path.join(repoRoot, 'src/routes/learn/safer-cycling-better-messages/+page.svelte'),
+		'utf8'
+	);
+	const reportAst = parse(reportSource, { modern: true });
+
+	/** @type {any} */
+	let reportSearchEl = null;
+	/** @type {any} */
+	let reportSearchInputEl = null;
+	/** @type {any} */
+	let copyStatusComponent = null;
+	let copyStatusInsideLiveRegion = false;
+
+	walkSvelteAst(reportAst.fragment, (node, ancestors) => {
+		if (node.type === 'Component' && node.name === 'CopyStatusButton') {
+			copyStatusComponent = node;
+			copyStatusInsideLiveRegion = ancestors.some((ancestor) => isAstLiveRegion(ancestor));
+			return;
+		}
+		if (node.type !== 'RegularElement') return;
+		const cls = getStaticAttrValue(node, 'class') ?? '';
+		const classNames = cls.split(/\s+/).filter(Boolean);
+		if (classNames.includes('report-search')) {
+			reportSearchEl = node;
+		}
+		if (node.name === 'input' && getStaticAttrValue(node, 'id') === 'report-search') {
+			reportSearchInputEl = node;
+		}
+	});
+
+	assert.ok(copyStatusComponent, 'expected <CopyStatusButton> in Safety Report template');
+	assert.equal(
+		copyStatusInsideLiveRegion,
+		false,
+		'<CopyStatusButton> must be mounted outside any live region'
+	);
+	assert.equal(
+		getStaticAttrValue(copyStatusComponent, 'class'),
+		'primary-link',
+		'<CopyStatusButton> should preserve class="primary-link"'
+	);
+	assert.equal(
+		getStaticAttrValue(copyStatusComponent, 'label'),
+		'Copy these questions',
+		'<CopyStatusButton> should use label="Copy these questions"'
+	);
+	assert.equal(
+		getStaticAttrValue(copyStatusComponent, 'copiedLabel'),
+		'Copied ✓',
+		'<CopyStatusButton> should use copiedLabel="Copied ✓"'
+	);
+	assert.equal(
+		getStaticAttrValue(copyStatusComponent, 'errorLabel'),
+		'Copy failed',
+		'<CopyStatusButton> should use errorLabel="Copy failed"'
+	);
+	assert.ok(
+		getStaticAttrValue(copyStatusComponent, 'successMessage'),
+		'<CopyStatusButton> should declare an explicit successMessage'
+	);
+	assert.ok(
+		getStaticAttrValue(copyStatusComponent, 'errorMessage'),
+		'<CopyStatusButton> should declare an explicit errorMessage'
+	);
+
+	assert.ok(reportSearchEl, 'expected .report-search container');
+	const containerOnKeydown = (reportSearchEl.attributes ?? []).find(
+		(/** @type {any} */ attr) => attr.type === 'Attribute' && attr.name === 'onkeydown'
+	);
+	assert.ok(
+		containerOnKeydown,
+		'.report-search container must attach onkeydown so Escape works inside .search-results'
+	);
+
+	assert.ok(reportSearchInputEl, 'expected #report-search input');
+	const inputBindThis = (reportSearchInputEl.attributes ?? []).find(
+		(/** @type {any} */ attr) =>
+			attr.type === 'BindDirective' &&
+			attr.name === 'this' &&
+			attr.expression?.type === 'Identifier' &&
+			attr.expression.name === 'searchInputEl'
+	);
+	assert.ok(inputBindThis, '#report-search must bind:this={searchInputEl}');
+	const inputOnKeydown = (reportSearchInputEl.attributes ?? []).find(
+		(/** @type {any} */ attr) => attr.type === 'Attribute' && attr.name === 'onkeydown'
+	);
+	assert.equal(
+		inputOnKeydown,
+		undefined,
+		'#report-search must not scope Escape onkeydown to the input alone'
+	);
+
+	// Verify focus restoration and one-shot onfocus guard keep .search-results closed after Hide results / Escape
+	assert.match(
+		reportSource,
+		/onfocus=\{\(\) => \{\s*if \(suppressSearchOpenOnFocus\) \{\s*suppressSearchOpenOnFocus = false;\s*return;\s*\}\s*if \(query\.trim\(\)\) searchOpen = true;\s*\}\}/,
+		'#report-search onfocus must guard against reopening .search-results immediately after focus restoration'
+	);
+	assert.match(
+		reportSource,
+		/async function closeSearchResults\([\s\S]*?searchOpen = false;[\s\S]*?suppressSearchOpenOnFocus = true;[\s\S]*?await tick\(\);[\s\S]*?searchInputEl\?\.focus\(\);[\s\S]*?finally \{\s*suppressSearchOpenOnFocus = false;\s*\}/,
+		'closeSearchResults must close searchOpen, guard onfocus, wait a tick, restore focus to searchInputEl, and reset the guard'
+	);
+	assert.match(
+		reportSource,
+		/async function clearSearch\(\) \{[\s\S]*?query = '';[\s\S]*?searchOpen = false;[\s\S]*?await tick\(\);[\s\S]*?searchInputEl\?\.focus\(\);/,
+		'clearSearch must clear query, close searchOpen, wait a tick, and restore focus to searchInputEl'
+	);
+	assert.match(
+		reportSource,
+		/function handleSearchKeydown\(event\) \{\s*if \(event\.key !== 'Escape' \|\| !searchOpen \|\| !query\.trim\(\)\) return;[\s\S]*?closeSearchResults\(\);/,
+		'handleSearchKeydown must only intercept Escape when results are open and delegate to closeSearchResults()'
 	);
 });

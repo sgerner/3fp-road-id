@@ -140,6 +140,10 @@
 	let requestIds = $state({});
 	let requestIdsReady = $state(false);
 	let mercuryEditMode = $state(false);
+	/** @type {HTMLButtonElement | null} */
+	let mercuryEditButton = $state(null);
+	/** @type {HTMLInputElement | null} */
+	let mercuryApiKeyInput = $state(null);
 	let transactionSearch = $state('');
 	let transactionViewMode = $state('recent');
 	let transactionPeriodKey = $state('all');
@@ -1352,6 +1356,18 @@
 		};
 	}
 
+	async function openMercuryEdit() {
+		mercuryEditMode = true;
+		await tick();
+		mercuryApiKeyInput?.focus?.();
+	}
+
+	async function cancelMercuryEdit() {
+		mercuryEditMode = false;
+		await tick();
+		mercuryEditButton?.focus?.();
+	}
+
 	function enhanceSaveConnections() {
 		return async ({ result, update }) => {
 			await completeFormUpdate(update, result, {
@@ -1702,7 +1718,7 @@
 {#snippet receiptLinks(items, linkClass = '')}
 	{#each items as receipt (receipt.id)}
 		<a
-			class={`text-secondary-700 dark:text-primary-500 inline-flex max-w-full items-center gap-1 text-xs font-semibold underline-offset-2 hover:underline ${linkClass}`.trim()}
+			class={`text-secondary-700 dark:text-primary-500 inline-flex max-w-full items-center gap-1 text-xs font-semibold underline-offset-2 hover:underline pointer-coarse:min-h-11 ${linkClass}`.trim()}
 			href={receiptViewHref(receipt.id)}
 			target="_blank"
 			rel="noreferrer"
@@ -3867,7 +3883,7 @@
 											Connected Accounts
 										</p>
 
-										{#if mercuryConnected && !mercuryEditMode}
+										{#if mercuryConnected}
 											<div
 												class="card preset-tonal-success flex flex-wrap items-center justify-between gap-3 p-3"
 											>
@@ -3882,23 +3898,29 @@
 													{/if}
 												</div>
 												<button
+													bind:this={mercuryEditButton}
 													class="btn btn-sm preset-tonal-surface shrink-0 font-semibold"
 													type="button"
 													aria-label="Edit Mercury connection"
 													title="Edit Mercury connection"
-													onclick={() => (mercuryEditMode = true)}
+													aria-expanded={mercuryEditMode}
+													aria-controls={mercuryEditMode ? 'mercury-connection-form' : undefined}
+													onclick={mercuryEditMode ? cancelMercuryEdit : openMercuryEdit}
 												>
 													<IconPencil class="h-3.5 w-3.5" />
 												</button>
 											</div>
-										{:else}
+										{/if}
+										{#if !mercuryConnected || mercuryEditMode}
 											<form
+												id="mercury-connection-form"
 												method="POST"
 												use:enhance={enhanceSaveConnections}
 												action="?/saveConnections"
 												class="flex flex-wrap items-center gap-2"
 											>
 												<input
+													bind:this={mercuryApiKeyInput}
 													class="input preset-tonal-surface min-w-[min(100%,11rem)] flex-1 text-sm"
 													type="password"
 													aria-label="Mercury API key"
@@ -3920,7 +3942,7 @@
 														<button
 															class="btn btn-sm preset-tonal-surface"
 															type="button"
-															onclick={() => (mercuryEditMode = false)}>Cancel</button
+															onclick={cancelMercuryEdit}>Cancel</button
 														>
 													{/if}
 												</ManageActionRow>
@@ -4802,7 +4824,7 @@
 								</p>
 								{#if snapshot.slug}
 									<a
-										class="text-secondary-700 dark:text-primary-500 mt-1 inline-flex items-center gap-1 text-xs font-semibold hover:underline"
+										class="text-secondary-700 dark:text-primary-500 mt-1 inline-flex items-center gap-1 text-xs font-semibold hover:underline pointer-coarse:min-h-11"
 										href={`/groups/${data.group?.slug}/reports/${snapshot.slug}`}
 										target="_blank"
 									>

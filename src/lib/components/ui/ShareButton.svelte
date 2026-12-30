@@ -115,7 +115,7 @@
 
 <button
 	type="button"
-	class="btn preset-tonal-primary min-h-11 min-w-11 gap-2 px-4 py-2.5"
+	class="btn preset-tonal-primary border-surface-950 min-h-11 min-w-11 gap-2 px-4 py-2.5"
 	onclick={open}
 	aria-haspopup="dialog"
 	aria-label={`Share this ${kind}`}

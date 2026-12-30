@@ -559,6 +559,8 @@
 				type="button"
 				class="border-surface-700 text-surface-200 hover:bg-surface-800 flex min-h-11 min-w-11 items-center justify-center border-l px-3 disabled:opacity-60 sm:min-h-10 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 				aria-label="Toggle organization directory"
+				aria-expanded={comboboxAria.ariaExpanded}
+				aria-controls={comboboxAria.ariaControls}
 				disabled={disabled || !directoryGroups.length}
 				onclick={() => {
 					if (isOpen) isOpen = false;
@@ -678,27 +680,27 @@
 
 	{#if activeSponsorshipRequest?.status === 'pending'}
 		<div
-			class="border-surface-800 flex flex-col justify-between gap-3 border-t-2 pt-3 sm:flex-row sm:items-center"
+			class="border-surface-300-700 flex flex-col justify-between gap-3 border-t-2 pt-3 sm:flex-row sm:items-center"
 		>
 			<div class="min-w-0 space-y-1">
 				<div class="flex flex-wrap items-center gap-2">
 					<span aria-hidden="true" class="bg-secondary-500 inline-block h-2.5 w-2.5 shrink-0"
 					></span>
-					<span class="text-surface-300 text-[0.68rem] font-bold tracking-[0.18em] uppercase">
+					<span class="text-surface-700-300 text-[0.68rem] font-bold tracking-[0.18em] uppercase">
 						Pending approval
 					</span>
-					<span class="text-surface-50 text-sm font-bold break-words">
+					<span class="text-surface-950-50 text-sm font-bold break-words">
 						{activeSponsorshipRequest.groupName || 'Requested organization'}
 					</span>
 				</div>
-				<p class="text-surface-300 m-0 text-xs">
+				<p class="text-surface-700-300 m-0 text-xs">
 					Currently published under personal hosting while {activeSponsorshipRequest.groupName ||
 						'the organization'} reviews your sponsorship request.
 				</p>
 			</div>
 			<button
 				type="button"
-				class="border-surface-500 text-surface-100 hover:border-error-500 hover:text-error-400 inline-flex min-h-11 shrink-0 items-center gap-1.5 border-2 px-3.5 py-2 text-xs font-bold uppercase transition-colors disabled:opacity-60"
+				class="border-surface-600-400 text-surface-900-100 hover:border-error-800 hover:text-error-800 dark:hover:border-error-500 dark:hover:text-error-400 inline-flex min-h-11 shrink-0 items-center gap-1.5 border-2 px-3.5 py-2 text-xs font-bold uppercase transition-colors disabled:opacity-60"
 				disabled={sponsorshipCancelInFlight}
 				onclick={openCancelSponsorshipConfirm}
 			>
@@ -729,29 +731,31 @@
 			: pendingClaimGroup
 				? 'Unclaimed'
 				: 'Requires approval'}
-		<div class="border-surface-800 min-w-0 space-y-3 border-t-2 pt-3">
+		<div class="border-surface-300-700 min-w-0 space-y-3 border-t-2 pt-3">
 			<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 				<div class="min-w-0 space-y-1">
 					<div class="flex flex-wrap items-center gap-2">
 						<span aria-hidden="true" class="inline-block h-2.5 w-2.5 shrink-0 {markerClass}"></span>
-						<span class="text-surface-300 text-[0.68rem] font-bold tracking-[0.18em] uppercase">
+						<span class="text-surface-700-300 text-[0.68rem] font-bold tracking-[0.18em] uppercase">
 							{statusText}
 						</span>
-						<span class="text-surface-50 text-sm font-bold break-words">{selectedGroup.name}</span>
+						<span class="text-surface-950-50 text-sm font-bold break-words"
+							>{selectedGroup.name}</span
+						>
 						{#if formatHostGroupLocation(selectedGroup)}
-							<span class="text-surface-300 text-xs"
+							<span class="text-surface-700-300 text-xs"
 								>· {formatHostGroupLocation(selectedGroup)}</span
 							>
 						{/if}
 					</div>
 					{#if pendingClaimGroup}
-						<p class="text-surface-200 m-0 text-xs leading-relaxed">
+						<p class="text-surface-800-200 m-0 text-xs leading-relaxed">
 							<strong>{pendingClaimGroup.name}</strong> has not been claimed yet. If you help run this
 							organization, claim it now to attach it immediately without losing your form progress —
 							or reset to independent hosting.
 						</p>
 					{:else if stagedSponsorshipGroup}
-						<p class="text-surface-200 m-0 text-xs leading-relaxed">
+						<p class="text-surface-800-200 m-0 text-xs leading-relaxed">
 							Your event will save under <strong>personal hosting</strong> right now and send a
 							sponsorship request to <strong>{stagedSponsorshipGroup.name}</strong>&apos;s managers.
 							{#if activeSponsorshipRequest?.status === 'pending' && String(activeSponsorshipRequest.groupId || '') !== String(stagedSponsorshipGroup.id)}
@@ -762,7 +766,7 @@
 							{/if}
 						</p>
 					{:else if attachedGroup}
-						<p class="text-surface-300 m-0 text-xs">
+						<p class="text-surface-700-300 m-0 text-xs">
 							{#if isPreservedCoHostAffiliation}
 								Approved host organization. Saving your edits preserves this club affiliation.
 							{:else if activeSponsorshipRequest?.status === 'pending'}
@@ -778,7 +782,7 @@
 					{#if hostGroupId}
 						<button
 							type="button"
-							class="border-surface-500 text-surface-100 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 shrink-0 items-center justify-center border-2 px-3.5 py-2 text-xs font-bold tracking-wide uppercase transition-colors disabled:opacity-60"
+							class="border-surface-600-400 text-surface-900-100 hover:border-secondary-700 hover:text-secondary-700 dark:hover:border-primary-500 dark:hover:text-primary-500 inline-flex min-h-11 shrink-0 items-center justify-center border-2 px-3.5 py-2 text-xs font-bold tracking-wide uppercase transition-colors disabled:opacity-60"
 							disabled={claimInFlight}
 							onclick={choosePersonalHosting}
 						>
@@ -788,7 +792,7 @@
 					{#if pendingClaimGroup || stagedSponsorshipGroup}
 						<button
 							type="button"
-							class="border-surface-500 text-surface-200 hover:border-primary-500 hover:text-primary-500 inline-flex min-h-11 shrink-0 items-center justify-center border px-3.5 py-2 text-xs font-bold tracking-wide uppercase transition-colors disabled:opacity-60"
+							class="border-surface-600-400 text-surface-800-200 hover:border-secondary-700 hover:text-secondary-700 dark:hover:border-primary-500 dark:hover:text-primary-500 inline-flex min-h-11 shrink-0 items-center justify-center border px-3.5 py-2 text-xs font-bold tracking-wide uppercase transition-colors disabled:opacity-60"
 							disabled={claimInFlight}
 							onclick={cancelStaging}
 						>
@@ -821,7 +825,10 @@
 				</div>
 			{:else if stagedSponsorshipGroup}
 				<div class="flex min-w-0 flex-col gap-1">
-					<label class="text-surface-200 text-xs font-semibold" for="{inputId}-sponsorship-note">
+					<label
+						class="text-surface-800-200 text-xs font-semibold"
+						for="{inputId}-sponsorship-note"
+					>
 						Note for {stagedSponsorshipGroup.name} managers (optional)
 					</label>
 					<textarea
@@ -840,22 +847,22 @@
 					</div>
 				{/if}
 
-				<p class="text-surface-300 m-0 text-xs">
+				<p class="text-surface-700-300 m-0 text-xs">
 					Sponsorship request will be queued automatically when you save this event.
 				</p>
 			{/if}
 		</div>
 	{:else if activeSponsorshipRequest?.status === 'declined'}
-		<div class="border-surface-800 space-y-1 border-t-2 pt-3 text-xs">
+		<div class="border-surface-300-700 space-y-1 border-t-2 pt-3 text-xs">
 			<div class="flex items-start gap-2">
 				<span aria-hidden="true" class="bg-error-500 mt-1 inline-block h-2.5 w-2.5 shrink-0"></span>
-				<p class="text-surface-200 m-0">
+				<p class="text-surface-800-200 m-0">
 					<strong>{activeSponsorshipRequest.groupName || 'Organization'}</strong> declined the previous
 					sponsorship request. Your event remains under personal hosting.
 				</p>
 			</div>
 			{#if activeSponsorshipRequest.decisionNote}
-				<p class="text-surface-300 m-0 pl-4.5">Note: {activeSponsorshipRequest.decisionNote}</p>
+				<p class="text-surface-700-300 m-0 pl-4.5">Note: {activeSponsorshipRequest.decisionNote}</p>
 			{/if}
 		</div>
 	{:else if activeSponsorshipRequest?.status !== 'pending'}

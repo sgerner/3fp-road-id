@@ -1,10 +1,13 @@
 <script>
-	import { untrack } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { enhance } from '$app/forms';
+	import { beforeNavigate, goto } from '$app/navigation';
+	import { createUnsavedNavigationGuard } from '#lib/client/navigation';
 	import LearnEditor from '#lib/components/learn/LearnEditor.svelte';
 	import LearnMediaUploader from '#lib/components/learn/LearnMediaUploader.svelte';
 	import LearnWritingAssistant from '#lib/components/learn/LearnWritingAssistant.svelte';
 	import CoverMediaField from '#lib/components/ai/CoverMediaField.svelte';
+	import UnsavedNavigationDialog from '#lib/components/ui/UnsavedNavigationDialog.svelte';
 	import { resolveLearnAssetArchiveUrl, rewriteLearnWikiArchiveUrl } from '#lib/learn/wikiArchive';
 	import IconBookPlus from '@lucide/svelte/icons/book-plus';
 	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -12,7 +15,8 @@
 
 	/** @type {Record<string, any>} */
 	let { data, form, editing = false } = $props();
-	const values = $derived(form?.values ?? data?.initialValues ?? {});
+	const initialValues = $derived(data?.initialValues ?? {});
+	const values = $derived(form?.values ?? initialValues);
 	const article = $derived(data?.article ?? null);
 	const learnMediaAvailable = $derived(data?.learnMediaAvailable !== false);
 
@@ -118,8 +122,70 @@
 		}
 	}
 
+	/**
+	 * @param {{
+	 *   title?: string;
+	 *   slug?: string;
+	 *   summary?: string;
+	 *   categoryName?: string;
+	 *   subcategorySlug?: string;
+	 *   bodyMarkdown?: string;
+	 *   coverImageUrl?: string;
+	 *   coverImageAlt?: string;
+	 *   linkedAssetIds?: string[];
+	 * }} draft
+	 */
+	function serializeDraftSnapshot({
+		title = '',
+		slug = '',
+		summary = '',
+		categoryName = '',
+		subcategorySlug = '',
+		bodyMarkdown = '',
+		coverImageUrl: nextCoverImageUrl = '',
+		coverImageAlt: nextCoverImageAlt = '',
+		linkedAssetIds: nextLinkedAssetIds = []
+	}) {
+		return JSON.stringify({
+			title: String(title ?? ''),
+			slug: String(slug ?? ''),
+			summary: String(summary ?? ''),
+			categoryName: String(categoryName ?? ''),
+			subcategorySlug: String(subcategorySlug ?? ''),
+			bodyMarkdown: String(bodyMarkdown ?? ''),
+			coverImageUrl: String(nextCoverImageUrl ?? ''),
+			coverImageAlt: String(nextCoverImageAlt ?? ''),
+			linkedAssetIds: Array.from(
+				new Set(nextLinkedAssetIds.map((id) => String(id || '').trim()).filter(Boolean))
+			).sort()
+		});
+	}
+
+	/**
+	 * @param {Record<string, any>} source
+	 * @param {string} [normalizedBodyMarkdown]
+	 */
+	function serializeInitialSnapshot(source, normalizedBodyMarkdown) {
+		return serializeDraftSnapshot({
+			title: source?.title || '',
+			slug: source?.slug || '',
+			summary: source?.summary || '',
+			categoryName: source?.categoryName || data?.categories?.[0]?.name || 'General',
+			subcategorySlug: source?.subcategorySlug || '',
+			bodyMarkdown:
+				typeof normalizedBodyMarkdown === 'string'
+					? normalizedBodyMarkdown
+					: source?.bodyMarkdown || '',
+			coverImageUrl: source?.coverImageUrl || '',
+			coverImageAlt: source?.coverImageAlt || '',
+			linkedAssetIds: parseAssetIds(source?.linkedAssetIds)
+		});
+	}
+
 	/** @type {HTMLFormElement | undefined} */
 	let formEl = $state();
+	let titleValue = $state(untrack(() => values.title || ''));
+	let slugValue = $state(untrack(() => values.slug || ''));
 	let coverImageUrl = $state(untrack(() => values.coverImageUrl || ''));
 	let coverImageAlt = $state(untrack(() => values.coverImageAlt || ''));
 	let generatedCoverAssetId = $state('');
@@ -138,14 +204,29 @@
 	/** @type {any} */
 	let lastValuesRef = untrack(() => values);
 	/** @type {any} */
+	let lastInitialValuesRef = untrack(() => initialValues);
+	let savedDraftSnapshot = $state(untrack(() => serializeInitialSnapshot(initialValues)));
+	let baselineHydratedFromEditor = false;
+	/** @type {any} */
 	let editorApi = $state(null);
 	let editorReady = $state(false);
 	let mediaUploading = $state(false);
 	let saving = $state(false);
+	let leaveConfirmOpen = $state(false);
+
+	$effect(() => {
+		if (initialValues !== lastInitialValuesRef) {
+			lastInitialValuesRef = initialValues;
+			savedDraftSnapshot = serializeInitialSnapshot(initialValues);
+			baselineHydratedFromEditor = false;
+		}
+	});
 
 	$effect(() => {
 		if (values !== lastValuesRef) {
 			lastValuesRef = values;
+			titleValue = values.title || '';
+			slugValue = values.slug || '';
 			coverImageUrl = values.coverImageUrl || '';
 			coverImageAlt = values.coverImageAlt || '';
 			summaryValue = values.summary || '';
@@ -262,6 +343,45 @@
 			)
 		)
 	);
+
+	const currentDraftSnapshot = $derived(
+		serializeDraftSnapshot({
+			title: titleValue,
+			slug: slugValue,
+			summary: summaryValue,
+			categoryName: selectedCategoryName,
+			subcategorySlug: selectedSubcategorySlug,
+			bodyMarkdown: bodyMarkdownValue,
+			coverImageUrl,
+			coverImageAlt,
+			linkedAssetIds
+		})
+	);
+
+	const isDirty = $derived(currentDraftSnapshot !== savedDraftSnapshot);
+
+	const unsavedNavigationGuard = createUnsavedNavigationGuard({
+		isDirty: () => isDirty && !saving,
+		navigate: (target) => goto(target),
+		onOpenChange: (open) => {
+			leaveConfirmOpen = open;
+		}
+	});
+
+	beforeNavigate((navigation) => {
+		unsavedNavigationGuard.handleBeforeNavigate(navigation);
+	});
+
+	onMount(() => {
+		/** @param {BeforeUnloadEvent} event */
+		const warn = (event) => {
+			if (!isDirty || saving) return;
+			event.preventDefault();
+			event.returnValue = '';
+		};
+		window.addEventListener('beforeunload', warn);
+		return () => window.removeEventListener('beforeunload', warn);
+	});
 
 	/**
 	 * @param {any[]} batch
@@ -414,9 +534,16 @@
 		bind:this={formEl}
 		use:enhance={() => {
 			saving = true;
-			return async ({ update }) => {
-				await update();
-				saving = false;
+			return async ({ result, update }) => {
+				let redirected = false;
+				try {
+					await update();
+					redirected = result?.type === 'redirect';
+				} finally {
+					if (!redirected) {
+						saving = false;
+					}
+				}
 			};
 		}}
 	>
@@ -435,7 +562,7 @@
 					name="title"
 					placeholder="A clear, useful title"
 					required
-					value={values.title || ''}
+					bind:value={titleValue}
 				/>
 			</label>
 
@@ -502,6 +629,10 @@
 				onReady={(api) => {
 					editorApi = api;
 					editorReady = !!api;
+					if (api && !form?.error && !baselineHydratedFromEditor) {
+						savedDraftSnapshot = serializeInitialSnapshot(initialValues, api.getMarkdown());
+						baselineHydratedFromEditor = true;
+					}
 				}}
 				onChange={(markdown) => {
 					bodyMarkdownValue = markdown;
@@ -530,7 +661,7 @@
 							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-600 focus:border-primary-500 h-11 w-full min-w-0 border-2 px-3 text-sm"
 							name="slug"
 							placeholder="generated-from-title"
-							value={values.slug || ''}
+							bind:value={slugValue}
 						/>
 					</label>
 
@@ -659,3 +790,13 @@
 		</div>
 	</form>
 </div>
+
+<UnsavedNavigationDialog
+	open={leaveConfirmOpen}
+	title={editing ? 'Leave without saving changes?' : 'Leave without publishing article?'}
+	description="You have unsaved draft edits. If you leave now, your changes will be lost."
+	confirmLabel="Leave page"
+	cancelLabel="Stay on page"
+	onConfirm={unsavedNavigationGuard.confirmLeave}
+	onCancel={unsavedNavigationGuard.cancelLeave}
+/>

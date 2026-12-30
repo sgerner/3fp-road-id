@@ -2452,7 +2452,7 @@
 			<div class="mt-1 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs">
 				{#if isGroupPublished}
 					<a
-						class="text-surface-200 hover:text-primary-400 inline-flex max-w-full min-w-0 items-center gap-1 font-semibold underline-offset-4 hover:underline"
+						class="text-surface-200 hover:text-primary-400 inline-flex max-w-full min-w-0 items-center gap-1 font-semibold underline-offset-4 hover:underline pointer-coarse:min-h-11"
 						href={data.directoryUrl}
 						target="_blank"
 						rel="noreferrer"
@@ -2471,7 +2471,7 @@
 				{/if}
 				{#if isGroupPublished || isFlagshipGroup}
 					<a
-						class="text-surface-200 hover:text-primary-400 inline-flex max-w-full min-w-0 items-center gap-1 font-semibold underline-offset-4 hover:underline"
+						class="text-surface-200 hover:text-primary-400 inline-flex max-w-full min-w-0 items-center gap-1 font-semibold underline-offset-4 hover:underline pointer-coarse:min-h-11"
 						href={data.liveUrl}
 						target="_blank"
 						rel="noreferrer"

@@ -136,7 +136,10 @@ test('FileUploadTrigger renders a rectangular focus-visible button and inert fil
 	assert.equal(buttons[0].attribs.type, 'button');
 	assert.match(buttons[0].attribs.class, /\bfocus-visible:outline-2\b/);
 	assert.match(buttons[0].attribs.class, /\bfocus-visible:outline-offset-2\b/);
-	assert.match(buttons[0].attribs.class, /\bfocus-visible:outline-primary-500\b/);
+	assert.match(
+		buttons[0].attribs.class,
+		/focus-visible:outline-\[color:var\(--control-border-focus\)\]/
+	);
 	assert.equal(getTextContent(buttons[0]).trim(), 'Add gallery photos');
 
 	assert.equal(inputs[0].attribs.id, 'gallery-upload-input');
@@ -165,7 +168,10 @@ test('FileUploadTrigger renders a rectangular focus-visible button and inert fil
 	assert.match(dzButton.attribs.class, /\bw-full\b/);
 	assert.match(dzButton.attribs.class, /\bborder-dashed\b/);
 	assert.match(dzButton.attribs.class, /\bfocus-visible:outline-2\b/);
-	assert.match(dzButton.attribs.class, /\bfocus-visible:outline-primary-500\b/);
+	assert.match(
+		dzButton.attribs.class,
+		/focus-visible:outline-\[color:var\(--control-border-focus\)\]/
+	);
 	assert.ok('disabled' in dzButton.attribs, 'button itself reflects disabled state');
 	assert.equal(dzInput.attribs.name, 'files');
 	assert.equal(dzInput.attribs.tabindex, '-1');
@@ -381,7 +387,10 @@ test('Public Presence Studio keeps inert #sponsor-file-* inputs in #presence-stu
 	for (const btn of chooseButtons) {
 		assert.equal(btn.attribs.type, 'button');
 		assert.match(btn.attribs.class, /\bfocus-visible:outline-2\b/);
-		assert.match(btn.attribs.class, /\bfocus-visible:outline-primary-500\b/);
+		assert.match(
+			btn.attribs.class,
+			/focus-visible:outline-\[color:var\(--control-border-focus\)\]/
+		);
 		assert.ok(
 			btn.attribs['aria-label'].startsWith('Choose file'),
 			'Accessible name starts with visible label text (SC 2.5.3)'

@@ -380,7 +380,7 @@ test('CoverMediaField and ArtworkStudioModal enforce WCAG AA light-mode contrast
 	);
 	assert.match(
 		coverFieldSource,
-		/hover:bg-error-500\s+hover:text-surface-950\s+focus-visible:outline-primary-500[\s\S]*?border-white\/25[\s\S]*?focus-visible:outline-2/,
+		/hover:bg-error-500\s+hover:text-surface-950[\s\S]*?border-white\/25[\s\S]*?focus-visible:outline-2[\s\S]*?focus-visible:outline-\[color:var\(--control-border-focus\)\]/,
 		'CoverMediaField remove button must preserve both WCAG AA hover contrast and focus-visible outline'
 	);
 	assert.match(
