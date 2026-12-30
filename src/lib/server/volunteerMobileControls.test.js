@@ -114,7 +114,7 @@ test('volunteer contact, question, inline SMS, inquiry, and reschedule inputs us
 
 	assert.match(
 		shareButtonSource,
-		/<button[\s\S]*?class="btn preset-tonal-primary min-h-11 min-w-11[^"]*"/
+		/<button[\s\S]*?class="btn preset-tonal-primary[^"]*\bmin-h-11 min-w-11\b[^"]*"/
 	);
 
 	const inquirySection = volunteerEventSource.slice(

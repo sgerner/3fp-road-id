@@ -280,6 +280,13 @@ body::after {
 		border-color: light-dark(var(--color-surface-950), var(--color-primary-500));
 	}
 
+	.app-shell
+		main
+		.bg-primary-500
+		:where(.btn[class*='preset-filled-primary'], .btn[class*='preset-tonal-primary']) {
+		border-color: var(--color-surface-950);
+	}
+
 	.app-shell main :where(.btn[class*='preset-tonal-secondary']) {
 		border-color: light-dark(var(--color-secondary-500), var(--color-secondary-200));
 	}
