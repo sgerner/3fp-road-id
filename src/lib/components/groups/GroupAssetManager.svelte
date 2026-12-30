@@ -780,7 +780,7 @@
 												href={asset.href}
 												target="_blank"
 												rel="noopener noreferrer"
-												class="text-surface-50 hover:text-primary-500 inline-flex min-w-0 items-center gap-1.5 truncate text-sm font-bold hover:underline"
+												class="text-surface-50 hover:text-primary-500 inline-flex min-w-0 items-center gap-1.5 truncate text-sm font-bold hover:underline pointer-coarse:min-h-11"
 											>
 												<span class="truncate">{asset.title}</span>
 												<IconExternalLink class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -844,7 +844,7 @@
 													href={asset.href}
 													target="_blank"
 													rel="noopener noreferrer"
-													class="text-surface-300 hover:text-primary-500 inline-flex max-w-full items-center gap-1 truncate text-xs font-bold hover:underline"
+													class="text-surface-300 hover:text-primary-500 inline-flex max-w-full items-center gap-1 truncate text-xs font-bold hover:underline pointer-coarse:min-h-11"
 												>
 													<span class="truncate">{asset.file_name || asset.title}</span>
 													<IconExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -909,7 +909,7 @@
 													href={asset.href}
 													target="_blank"
 													rel="noopener noreferrer"
-													class="text-surface-50 hover:text-primary-500 inline-flex items-center gap-1.5 truncate text-sm font-bold hover:underline"
+													class="text-surface-50 hover:text-primary-500 inline-flex items-center gap-1.5 truncate text-sm font-bold hover:underline pointer-coarse:min-h-11"
 												>
 													<span class="truncate">{asset.title}</span>
 													<IconExternalLink class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

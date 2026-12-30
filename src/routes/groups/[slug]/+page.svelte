@@ -1699,7 +1699,7 @@
 					</div>
 					{#if latestAccountingReport.slug && data.group?.slug}
 						<a
-							class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex items-center gap-2 border-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline"
+							class="border-surface-50 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex items-center gap-2 border-2 px-4 py-2 text-xs font-black tracking-[0.14em] uppercase transition hover:no-underline pointer-coarse:min-h-11"
 							href="/groups/{encodeURIComponent(data.group.slug)}/reports/{encodeURIComponent(
 								latestAccountingReport.slug
 							)}"
@@ -1892,7 +1892,7 @@
 							{#each accountingReports.slice(1) as report (report.slug ?? report.title)}
 								{#if report.slug && data.group?.slug}
 									<a
-										class="border-surface-700 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex items-center gap-2 border-2 px-4 py-2 text-xs font-black uppercase transition hover:no-underline"
+										class="border-surface-700 text-surface-50 hover:bg-primary-500 hover:border-primary-500 hover:text-surface-950 inline-flex items-center gap-2 border-2 px-4 py-2 text-xs font-black uppercase transition hover:no-underline pointer-coarse:min-h-11"
 										href="/groups/{encodeURIComponent(data.group.slug)}/reports/{encodeURIComponent(
 											report.slug
 										)}"

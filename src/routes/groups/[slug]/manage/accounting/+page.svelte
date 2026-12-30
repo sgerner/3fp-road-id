@@ -1702,7 +1702,7 @@
 {#snippet receiptLinks(items, linkClass = '')}
 	{#each items as receipt (receipt.id)}
 		<a
-			class={`text-secondary-700 dark:text-primary-500 inline-flex max-w-full items-center gap-1 text-xs font-semibold underline-offset-2 hover:underline ${linkClass}`.trim()}
+			class={`text-secondary-700 dark:text-primary-500 inline-flex max-w-full items-center gap-1 text-xs font-semibold underline-offset-2 hover:underline pointer-coarse:min-h-11 ${linkClass}`.trim()}
 			href={receiptViewHref(receipt.id)}
 			target="_blank"
 			rel="noreferrer"
@@ -4802,7 +4802,7 @@
 								</p>
 								{#if snapshot.slug}
 									<a
-										class="text-secondary-700 dark:text-primary-500 mt-1 inline-flex items-center gap-1 text-xs font-semibold hover:underline"
+										class="text-secondary-700 dark:text-primary-500 mt-1 inline-flex items-center gap-1 text-xs font-semibold hover:underline pointer-coarse:min-h-11"
 										href={`/groups/${data.group?.slug}/reports/${snapshot.slug}`}
 										target="_blank"
 									>
