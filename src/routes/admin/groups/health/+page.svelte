@@ -543,7 +543,7 @@
 				<select
 					aria-label="Groups per page"
 					bind:value={pageSize}
-					class="select h-8 w-28 py-0 pr-8 pl-2 text-xs"
+					class="select h-8 w-28 py-0 pr-8 pl-2 text-xs pointer-coarse:h-auto pointer-coarse:min-h-11 pointer-coarse:w-auto pointer-coarse:min-w-36 pointer-coarse:py-2"
 				>
 					<option value={12}>12 / page</option>
 					<option value={24}>24 / page</option>

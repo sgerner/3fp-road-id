@@ -1087,7 +1087,7 @@
 					{#if data.isAdmin}
 						<a
 							href="/merch/manage"
-							class="border-surface-400 text-surface-200 hover:border-primary-500 hover:text-primary-500 inline-flex w-full items-center justify-center border-2 px-4 py-2.5 text-xs font-black tracking-[0.18em] uppercase transition hover:no-underline"
+							class="border-surface-400 text-surface-200 hover:border-primary-500 hover:text-primary-500 inline-flex w-full items-center justify-center border-2 px-4 py-2.5 text-xs font-black tracking-[0.18em] uppercase transition hover:no-underline pointer-coarse:min-h-11"
 						>
 							Manage Merch Store
 						</a>
