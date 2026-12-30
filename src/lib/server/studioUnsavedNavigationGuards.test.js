@@ -23,7 +23,8 @@ const STUDIO_FILES = [
 	'src/lib/components/ride/RideEditor.svelte',
 	'src/lib/components/groups/GroupNewsEditorForm.svelte',
 	'src/routes/groups/[slug]/manage/news/+page.svelte',
-	'src/lib/components/groups/GroupSocialManager.svelte'
+	'src/lib/components/groups/GroupSocialManager.svelte',
+	'src/lib/components/learn/LearnAuthoringForm.svelte'
 ];
 
 test('all guarded studio, profile, and dialog files compile cleanly for client and server targets', () => {
@@ -250,6 +251,45 @@ test('Social Media Studio tracks composer dirty state, guards closeComposerModal
 	assert.match(source, /window\.removeEventListener\('beforeunload',\s*warn\)/);
 });
 
+test('LearnAuthoringForm tracks dirty draft snapshots and wires createUnsavedNavigationGuard, UnsavedNavigationDialog, and cleaned-up beforeunload', () => {
+	const source = readRepoFile('src/lib/components/learn/LearnAuthoringForm.svelte');
+
+	assert.match(source, /import\s*\{[^}]*\bonMount\b[^}]*\}\s*from\s*'svelte'/);
+	assert.match(
+		source,
+		/import\s*\{[^}]*\bbeforeNavigate\b[^}]*\bgoto\b[^}]*\}\s*from\s*'\$app\/navigation'/
+	);
+	assert.match(
+		source,
+		/import\s*\{[^}]*\bcreateUnsavedNavigationGuard\b[^}]*\}\s*from\s*'#lib\/client\/navigation'/
+	);
+	assert.match(
+		source,
+		/import\s+UnsavedNavigationDialog\s+from\s+'#lib\/components\/ui\/UnsavedNavigationDialog\.svelte'/
+	);
+	assert.match(source, /let\s+titleValue\s*=\s*\$state\(/);
+	assert.match(source, /let\s+slugValue\s*=\s*\$state\(/);
+	assert.match(source, /bind:value=\{titleValue\}/);
+	assert.match(source, /bind:value=\{slugValue\}/);
+	assert.match(source, /let\s+savedDraftSnapshot\s*=\s*\$state\(/);
+	assert.match(
+		source,
+		/const\s+isDirty\s*=\s*\$derived\(\s*currentDraftSnapshot\s*!==\s*savedDraftSnapshot\s*\)/
+	);
+	assert.match(
+		source,
+		/createUnsavedNavigationGuard\(\{\s*isDirty:\s*\(\)\s*=>\s*isDirty\s*&&\s*!saving,/s
+	);
+	assert.match(
+		source,
+		/beforeNavigate\(\(navigation\)\s*=>\s*\{\s*unsavedNavigationGuard\.handleBeforeNavigate\(navigation\);/s
+	);
+	assert.match(source, /<UnsavedNavigationDialog[\s\S]*open=\{leaveConfirmOpen\}/);
+	assert.doesNotMatch(source, /\b(?:window|globalThis)\.confirm\b/);
+	assert.match(source, /window\.addEventListener\('beforeunload',\s*warn\)/);
+	assert.match(source, /window\.removeEventListener\('beforeunload',\s*warn\)/);
+});
+
 test('createUnsavedNavigationGuard cancels cross-studio navigation when dirty, resumes on confirm, and allows clean or shallow transitions', async () => {
 	const studioRoutes = [
 		{
@@ -271,6 +311,16 @@ test('createUnsavedNavigationGuard cancels cross-studio navigation when dirty, r
 			from: 'https://3fp.org/groups/tbag/manage/social',
 			to: 'https://3fp.org/groups/tbag/manage/presence',
 			expectedTarget: '/groups/tbag/manage/presence'
+		},
+		{
+			from: 'https://3fp.org/learn/new',
+			to: 'https://3fp.org/learn',
+			expectedTarget: '/learn'
+		},
+		{
+			from: 'https://3fp.org/learn/safe-passing-guide/edit',
+			to: 'https://3fp.org/learn/safe-passing-guide',
+			expectedTarget: '/learn/safe-passing-guide'
 		}
 	];
 

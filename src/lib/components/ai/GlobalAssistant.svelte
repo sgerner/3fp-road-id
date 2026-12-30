@@ -13,6 +13,7 @@
 	import IconUndo2 from '@lucide/svelte/icons/undo-2';
 	import { getAssistantContext } from '#lib/ai/assistantContext.svelte.js';
 	import { focusScrollTarget } from '#lib/client/focusTarget.js';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import { acquireDocumentScrollLock, restoreDialogFocus } from '#lib/components/ui/modalDialog.js';
 	import {
 		buildAssistantBaseStorageKey,
@@ -122,6 +123,11 @@
 	let inputTextareaEl = $state(null);
 	/** @type {HTMLButtonElement | null} */
 	let toggleButtonEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let clearButtonEl = $state(null);
+	let clearConfirmOpen = $state(false);
+	/** @type {HTMLElement | null} */
+	let clearConfirmReturnFocusEl = $state(null);
 	/** @type {HTMLElement | null} */
 	let previousFocusEl = $state(null);
 	let focusRestoreVersion = 0;
@@ -234,6 +240,7 @@
 		learnComposerAction = 'write';
 		statusBanner = null;
 		error = '';
+		clearConfirmOpen = false;
 		clearReplyAnnouncement();
 	});
 
@@ -315,6 +322,7 @@
 			statusBanner = null;
 			proposalStates = {};
 			activeTopicOverride = '';
+			clearConfirmOpen = false;
 		}
 		if (
 			storageKey &&
@@ -361,6 +369,7 @@
 
 	function closeAssistant({ restoreFocus = true } = {}) {
 		assistantContext.markClosed();
+		clearConfirmOpen = false;
 		releaseAssistantScrollLock();
 		if (!isOpen) {
 			if (!restoreFocus) focusRestoreVersion += 1;
@@ -387,6 +396,7 @@
 		assistantContext.selectMode(targetPreference);
 		ensureStorageHydrated();
 		syncSyntheticWelcome();
+		clearConfirmOpen = false;
 		error = '';
 		statusBanner = null;
 		clearReplyAnnouncement();
@@ -1588,8 +1598,19 @@
 		}
 	}
 
+	function openClearConfirm() {
+		if (sending || !hasUserMessage) return;
+		clearConfirmReturnFocusEl = clearButtonEl;
+		clearConfirmOpen = true;
+	}
+
+	function cancelClearConfirm() {
+		clearConfirmOpen = false;
+	}
+
 	function clearChat() {
 		if (sending) return;
+		if (!hasUserMessage) return;
 		messages = [buildWelcomeMessage(activeMode, activeModeMeta?.welcome)];
 		if (activeMode === 'discover') {
 			activeLocationHint = '';
@@ -1600,6 +1621,7 @@
 		proposalStates = {};
 		messageShownAt.clear();
 		saveMessages();
+		clearConfirmReturnFocusEl = inputTextareaEl;
 	}
 
 	onMount(() => {
@@ -1617,7 +1639,7 @@
 		hasMounted = true;
 
 		const onGlobalKeydown = (event) => {
-			if (!isOpen || event.key !== 'Escape') return;
+			if (!isOpen || clearConfirmOpen || event.key !== 'Escape') return;
 			event.preventDefault();
 			closeAssistant();
 		};
@@ -1658,6 +1680,7 @@
 				clearReplyAnnouncement();
 				proposalStates = {};
 				activeTopicOverride = '';
+				clearConfirmOpen = false;
 			}
 			loadMessagesFromStorage(key, mode, welcome, nextActor, baseKey, locKey);
 		});
@@ -1735,10 +1758,11 @@
 					</div>
 					<div class="flex shrink-0 items-center gap-2">
 						<button
+							bind:this={clearButtonEl}
 							type="button"
-							disabled={sending}
+							disabled={sending || !hasUserMessage}
 							class="border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 hover:bg-primary-500 hover:text-surface-950 inline-flex min-h-9 items-center justify-center rounded-none border-2 px-2.5 py-1.5 text-[11px] font-black tracking-wider uppercase transition-colors disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-							onclick={clearChat}
+							onclick={openClearConfirm}
 						>
 							Clear
 						</button>
@@ -2475,6 +2499,20 @@
 		{/if}
 	</button>
 </div>
+
+<ConfirmDialog
+	bind:open={clearConfirmOpen}
+	title="Clear assistant chat?"
+	description="This will erase the current conversation and its saved history in this browser."
+	warning="This action cannot be undone."
+	confirmLabel="Clear chat"
+	cancelLabel="Cancel"
+	tone="danger"
+	busy={sending}
+	returnFocusEl={clearConfirmReturnFocusEl}
+	onCancel={cancelClearConfirm}
+	onConfirm={clearChat}
+/>
 
 <style>
 	.assistant-lane-dialog,

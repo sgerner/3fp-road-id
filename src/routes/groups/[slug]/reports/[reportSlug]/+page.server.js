@@ -17,7 +17,9 @@ export const load = async ({ params }) => {
 		.eq('slug', params.reportSlug)
 		.eq('published', true)
 		.maybeSingle();
-	if (error) return { error: error.message };
-	if (!report) return { error: 'Report not found.' };
+	if (error || !report) {
+		const message = error?.message ?? 'Report not found.';
+		return group.is_published === true ? { group, error: message } : { error: message };
+	}
 	return { group, report: publicAccountingReport(report) };
 };

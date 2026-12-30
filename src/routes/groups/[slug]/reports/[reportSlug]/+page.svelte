@@ -104,29 +104,39 @@
 </svelte:head>
 
 <div class="mx-auto max-w-4xl space-y-6 px-4 py-8">
+	{#if data.group?.slug && data.group.is_published !== false}
+		<BreadcrumbNav class="flex items-center gap-2 text-sm">
+			<a
+				class="btn preset-tonal-surface btn-sm flex min-h-11 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all"
+				href="/groups/{data.group.slug}"
+			>
+				<IconArrowLeft class="h-3.5 w-3.5" />
+				Back to {data.group.name}
+			</a>
+		</BreadcrumbNav>
+	{:else if data.error}
+		<BreadcrumbNav class="flex items-center gap-2 text-sm">
+			<a
+				class="btn preset-tonal-surface btn-sm flex min-h-11 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all"
+				href="/groups"
+			>
+				<IconArrowLeft class="h-3.5 w-3.5" />
+				Browse groups
+			</a>
+		</BreadcrumbNav>
+	{/if}
+
 	{#if data.error}
 		<section
 			class="card border-error-500/30 bg-error-500/10 flex items-center gap-3 rounded-xl p-6"
 		>
 			<IconAlertCircle class="text-error-800 dark:text-error-400 h-6 w-6 shrink-0" />
-			<div>
-				<h3 class="text-error-800 dark:text-error-400 text-lg font-bold">Report Unavailable</h3>
+			<div role="alert">
+				<h1 class="text-error-800 dark:text-error-400 text-lg font-bold">Report Unavailable</h1>
 				<p class="mt-1 text-sm opacity-85">{data.error}</p>
 			</div>
 		</section>
 	{:else}
-		{#if data.group?.is_published !== false}
-			<BreadcrumbNav class="flex items-center gap-2 text-sm">
-				<a
-					class="btn preset-tonal-surface btn-sm flex min-h-11 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all"
-					href="/groups/{data.group.slug}"
-				>
-					<IconArrowLeft class="h-3.5 w-3.5" />
-					Back to {data.group.name}
-				</a>
-			</BreadcrumbNav>
-		{/if}
-
 		<header
 			class="card preset-tonal-surface border-surface-200-800/40 flex flex-col gap-4 rounded-xl border p-6 md:flex-row md:items-center md:justify-between"
 		>

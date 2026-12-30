@@ -187,7 +187,7 @@
 					<button
 						bind:this={studioTriggerEl}
 						type="button"
-						class="btn preset-tonal-surface focus-visible:outline-primary-500 gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
+						class="btn preset-tonal-surface gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[color:var(--control-border-focus)] focus-visible:outline-solid"
 						disabled={studioDisabled || loadingStudio}
 						onclick={openStudio}
 					>
@@ -243,7 +243,7 @@
 					<div class="cover-media-preview-actions">
 						<button
 							type="button"
-							class="btn btn-sm bg-surface-950/85 text-surface-50 hover:bg-error-500 hover:text-surface-950 focus-visible:outline-primary-500 gap-1.5 border border-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
+							class="btn btn-sm bg-surface-950/85 text-surface-50 hover:bg-error-500 hover:text-surface-950 gap-1.5 border border-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[color:var(--control-border-focus)] focus-visible:outline-solid"
 							onclick={onRemove}
 							disabled={uploading}
 						>
@@ -264,7 +264,7 @@
 					<input
 						id={altInputId}
 						type="text"
-						class="input focus-visible:outline-primary-500 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
+						class="input text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[color:var(--control-border-focus)] focus-visible:outline-solid"
 						maxlength={LEARN_ALT_TEXT_MAX_LENGTH}
 						placeholder="Describe the key visual subject for screen-reader users"
 						bind:value={imageAlt}
@@ -281,7 +281,7 @@
 				{#if onRemove}
 					<button
 						type="button"
-						class="btn btn-sm bg-surface-950 text-surface-50 hover:bg-error-500 hover:text-surface-950 focus-visible:outline-primary-500 gap-1.5 border border-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid"
+						class="btn btn-sm bg-surface-950 text-surface-50 hover:bg-error-500 hover:text-surface-950 gap-1.5 border border-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[color:var(--control-border-focus)] focus-visible:outline-solid"
 						onclick={onRemove}
 						disabled={uploading}
 					>
@@ -344,6 +344,7 @@
 		background: color-mix(in oklab, var(--color-surface-900) 65%, var(--color-surface-950));
 		color: var(--color-surface-50);
 		--color-primary-contrast-500: var(--color-surface-950);
+		--control-border-focus: var(--color-primary-500);
 	}
 
 	.cover-media-muted {
@@ -409,6 +410,10 @@
 		right: 0.625rem;
 		display: flex;
 		gap: 0.5rem;
+	}
+
+	.cover-media-preview-actions button:focus-visible {
+		box-shadow: 0 0 0 6px var(--color-surface-950);
 	}
 
 	.cover-media-field :global(.cover-media-dropzone) {

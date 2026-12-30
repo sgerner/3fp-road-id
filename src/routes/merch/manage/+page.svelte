@@ -1439,7 +1439,7 @@
 									</div>
 
 									<label
-										class="flex cursor-pointer items-center gap-3 text-sm font-bold select-none md:col-span-2"
+										class="flex cursor-pointer items-center gap-3 text-sm font-bold select-none md:col-span-2 pointer-coarse:min-h-11"
 									>
 										<input
 											id="printful_sync_enabled"
@@ -1794,7 +1794,9 @@
 												</div>
 
 												<div class="grid grid-cols-1 items-end gap-3 pb-1 sm:grid-cols-2">
-													<label class="flex cursor-pointer items-center gap-2.5 text-sm font-bold">
+													<label
+														class="flex cursor-pointer items-center gap-2.5 text-sm font-bold pointer-coarse:min-h-11"
+													>
 														<input
 															type="checkbox"
 															class="checkbox"
@@ -1804,7 +1806,9 @@
 														/>
 														<span>Requires address</span>
 													</label>
-													<label class="flex cursor-pointer items-center gap-2.5 text-sm font-bold">
+													<label
+														class="flex cursor-pointer items-center gap-2.5 text-sm font-bold pointer-coarse:min-h-11"
+													>
 														<input
 															type="checkbox"
 															class="checkbox"
@@ -2057,7 +2061,9 @@
 								</div>
 
 								<div class="flex items-end pb-1">
-									<label class="flex cursor-pointer items-center gap-2.5 text-sm font-bold">
+									<label
+										class="flex cursor-pointer items-center gap-2.5 text-sm font-bold pointer-coarse:min-h-11"
+									>
 										<input type="checkbox" class="checkbox" name="requires_address" value="1" />
 										<span>Requires shipping address</span>
 									</label>
@@ -3037,11 +3043,13 @@
 										href={productPreviewImage(selectedProduct)}
 										target="_blank"
 										rel="noopener noreferrer"
-										class="text-primary-500 font-bold uppercase"
+										class="text-primary-500 inline-flex items-center font-bold uppercase pointer-coarse:min-h-11"
 									>
 										Current image
 									</a>
-									<label class="ml-auto flex cursor-pointer items-center gap-2 font-bold">
+									<label
+										class="ml-auto flex cursor-pointer items-center gap-2 font-bold pointer-coarse:min-h-11"
+									>
 										<input type="checkbox" class="checkbox" name="clear_image" value="1" />
 										<span>Clear image</span>
 									</label>

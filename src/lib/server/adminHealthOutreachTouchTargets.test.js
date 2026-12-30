@@ -137,3 +137,106 @@ test('admin groups outreach logo and cover Edit buttons declare 44px coarse-poin
 		);
 	}
 });
+
+/**
+ * Extracts all `<label ...>...</label>` blocks whose inner content matches the given pattern.
+ *
+ * @param {string} source
+ * @param {RegExp} contentPattern
+ */
+function findLabelOpeningTags(source, contentPattern) {
+	const matches = [];
+	for (const match of source.matchAll(/<label\b[^>]*>[\s\S]*?<\/label>/g)) {
+		if (contentPattern.test(match[0])) {
+			const openingTag = match[0].match(/^<label\b[^>]*>/);
+			if (openingTag) {
+				matches.push(openingTag[0]);
+			}
+		}
+	}
+	return matches;
+}
+
+test('admin groups health Groups per page select expands to 44px height and avoids clipping on coarse pointers', () => {
+	const source = readRepoFile('src/routes/admin/groups/health/+page.svelte');
+
+	const pageSizeSelectTag = findOpeningTag(source, 'select', /aria-label="Groups per page"/);
+	assert.ok(pageSizeSelectTag, 'Expected Groups per page select');
+	const classes = extractClasses(pageSizeSelectTag);
+	for (const cls of ['h-8', 'w-28', 'py-0', 'text-xs']) {
+		assert.ok(classes.has(cls), `Groups per page select preserves compact desktop class ${cls}`);
+	}
+	for (const cls of [
+		'pointer-coarse:h-auto',
+		'pointer-coarse:min-h-11',
+		'pointer-coarse:w-auto',
+		'pointer-coarse:min-w-36',
+		'pointer-coarse:py-2'
+	]) {
+		assert.ok(classes.has(cls), `Groups per page select must include ${cls}`);
+	}
+});
+
+test('admin workspace password-reset checkbox labels declare 44px coarse-pointer targets', () => {
+	const source = readRepoFile('src/routes/admin/workspace/+page.svelte');
+
+	const labelTags = findLabelOpeningTags(source, /name="changePasswordAtNextLogin"/);
+	assert.equal(labelTags.length, 2, 'Expected both Create User and Reset Password checkbox labels');
+	for (const labelTag of labelTags) {
+		const classes = extractClasses(labelTag);
+		assert.ok(
+			classes.has('pointer-coarse:min-h-11'),
+			`Workspace password-reset checkbox label must include pointer-coarse:min-h-11: ${labelTag}`
+		);
+	}
+});
+
+test('merch management checkbox labels and Current image link declare 44px coarse-pointer targets', () => {
+	const source = readRepoFile('src/routes/merch/manage/+page.svelte');
+
+	const expectedLabels = [
+		{ name: 'Printful sync checkbox', pattern: /name="printful_sync_enabled"/, count: 1 },
+		{
+			name: 'shipping method requires_address checkboxes',
+			pattern: /name="requires_address"/,
+			count: 2
+		},
+		{ name: 'shipping method is_active checkbox', pattern: /name="is_active"/, count: 1 },
+		{ name: 'Clear image checkbox', pattern: /name="clear_image"/, count: 1 }
+	];
+
+	for (const { name, pattern, count } of expectedLabels) {
+		const labelTags = findLabelOpeningTags(source, pattern);
+		assert.equal(labelTags.length, count, `Expected ${count} ${name} label(s)`);
+		for (const labelTag of labelTags) {
+			const classes = extractClasses(labelTag);
+			assert.ok(
+				classes.has('pointer-coarse:min-h-11'),
+				`${name} label must include pointer-coarse:min-h-11: ${labelTag}`
+			);
+		}
+	}
+
+	const currentImageLinkTag = findOpeningTag(
+		source,
+		'a',
+		/href=\{productPreviewImage\(selectedProduct\)\}/
+	);
+	assert.ok(currentImageLinkTag, 'Expected Current image anchor');
+	const linkClasses = extractClasses(currentImageLinkTag);
+	for (const cls of ['inline-flex', 'items-center', 'pointer-coarse:min-h-11']) {
+		assert.ok(linkClasses.has(cls), `Current image anchor must include ${cls}`);
+	}
+});
+
+test('merch storefront Manage Merch Store link declares 44px coarse-pointer target', () => {
+	const source = readRepoFile('src/routes/merch/+page.svelte');
+
+	const manageLinkTag = findOpeningTag(source, 'a', /href="\/merch\/manage"/);
+	assert.ok(manageLinkTag, 'Expected Manage Merch Store anchor');
+	const classes = extractClasses(manageLinkTag);
+	assert.ok(
+		classes.has('pointer-coarse:min-h-11'),
+		'Manage Merch Store anchor must include pointer-coarse:min-h-11'
+	);
+});

@@ -287,7 +287,7 @@
 								</div>
 								<a
 									href={bucketHref(bucket.slug)}
-									class="text-primary-500 hover:text-surface-50 inline-flex items-center gap-1.5 text-xs font-black tracking-[0.16em] uppercase hover:no-underline"
+									class="text-primary-500 hover:text-surface-50 inline-flex items-center gap-1.5 text-xs font-black tracking-[0.16em] uppercase hover:no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 								>
 									<span>View all<span class="sr-only"> {bucket.label.toLowerCase()}</span></span>
 									<IconArrowRight class="h-3.5 w-3.5" aria-hidden="true" />

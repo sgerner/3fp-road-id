@@ -706,3 +706,233 @@ test('GlobalAssistant exposes disclosure semantics, live regions during loading 
 		await context.close();
 	}
 });
+
+test('GlobalAssistant disables Clear when empty, gates clearing behind ConfirmDialog with Escape isolation, and restores focus', async (t) => {
+	assert.ok(sharedHarness, 'Expected sharedHarness to be initialized');
+	const browser = await sharedHarness.getBrowser(t);
+	if (!browser) return;
+	const saveScreenshots = process.env.SAVE_SCREENSHOTS === '1';
+
+	const { context, page, pageErrors } = await openLayoutPage(browser);
+
+	await context.route('**/api/ai/assistant', async (route) => {
+		await route.fulfill({
+			status: 200,
+			contentType: 'application/json',
+			body: JSON.stringify({
+				reply: 'Tempe Tuesday Roll departs at 6:30 PM from Kiwanis Park.',
+				recommendations: [],
+				navigationTarget: null,
+				followUpQuestion: null
+			})
+		});
+	});
+
+	/**
+	 * Reads persisted assistant message entries from window.localStorage.
+	 * @returns {Promise<Array<{ role?: string, synthetic?: boolean, content?: string }>>}
+	 */
+	const readPersistedMessages = () =>
+		page.evaluate(() => {
+			for (let i = 0; i < window.localStorage.length; i += 1) {
+				const key = window.localStorage.key(i);
+				if (!key || !key.includes('assistant')) continue;
+				const raw = window.localStorage.getItem(key);
+				if (!raw || !raw.trim().startsWith('[')) continue;
+				try {
+					const parsed = JSON.parse(raw);
+					if (Array.isArray(parsed)) return parsed;
+				} catch {
+					// ignore non-JSON keys
+				}
+			}
+			return [];
+		});
+
+	try {
+		const trigger = page.locator('header .assistant-lane-root > button');
+		await trigger.click();
+		await page.waitForSelector('#global-assistant-dialog');
+
+		const assistantDialog = page.locator('#global-assistant-dialog');
+		const clearButton = assistantDialog.getByRole('button', { name: 'Clear', exact: true });
+		const textarea = page.locator('#assistant-message-input');
+		const confirmDialog = page.locator('dialog.confirm-dialog[open]');
+
+		// 1. Before any user turn, Clear is disabled
+		assert.equal(await clearButton.isDisabled(), true, 'Clear must be disabled on an empty thread');
+
+		if (saveScreenshots) {
+			await page.screenshot({ path: '/tmp/assistant-clear-disabled.png' });
+		}
+
+		// 2. After a user turn completes, Clear is enabled and localStorage holds the user message
+		await textarea.fill('Find rides near Tempe, AZ');
+		await page.getByRole('button', { name: 'Send message' }).click();
+		await page.waitForFunction(() =>
+			Boolean(
+				document
+					.querySelector(
+						'#global-assistant-dialog [role="region"][aria-label="Assistant conversation"]'
+					)
+					?.textContent?.includes('Tempe Tuesday Roll departs at 6:30 PM')
+			)
+		);
+
+		assert.equal(
+			await clearButton.isDisabled(),
+			false,
+			'Clear must be enabled after a user message exists'
+		);
+		const storedBeforeClear = await readPersistedMessages();
+		assert.equal(
+			storedBeforeClear.some(
+				(entry) => entry.role === 'user' && entry.content === 'Find rides near Tempe, AZ'
+			),
+			true,
+			'Expected persisted user message in localStorage before Clear'
+		);
+
+		// 3. Clicking Clear opens danger ConfirmDialog without clearing messages or localStorage
+		await clearButton.click();
+		await confirmDialog.waitFor();
+		assert.equal(
+			await confirmDialog.locator('.confirm-dialog__warning--danger').count(),
+			1,
+			'Clear confirmation dialog should use danger tone'
+		);
+		const dialogCopy = (await confirmDialog.textContent()) || '';
+		assert.match(dialogCopy, /Clear assistant chat\?/);
+		assert.match(dialogCopy, /saved history/i);
+		await page.waitForFunction(
+			() => document.activeElement?.textContent?.trim() === 'Cancel',
+			null,
+			{ timeout: 5_000 }
+		);
+
+		if (saveScreenshots) {
+			await page.screenshot({ path: '/tmp/assistant-clear-confirm-dialog.png' });
+		}
+
+		assert.equal(
+			(await readPersistedMessages()).some(
+				(entry) => entry.role === 'user' && entry.content === 'Find rides near Tempe, AZ'
+			),
+			true,
+			'Opening ConfirmDialog must not clear localStorage'
+		);
+
+		// 4. Escape closes only ConfirmDialog, keeps assistant open & scroll-locked, restores focus to Clear
+		await page.keyboard.press('Escape');
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal(
+			await assistantDialog.isVisible(),
+			true,
+			'Escape on ConfirmDialog must keep GlobalAssistant open'
+		);
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'hidden',
+			'Dismissing ConfirmDialog must preserve GlobalAssistant scroll lock'
+		);
+		assert.equal(
+			(await readPersistedMessages()).some(
+				(entry) => entry.role === 'user' && entry.content === 'Find rides near Tempe, AZ'
+			),
+			true,
+			'Dismissing ConfirmDialog via Escape must preserve localStorage'
+		);
+		await page.waitForFunction(
+			() => document.activeElement?.textContent?.trim() === 'Clear',
+			null,
+			{ timeout: 5_000 }
+		);
+
+		// 5. Clicking Cancel also preserves messages/localStorage and restores focus to Clear
+		await clearButton.click();
+		await confirmDialog.waitFor();
+		await confirmDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal(await assistantDialog.isVisible(), true);
+		assert.equal(
+			(await readPersistedMessages()).some(
+				(entry) => entry.role === 'user' && entry.content === 'Find rides near Tempe, AZ'
+			),
+			true,
+			'Canceling ConfirmDialog must preserve localStorage'
+		);
+		await page.waitForFunction(
+			() => document.activeElement?.textContent?.trim() === 'Clear',
+			null,
+			{ timeout: 5_000 }
+		);
+
+		// 6. Confirming Clear wipes messages + localStorage, disables Clear, and moves focus to composer
+		await clearButton.click();
+		await confirmDialog.waitFor();
+		await confirmDialog.getByRole('button', { name: 'Clear chat', exact: true }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+
+		assert.equal(
+			await assistantDialog.isVisible(),
+			true,
+			'Confirming Clear must keep GlobalAssistant open'
+		);
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'hidden',
+			'Confirming Clear must preserve GlobalAssistant scroll lock'
+		);
+		assert.equal(
+			await clearButton.isDisabled(),
+			true,
+			'Clear must become disabled again after clearing the thread'
+		);
+		assert.equal(
+			await assistantDialog.locator('[data-message-role="user"]').count(),
+			0,
+			'User messages should be removed from the conversation after confirming Clear'
+		);
+
+		const storedAfterClear = await readPersistedMessages();
+		assert.equal(
+			storedAfterClear.some((entry) => entry.role === 'user' && !entry.synthetic),
+			false,
+			'Confirming Clear must overwrite localStorage with no user messages'
+		);
+
+		await page.waitForFunction(
+			() => document.activeElement?.id === 'assistant-message-input',
+			null,
+			{
+				timeout: 5_000
+			}
+		);
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.id),
+			'assistant-message-input',
+			'Focus must move to #assistant-message-input after confirming Clear'
+		);
+
+		// 7. Escape now closes the assistant dialog and releases the scroll lock
+		await page.keyboard.press('Escape');
+		await page.waitForSelector('#global-assistant-dialog', { state: 'detached' });
+		assert.equal(
+			await page.evaluate(() => document.documentElement.style.overflow),
+			'',
+			'Closing GlobalAssistant must release document scroll lock'
+		);
+		assert.equal(
+			await page.evaluate(
+				() =>
+					document.activeElement === document.querySelector('header .assistant-lane-root > button')
+			),
+			true,
+			'Closing GlobalAssistant via Escape must restore focus to the trigger'
+		);
+
+		assert.deepEqual(pageErrors, []);
+	} finally {
+		await context.close();
+	}
+});

@@ -93,7 +93,8 @@
 	}
 
 	.responsive-table-scroll:focus-visible {
-		outline: 2px solid var(--color-primary-500);
+		outline: 2px solid
+			var(--control-border-focus, light-dark(var(--color-surface-950), var(--color-primary-500)));
 		outline-offset: 2px;
 	}
 

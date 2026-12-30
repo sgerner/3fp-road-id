@@ -207,3 +207,44 @@ test('ShareButton preview eyebrow uses text-surface-700-300 without opacity-50 a
 		assert.ok(ratio >= 4.5, `${pair.label} contrast ${ratio.toFixed(2)}:1 is below required 4.5:1`);
 	}
 });
+
+test('ShareButton trigger and primary buttons on bg-primary-500 heroes keep dark border with >= 3.0:1 contrast', () => {
+	const themeCss = readRepoFile('src/3fp.css');
+	const appCss = readRepoFile('src/app.css');
+	const shareButton = readRepoFile('src/lib/components/ui/ShareButton.svelte');
+	const tokens = parseThemeLinearRgb(themeCss);
+
+	/**
+	 * @param {string} name
+	 */
+	const color = (name) => {
+		const value = tokens[name];
+		assert.ok(value, `Missing color token --color-${name} in src/3fp.css`);
+		return value;
+	};
+
+	// Verify ShareButton trigger button applies border-surface-950 alongside preset-tonal-primary and 44px touch floors
+	const triggerMatch = shareButton.match(
+		/<button\s+type="button"\s+class="([^"]*)"[^>]*aria-haspopup="dialog"/s
+	);
+	assert.ok(triggerMatch, 'Expected ShareButton trigger <button> in ShareButton.svelte');
+	const triggerClasses = triggerMatch[1];
+	assert.match(triggerClasses, /\bbtn\b/);
+	assert.match(triggerClasses, /\bpreset-tonal-primary\b/);
+	assert.match(triggerClasses, /\bborder-surface-950\b/);
+	assert.match(triggerClasses, /\bmin-h-11\b/);
+	assert.match(triggerClasses, /\bmin-w-11\b/);
+
+	// Verify src/app.css pins primary buttons inside .bg-primary-500 heroes to --color-surface-950
+	assert.match(
+		appCss,
+		/\.app-shell\s+main\s+\.bg-primary-500\s+:where\(\s*\.btn\[class\*='preset-filled-primary'\],\s*\.btn\[class\*='preset-tonal-primary'\]\s*\)\s*\{[^}]*border-color:\s*var\(--color-surface-950\);/s
+	);
+
+	// Verify WCAG 2.1 SC 1.4.11 (>= 3.0:1) between --color-surface-950 border and --color-primary-500 hero/fill
+	const ratio = contrastRatio(color('surface-950'), color('primary-500'));
+	assert.ok(
+		ratio >= 3.0,
+		`Primary-hero button border contrast ${ratio.toFixed(2)}:1 is below required 3.0:1`
+	);
+});

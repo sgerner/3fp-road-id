@@ -7,6 +7,7 @@
 	import { focusScrollTarget } from '#lib/client/focusTarget.js';
 	import { syncScrollableRegion } from '#lib/client/scrollableRegion.js';
 	import ActionSelectForm from '#lib/components/ui/ActionSelectForm.svelte';
+	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
 	import CampaignPlanner from '#lib/components/safety-report/CampaignPlanner.svelte';
 	import EncounterLab from '#lib/components/safety-report/EncounterLab.svelte';
 	import DesignGallery from '#lib/components/safety-report/DesignGallery.svelte';
@@ -89,6 +90,9 @@
 	);
 	let query = $state('');
 	let searchOpen = $state(false);
+	/** @type {HTMLInputElement | undefined} */
+	let searchInputEl;
+	let suppressSearchOpenOnFocus = false;
 	let currentChapterTopic = $state('');
 	let originChapterId = $state('');
 	const activeChapterId = $derived(
@@ -121,21 +125,41 @@
 			(item) => item.campaign === activeExampleLink.campaign && item.kind === 'poster'
 		)
 	);
-	let pretestCopied = $state(false);
-	async function copyPretest() {
-		const text = [
+	function formatPretestQuestions() {
+		return [
 			'Show the draft to a few people from your audience. Ask:',
 			...report.quickGuide.questions.map((question, index) => `${index + 1}. ${question}`),
 			'',
 			report.quickGuide.test_tip
 		].join('\n');
+	}
+
+	async function closeSearchResults({ restoreFocus = true } = {}) {
+		searchOpen = false;
+		if (!restoreFocus) return;
+		suppressSearchOpenOnFocus = true;
+		await tick();
 		try {
-			await navigator.clipboard.writeText(text);
-			pretestCopied = true;
-			setTimeout(() => (pretestCopied = false), 2000);
-		} catch {
-			/* Clipboard unavailable; the questions stay visible on the page. */
+			searchInputEl?.focus();
+		} finally {
+			suppressSearchOpenOnFocus = false;
 		}
+	}
+
+	async function clearSearch() {
+		query = '';
+		searchOpen = false;
+		suppressSearchOpenOnFocus = false;
+		await tick();
+		searchInputEl?.focus();
+	}
+
+	/** @param {KeyboardEvent} event */
+	function handleSearchKeydown(event) {
+		if (event.key !== 'Escape' || !searchOpen || !query.trim()) return;
+		event.preventDefault();
+		event.stopPropagation();
+		void closeSearchResults();
 	}
 	let isPrinting = $state(false);
 	let modeBarHeight = $state(59);
@@ -819,32 +843,34 @@
 				</div>
 			</div>
 
-			<div class="report-search" role="search" aria-label="Search the safety report">
+			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+			<div
+				class="report-search"
+				role="search"
+				aria-label="Search the safety report"
+				onkeydown={handleSearchKeydown}
+			>
 				<label for="report-search">Search chapters, templates, and all 68 studies</label>
 				<div class="search-line">
 					<span aria-hidden="true">⌕</span>
 					<input
 						id="report-search"
 						type="search"
+						bind:this={searchInputEl}
 						bind:value={query}
 						oninput={() => (searchOpen = true)}
 						onfocus={() => {
+							if (suppressSearchOpenOnFocus) {
+								suppressSearchOpenOnFocus = false;
+								return;
+							}
 							if (query.trim()) searchOpen = true;
-						}}
-						onkeydown={(event) => {
-							if (event.key === 'Escape') searchOpen = false;
 						}}
 						placeholder="Try “passing”, “dooring”, “R42”, or “lights”"
 						aria-describedby="search-hint"
 					/>
 					{#if query}
-						<button
-							type="button"
-							onclick={() => {
-								query = '';
-								searchOpen = false;
-							}}>Clear</button
-						>
+						<button type="button" onclick={() => void clearSearch()}>Clear</button>
 					{/if}
 				</div>
 				<p id="search-hint">
@@ -871,7 +897,7 @@
 					<div class="search-results">
 						<div class="search-results-bar">
 							<p>{searchStatusMessage}</p>
-							<button type="button" onclick={() => (searchOpen = false)}>Hide results</button>
+							<button type="button" onclick={() => void closeSearchResults()}>Hide results</button>
 						</div>
 						{#each results as result (result.id)}
 							<button
@@ -1017,9 +1043,16 @@
 					<p>{report.quickGuide.test_tip}</p>
 				</div>
 				<div class="pretest-actions">
-					<button type="button" class="primary-link" onclick={copyPretest}
-						>{pretestCopied ? 'Copied ✓' : 'Copy these questions'}</button
-					>
+					<CopyStatusButton
+						value={formatPretestQuestions}
+						class="primary-link"
+						label="Copy these questions"
+						copiedLabel="Copied ✓"
+						errorLabel="Copy failed"
+						showIcon={false}
+						successMessage="Pre-test questions copied to clipboard."
+						errorMessage="Unable to copy pre-test questions to clipboard."
+					/>
 					<a
 						class="secondary-mode-link"
 						href={report.meta.quickPdfUrl}
@@ -1276,7 +1309,8 @@
 	.report-page button:focus-visible,
 	.report-page summary:focus-visible,
 	.report-page input:focus-visible,
-	.report-page :global([tabindex='-1']:focus-visible) {
+	.report-page :global([tabindex='-1']:focus-visible),
+	.pretest-actions :global(button:focus-visible) {
 		outline: 3px solid var(--pink);
 		outline-offset: 3px;
 	}
@@ -1899,7 +1933,8 @@
 		align-items: flex-start;
 	}
 
-	.primary-link {
+	.primary-link,
+	.pretest-actions :global(.primary-link) {
 		display: inline-flex;
 		align-items: center;
 		min-height: 44px;
@@ -1914,7 +1949,8 @@
 		cursor: pointer;
 	}
 
-	.primary-link:hover {
+	.primary-link:hover,
+	.pretest-actions :global(.primary-link:hover) {
 		background: var(--report-paper);
 		color: var(--ink);
 	}

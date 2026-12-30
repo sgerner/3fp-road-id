@@ -712,7 +712,7 @@
 							</label>
 
 							<label
-								class="flex cursor-pointer items-center gap-3 text-sm font-bold select-none sm:col-span-2"
+								class="flex cursor-pointer items-center gap-3 text-sm font-bold select-none sm:col-span-2 pointer-coarse:min-h-11"
 							>
 								<input type="checkbox" name="changePasswordAtNextLogin" class="checkbox" checked />
 								<span>Force password change at next login</span>
@@ -917,7 +917,9 @@
 									})}
 								</div>
 
-								<label class="flex cursor-pointer items-center gap-3 text-sm font-bold select-none">
+								<label
+									class="flex cursor-pointer items-center gap-3 text-sm font-bold select-none pointer-coarse:min-h-11"
+								>
 									<input
 										type="checkbox"
 										name="changePasswordAtNextLogin"
