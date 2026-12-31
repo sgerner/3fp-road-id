@@ -60,7 +60,9 @@
 	 *   hostNotificationSettings?: { register?: boolean, cancel?: boolean } | null,
 	 *   onHostNotificationChange?: any,
 	 *   hostNotificationSaving?: boolean,
-	 *   hostNotificationDisabled?: boolean
+	 *   hostNotificationDisabled?: boolean,
+	 *   onImmediateDraftDirtyChange?: ((dirty: boolean) => void) | null,
+	 *   manageBeforeUnload?: boolean
 	 * }}
 	 */
 	let {
@@ -97,7 +99,9 @@
 		hostNotificationSettings = { register: true, cancel: true },
 		onHostNotificationChange = () => {},
 		hostNotificationSaving = false,
-		hostNotificationDisabled = false
+		hostNotificationDisabled = false,
+		onImmediateDraftDirtyChange = null,
+		manageBeforeUnload = true
 	} = $props();
 
 	let targetStatuses = $state(['approved']);
@@ -781,6 +785,10 @@
 	);
 	const warnBeforeUnload = $derived(immediateDraftDirty);
 
+	$effect(() => {
+		onImmediateDraftDirtyChange?.(immediateDraftDirty);
+	});
+
 	function makePreviewHtmlNonInteractive(html) {
 		if (typeof html !== 'string' || !html) return '';
 		return html.replace(/<a\b([^>]*)>/gi, (_match, attrs) => {
@@ -790,23 +798,21 @@
 	}
 
 	onMount(() => {
+		if (!manageBeforeUnload || typeof window === 'undefined') return;
 		const handleBeforeUnload = (event) => {
 			if (!warnBeforeUnload) return;
 			event.preventDefault();
 			event.returnValue = BEFORE_UNLOAD_MESSAGE;
 			return BEFORE_UNLOAD_MESSAGE;
 		};
-		if (typeof window !== 'undefined') {
-			window.addEventListener('beforeunload', handleBeforeUnload);
-		}
+		window.addEventListener('beforeunload', handleBeforeUnload);
 		return () => {
-			if (typeof window !== 'undefined') {
-				window.removeEventListener('beforeunload', handleBeforeUnload);
-			}
+			window.removeEventListener('beforeunload', handleBeforeUnload);
 		};
 	});
 
 	onDestroy(() => {
+		onImmediateDraftDirtyChange?.(false);
 		composeImmediateWithAi.cancelAll?.();
 	});
 </script>

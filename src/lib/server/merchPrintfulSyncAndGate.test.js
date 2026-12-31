@@ -1113,7 +1113,8 @@ test('browser UI: /merch, /merch/checkout, and /merch/manage gate Printful pause
 		resolve: {
 			alias: {
 				'#lib': path.resolve(rootDir, 'src/lib'),
-				'$app/forms': 'virtual:app-forms'
+				'$app/forms': 'virtual:app-forms',
+				'$app/navigation': 'virtual:app-navigation'
 			}
 		},
 		optimizeDeps: {
@@ -1131,6 +1132,7 @@ test('browser UI: /merch, /merch/checkout, and /merch/manage gate Printful pause
 				resolveId(id) {
 					if (
 						id === 'virtual:app-forms' ||
+						id === 'virtual:app-navigation' ||
 						id === 'virtual:mount-merch' ||
 						id === 'virtual:mount-checkout' ||
 						id === 'virtual:mount-manage'
@@ -1142,6 +1144,19 @@ test('browser UI: /merch, /merch/checkout, and /merch/manage gate Printful pause
 				load(id) {
 					if (id === '\0virtual:app-forms') {
 						return `export function enhance() { return { destroy() {} }; }`;
+					}
+					if (id === '\0virtual:app-navigation') {
+						return `
+							export async function goto() {}
+							export function afterNavigate() {}
+							export function beforeNavigate() {}
+							export function onNavigate() {}
+							export function replaceState() {}
+							export function pushState() {}
+							export async function invalidate() {}
+							export async function invalidateAll() {}
+							export async function refreshAll() {}
+						`;
 					}
 					if (id === '\0virtual:mount-merch') {
 						return `

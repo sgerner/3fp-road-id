@@ -2677,12 +2677,12 @@ test('membership page resets custom contribution inputs upon activation and uses
 
 	assert.doesNotMatch(
 		svelteSource,
-		/from ['"]\$app\/navigation['"]/,
-		'+page.svelte should import navigation helpers from #lib/client/navigation'
+		/import\s*\{[^}]*\b(?:refreshAll|invalidateAll|replaceState)\b[^}]*\}\s*from\s*['"]\$app\/navigation['"]/,
+		'+page.svelte should import refreshPageData/replaceShallowState helpers from #lib/client/navigation'
 	);
 	assert.match(
 		svelteSource,
-		/import\s*\{\s*refreshPageData,\s*replaceShallowState\s*\}\s*from\s*['"]#lib\/client\/navigation['"]/
+		/import\s*\{[^}]*\brefreshPageData\b[^}]*\breplaceShallowState\b[^}]*\}\s*from\s*['"]#lib\/client\/navigation['"]/
 	);
 	assert.match(svelteSource, /function syncActivatedMembershipState\(/);
 	assert.match(svelteSource, /customMonthlyInput\s*=\s*['"]['"]/);

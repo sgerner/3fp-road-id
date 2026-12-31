@@ -1062,7 +1062,7 @@
 				<!-- Manual fulfillment -->
 				{#if hasManualItems}
 					<section
-						class="flex flex-col gap-6 px-6 py-10 sm:px-10 lg:px-14"
+						class="flex flex-col gap-6 px-6 py-10 [color-scheme:dark] sm:px-10 lg:px-14"
 						aria-labelledby="step-fulfillment"
 					>
 						<div class="flex items-start gap-4">

@@ -155,11 +155,8 @@
 {:else}
 	<div class="flex flex-col gap-4">
 		{#if smsState.mode === 'unsubscribed'}
-			<div
-				class={`${statusStripeClass} flex flex-col gap-1 border-l-4 py-1 pl-4 text-sm`}
-				role="status"
-			>
-				<div class="font-black uppercase">SMS opted out via STOP</div>
+			<div class={`${statusStripeClass} flex flex-col gap-1 border-l-4 py-1 pl-4 text-sm`}>
+				<div class="font-black uppercase" role="status">SMS opted out via STOP</div>
 				<p class="m-0 text-xs leading-relaxed opacity-90">
 					Reply START from your mobile phone or re-check consent below to resume text alerts, or
 					manage categories in your <a class={linkClass} href="/profile#sms">Profile</a>.

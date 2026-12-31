@@ -1,7 +1,12 @@
 <script>
 	import { loadStripe } from '@stripe/stripe-js';
-	import { tick, untrack } from 'svelte';
-	import { refreshPageData, replaceShallowState } from '#lib/client/navigation';
+	import { onMount, tick, untrack } from 'svelte';
+	import { beforeNavigate, goto } from '$app/navigation';
+	import {
+		createUnsavedNavigationGuard,
+		refreshPageData,
+		replaceShallowState
+	} from '#lib/client/navigation';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconFlag from '@lucide/svelte/icons/flag';
 	import IconUsers from '@lucide/svelte/icons/users';
@@ -30,6 +35,7 @@
 	import AutoLinkText from '#lib/components/ui/AutoLinkText.svelte';
 	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import PageTitle from '#lib/components/ui/PageTitle.svelte';
+	import UnsavedNavigationDialog from '#lib/components/ui/UnsavedNavigationDialog.svelte';
 	import {
 		buildMembershipReturnPath,
 		canAutoJoinFreeMembershipTier,
@@ -574,6 +580,7 @@
 
 	function applyHandoffState(prefill) {
 		if (!tiers.length) return;
+		const wasDirty = serializeMembershipDraftSnapshot() !== savedDraftSnapshot;
 		const tierMatch = !isApplicationTierLocked
 			? tiers.find((tier) => tier.id === prefill.tier) || null
 			: null;
@@ -611,6 +618,9 @@
 				customAnnualInput = '';
 			}
 		}
+		if (!wasDirty) {
+			markMembershipDraftClean();
+		}
 	}
 
 	function stripTransientHandoffQueryParams({ stripAutoJoin = false } = {}) {
@@ -645,11 +655,15 @@
 		if (appliedServerHandoffKey === nextServerKey) return;
 		appliedServerHandoffKey = nextServerKey;
 		untrack(() => {
+			const wasDirty = serializeMembershipDraftSnapshot() !== savedDraftSnapshot;
 			memberProfile = {
 				full_name: serverRestored.full_name || memberProfile.full_name,
 				email: serverRestored.email || memberProfile.email,
 				phone: serverRestored.phone || memberProfile.phone
 			};
+			if (!wasDirty) {
+				markMembershipDraftClean();
+			}
 		});
 	});
 
@@ -687,7 +701,11 @@
 				mergedProfile.email !== memberProfile.email ||
 				mergedProfile.phone !== memberProfile.phone
 			) {
+				const wasDirty = serializeMembershipDraftSnapshot() !== savedDraftSnapshot;
 				memberProfile = mergedProfile;
+				if (!wasDirty) {
+					markMembershipDraftClean();
+				}
 			}
 
 			const currentSearch =
@@ -781,7 +799,11 @@
 				changed = true;
 			}
 			if (changed) {
+				const wasDirty = serializeMembershipDraftSnapshot() !== savedDraftSnapshot;
 				memberProfile = next;
+				if (!wasDirty) {
+					markMembershipDraftClean();
+				}
 			}
 		});
 	});
@@ -933,6 +955,7 @@
 		if (target?.interval_unit === 'year' || target?.interval_unit === 'month') {
 			selectedBillingInterval = target.interval_unit;
 		}
+		markMembershipDraftClean();
 	}
 
 	function resetRedirectCheckoutBlock() {
@@ -1307,8 +1330,10 @@
 			if (createdApplication) {
 				submittedApplication = createdApplication;
 			}
+			markMembershipDraftClean();
 			setFeedback('Application submitted. You will receive an update after review.');
 			await refreshPageData();
+			markMembershipDraftClean();
 		} catch (applyError) {
 			setFeedback('', applyError?.message || 'Unable to submit application.');
 		} finally {
@@ -1540,6 +1565,7 @@
 					magicLinkSucceeded = true;
 					magicLinkSentEmail = handoffResult.email;
 					guestHoneypot = '';
+					markMembershipDraftClean();
 					setFeedback();
 				}
 			});
@@ -1668,6 +1694,7 @@
 				})
 			});
 			setFeedback('Tier change requested. It will apply at your next renewal.');
+			bypassNavigationGuard = true;
 			setTimeout(() => window.location.reload(), 700);
 		} catch (requestError) {
 			if (requestError?.status === 409) {
@@ -1711,6 +1738,7 @@
 					? 'Your membership has been cancelled.'
 					: 'Your membership cancellation has been scheduled.'
 			);
+			bypassNavigationGuard = true;
 			setTimeout(() => window.location.reload(), 700);
 		} catch (cancelError) {
 			setFeedback('', cancelError?.message || 'Unable to cancel membership right now.');
@@ -1732,6 +1760,7 @@
 				})
 			});
 			setFeedback('Your membership will continue after this billing period.');
+			bypassNavigationGuard = true;
 			setTimeout(() => window.location.reload(), 700);
 		} catch (renewError) {
 			setFeedback('', renewError?.message || 'Unable to renew membership right now.');
@@ -1912,6 +1941,72 @@
 			return currentMembership ? 'Active membership' : 'Membership not yet available';
 		}
 		return `${tiers.length} tier${tiers.length === 1 ? '' : 's'}`;
+	});
+
+	let leaveConfirmOpen = $state(false);
+	let bypassNavigationGuard = $state(false);
+
+	function serializeMembershipDraftSnapshot() {
+		const normalizedAnswers = Object.keys(answers)
+			.sort()
+			.reduce((acc, key) => {
+				const value = answers[key];
+				if (Array.isArray(value)) {
+					const sorted = [...value].map((entry) => String(entry)).sort();
+					if (sorted.length > 0) acc[key] = sorted;
+				} else if (typeof value === 'boolean') {
+					if (value) acc[key] = true;
+				} else if (value !== null && value !== undefined && String(value) !== '') {
+					acc[key] = String(value);
+				}
+				return acc;
+			}, /** @type {Record<string, any>} */ ({}));
+
+		return JSON.stringify({
+			selectedTierId: String(selectedTierId || ''),
+			selectedBillingInterval: String(selectedBillingInterval || ''),
+			full_name: String(memberProfile.full_name || ''),
+			email: String(memberProfile.email || ''),
+			phone: String(memberProfile.phone || ''),
+			customMonthlyInput: String(customMonthlyInput || ''),
+			customAnnualInput: String(customAnnualInput || ''),
+			answers: normalizedAnswers
+		});
+	}
+
+	let savedDraftSnapshot = $state(untrack(() => serializeMembershipDraftSnapshot()));
+
+	function markMembershipDraftClean() {
+		savedDraftSnapshot = serializeMembershipDraftSnapshot();
+	}
+
+	const isDraftDirty = $derived(
+		Boolean(hasJoinableProgram) &&
+			!bypassNavigationGuard &&
+			serializeMembershipDraftSnapshot() !== savedDraftSnapshot
+	);
+
+	const unsavedNavigationGuard = createUnsavedNavigationGuard({
+		isDirty: () => isDraftDirty && !busy && !guestMagicLinkBusy && !memberActionBusy,
+		navigate: (target) => goto(target),
+		onOpenChange: (open) => {
+			leaveConfirmOpen = open;
+		}
+	});
+
+	beforeNavigate((navigation) => {
+		unsavedNavigationGuard.handleBeforeNavigate(navigation);
+	});
+
+	onMount(() => {
+		/** @param {BeforeUnloadEvent} event */
+		const warn = (event) => {
+			if (!isDraftDirty || busy || guestMagicLinkBusy || memberActionBusy) return;
+			event.preventDefault();
+			event.returnValue = '';
+		};
+		window.addEventListener('beforeunload', warn);
+		return () => window.removeEventListener('beforeunload', warn);
 	});
 </script>
 
@@ -3190,6 +3285,16 @@
 		cancelMembershipConfirmOpen = false;
 	}}
 	onConfirm={cancelCurrentMembership}
+/>
+
+<UnsavedNavigationDialog
+	open={leaveConfirmOpen}
+	title="Leave membership form?"
+	description="You have unsaved membership details. If you leave now, your progress will be lost."
+	confirmLabel="Leave page"
+	cancelLabel="Keep editing"
+	onConfirm={unsavedNavigationGuard.confirmLeave}
+	onCancel={unsavedNavigationGuard.cancelLeave}
 />
 
 <style>

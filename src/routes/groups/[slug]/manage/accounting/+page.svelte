@@ -24,14 +24,19 @@
 	import IconUpload from '@lucide/svelte/icons/upload';
 	import IconWalletCards from '@lucide/svelte/icons/wallet-cards';
 	import { enhance } from '$app/forms';
-	import { goto } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { slide } from 'svelte/transition';
 	import { loadStripe } from '@stripe/stripe-js';
-	import { completeFormUpdate, refreshPageData } from '#lib/client/navigation';
+	import {
+		completeFormUpdate,
+		createUnsavedNavigationGuard,
+		refreshPageData
+	} from '#lib/client/navigation';
 	import ActionSelectForm from '#lib/components/ui/ActionSelectForm.svelte';
 	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
+	import UnsavedNavigationDialog from '#lib/components/ui/UnsavedNavigationDialog.svelte';
 	import {
 		acquireDocumentScrollLock,
 		isDialogBackdropClick,
@@ -344,16 +349,96 @@
 	];
 	const tabIds = new Set(tabs.map((tab) => tab.id));
 
+	/** @type {Record<string, boolean>} */
+	let dirtyForms = $state({});
+	let leaveConfirmOpen = $state(false);
+	/** @type {'leave' | 'switch'} */
+	let leaveConfirmMode = $state('leave');
+
+	const hasUnsavedJournalLines = $derived(
+		journalLines.length !== 2 ||
+			journalLines.some(
+				(line) =>
+					Boolean(line.account_id) ||
+					Boolean(String(line.debit ?? '').trim()) ||
+					Boolean(String(line.credit ?? '').trim()) ||
+					Boolean(String(line.description ?? '').trim())
+			)
+	);
+	const hasUnsavedChanges = $derived(
+		Object.values(dirtyForms).some(Boolean) || hasUnsavedJournalLines
+	);
+
+	/**
+	 * @param {string} formKey
+	 */
+	function markFormDirty(formKey) {
+		if (dirtyForms[formKey]) return;
+		dirtyForms = { ...dirtyForms, [formKey]: true };
+	}
+
+	/**
+	 * @param {string} formKey
+	 */
+	function clearDirtyForm(formKey) {
+		if (!dirtyForms[formKey]) return;
+		const next = { ...dirtyForms };
+		delete next[formKey];
+		dirtyForms = next;
+	}
+
+	function resetJournalLines() {
+		journalLines = [
+			{ account_id: '', debit: '', credit: '', description: '' },
+			{ account_id: '', debit: '', credit: '', description: '' }
+		];
+	}
+
+	function clearAllDirtyForms() {
+		dirtyForms = {};
+		resetJournalLines();
+	}
+
+	const unsavedNavigationGuard = createUnsavedNavigationGuard({
+		isDirty: () => hasUnsavedChanges,
+		navigate: (target) => goto(target, { reset: false }),
+		onOpenChange: (open) => {
+			leaveConfirmOpen = open;
+			if (!open) {
+				leaveConfirmMode = 'leave';
+			}
+		}
+	});
+
+	beforeNavigate((navigation) => {
+		leaveConfirmMode = 'leave';
+		unsavedNavigationGuard.handleBeforeNavigate(navigation);
+	});
+
 	function setActiveTab(tabId, { replaceState = false } = {}) {
 		if (!tabIds.has(tabId)) return;
-		activeTab = tabId;
 		const url = new URL(page.url.href);
 		if (tabId === 'overview') {
 			url.searchParams.delete('tab');
 		} else {
 			url.searchParams.set('tab', tabId);
 		}
-		goto(`${url.pathname}${url.search}`, {
+		const target = `${url.pathname}${url.search}`;
+		if (tabId !== activeTab) {
+			leaveConfirmMode = 'switch';
+			const intercepted = unsavedNavigationGuard.requestNavigation(target, {
+				onConfirm: () => {
+					clearAllDirtyForms();
+					activeTab = tabId;
+				}
+			});
+			if (intercepted) {
+				return;
+			}
+			leaveConfirmMode = 'leave';
+		}
+		activeTab = tabId;
+		goto(target, {
 			replaceState,
 			reset: false
 		});
@@ -1293,6 +1378,28 @@
 					succeeded,
 					onSuccess: () => {
 						rotateRequestId(key);
+						clearDirtyForm(key);
+						if (key === 'journal') {
+							resetJournalLines();
+						}
+					}
+				});
+			};
+	}
+
+	/**
+	 * @param {string} key
+	 * @param {{ reset?: boolean }} [options]
+	 */
+	function enhanceGuardedForm(key, { reset = true } = {}) {
+		return () =>
+			async ({ result, update }) => {
+				const succeeded = result?.type === 'success' && !result.data?.accounting_error;
+				await completeFormUpdate(update, result, {
+					reset: reset && succeeded,
+					succeeded,
+					onSuccess: () => {
+						clearDirtyForm(key);
 					}
 				});
 			};
@@ -1363,6 +1470,7 @@
 	}
 
 	async function cancelMercuryEdit() {
+		clearDirtyForm('mercury');
 		mercuryEditMode = false;
 		await tick();
 		mercuryEditButton?.focus?.();
@@ -1372,6 +1480,7 @@
 		return async ({ result, update }) => {
 			await completeFormUpdate(update, result, {
 				onSuccess: () => {
+					clearDirtyForm('mercury');
 					mercuryEditMode = false;
 				}
 			});
@@ -1601,6 +1710,14 @@
 			};
 		}
 		requestIdsReady = true;
+		/** @param {BeforeUnloadEvent} event */
+		const warn = (event) => {
+			if (!hasUnsavedChanges) return;
+			event.preventDefault();
+			event.returnValue = '';
+		};
+		window.addEventListener('beforeunload', warn);
+		return () => window.removeEventListener('beforeunload', warn);
 	});
 	$effect(() => {
 		if (!requestIdsReady || !globalThis.crypto?.randomUUID) return;
@@ -2188,6 +2305,8 @@
 				use:enhance={enhanceIdempotentForm('recordMoney')}
 				action="?/recordMoney"
 				enctype="multipart/form-data"
+				oninput={() => markFormDirty('recordMoney')}
+				onchange={() => markFormDirty('recordMoney')}
 				class="card preset-tonal-surface border-surface-500/10 space-y-5 border p-6 shadow-sm lg:col-span-2"
 			>
 				<input
@@ -2296,6 +2415,8 @@
 					method="POST"
 					use:enhance={enhanceIdempotentForm('transfer')}
 					action="?/transfer"
+					oninput={() => markFormDirty('transfer')}
+					onchange={() => markFormDirty('transfer')}
 					class="card preset-tonal-surface border-surface-500/10 space-y-4 border p-5 shadow-sm"
 				>
 					<input
@@ -2330,6 +2451,8 @@
 					method="POST"
 					use:enhance={enhanceIdempotentForm('openingBalance')}
 					action="?/openingBalance"
+					oninput={() => markFormDirty('openingBalance')}
+					onchange={() => markFormDirty('openingBalance')}
 					class="card preset-tonal-surface border-surface-500/10 space-y-4 border p-5 shadow-sm"
 				>
 					<input
@@ -2478,7 +2601,7 @@
 														</label>
 														<input
 															id={`account-name-${account.id}`}
-															class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 h-9 min-h-9 w-full border-2 px-2.5 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2"
+															class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 h-9 min-h-9 w-full border-2 px-2.5 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:h-auto pointer-coarse:min-h-11"
 															type="text"
 															name="name"
 															value={account.name}
@@ -2496,7 +2619,7 @@
 														</label>
 														<input
 															id={`account-code-${account.id}`}
-															class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 h-9 min-h-9 w-full border-2 px-2.5 font-mono text-sm focus-visible:outline-2 focus-visible:outline-offset-2"
+															class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 h-9 min-h-9 w-full border-2 px-2.5 font-mono text-sm focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:h-auto pointer-coarse:min-h-11"
 															type="text"
 															name="code"
 															value={account.code}
@@ -2518,7 +2641,7 @@
 															name="displayGroup"
 															value={group.displayGroup}
 															onchange={(event) => handleAccountBucketChange(event, account, kind)}
-															class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 h-9 min-h-9 w-full min-w-9 border-2 py-1 pr-8 pl-2.5 text-xs font-bold focus-visible:outline-2 focus-visible:outline-offset-2"
+															class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 h-9 min-h-9 w-full min-w-9 border-2 py-1 pr-8 pl-2.5 text-xs font-bold focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:h-auto pointer-coarse:min-h-11"
 														>
 															{#each rowBucketOptions as option (option)}
 																<option value={option}>{option}</option>
@@ -2539,8 +2662,10 @@
 			<!-- Add Bucket Form -->
 			<form
 				method="POST"
-				use:enhance
+				use:enhance={enhanceGuardedForm('createAccount')}
 				action="?/createAccount"
+				oninput={() => markFormDirty('createAccount')}
+				onchange={() => markFormDirty('createAccount')}
 				class="card preset-tonal-surface border-surface-500/10 h-fit space-y-4 border p-5 shadow-sm"
 			>
 				<ManageCardHeader
@@ -2655,7 +2780,7 @@
 							onSubmit={(nextYear) => changeBudgetYear(nextYear)}
 							class="flex flex-wrap items-center gap-2"
 							labelClass="text-xs font-semibold whitespace-nowrap"
-							selectClass="select preset-tonal-surface h-9 w-auto text-sm"
+							selectClass="select preset-tonal-surface h-9 w-auto text-sm pointer-coarse:h-auto pointer-coarse:min-h-11"
 							buttonClass="btn btn-sm preset-filled-primary-500 h-9 px-3 font-semibold"
 						/>
 					{/snippet}
@@ -2736,7 +2861,7 @@
 				{/snippet}
 				{#snippet actions()}
 					<select
-						class="select preset-tonal-surface h-9 text-sm"
+						class="select preset-tonal-surface h-9 text-sm pointer-coarse:h-auto pointer-coarse:min-h-11"
 						aria-label="Reporting period"
 						bind:value={reportPeriodKey}
 						onchange={(event) => {
@@ -2753,7 +2878,7 @@
 						<label class="sr-only" for="report-period-from">From</label>
 						<input
 							id="report-period-from"
-							class="input preset-tonal-surface h-9 w-full text-sm sm:w-32"
+							class="input preset-tonal-surface h-9 w-full text-sm sm:w-32 pointer-coarse:h-auto pointer-coarse:min-h-11"
 							type="date"
 							aria-label="Report period start date"
 							bind:value={reportFrom}
@@ -2762,7 +2887,7 @@
 						<label class="sr-only" for="report-period-to">To</label>
 						<input
 							id="report-period-to"
-							class="input preset-tonal-surface h-9 w-full text-sm sm:w-32"
+							class="input preset-tonal-surface h-9 w-full text-sm sm:w-32 pointer-coarse:h-auto pointer-coarse:min-h-11"
 							type="date"
 							aria-label="Report period end date"
 							bind:value={reportTo}
@@ -3879,7 +4004,7 @@
 								<div class="grid gap-6 md:grid-cols-2">
 									<!-- Connected Accounts -->
 									<div class="min-w-0 space-y-3">
-										<p class="text-xs font-bold tracking-wider uppercase opacity-60">
+										<p class="text-surface-700-300 text-xs font-bold tracking-wider uppercase">
 											Connected Accounts
 										</p>
 
@@ -3917,6 +4042,8 @@
 												method="POST"
 												use:enhance={enhanceSaveConnections}
 												action="?/saveConnections"
+												oninput={() => markFormDirty('mercury')}
+												onchange={() => markFormDirty('mercury')}
 												class="flex flex-wrap items-center gap-2"
 											>
 												<input
@@ -4049,7 +4176,9 @@
 
 									<!-- Manual Import -->
 									<div class="space-y-3">
-										<p class="text-xs font-bold tracking-wider uppercase opacity-60">Import CSV</p>
+										<p class="text-surface-700-300 text-xs font-bold tracking-wider uppercase">
+											Import CSV
+										</p>
 										<form
 											method="POST"
 											use:enhance
@@ -4375,7 +4504,7 @@
 												>
 													{item.amount_cents >= 0 ? '+' : ''}{formatCents(item.amount_cents)}
 												</span>
-												<span class="text-xs opacity-40"
+												<span class="text-surface-700-300 text-xs"
 													>{formatDate(item.transaction_date)} · {item.provider}</span
 												>
 												{#if item.status === 'matched'}
@@ -4392,7 +4521,7 @@
 												class="bg-surface-500/5 border-surface-500/10 mb-2 flex max-w-3xl flex-col gap-2 rounded-lg border p-2 sm:flex-row sm:items-center"
 											>
 												<select
-													class="select preset-tonal-surface min-w-0 flex-1 py-1 text-xs"
+													class="select preset-tonal-surface min-w-0 flex-1 py-1 text-xs pointer-coarse:min-h-11 pointer-coarse:py-2"
 													name="entryId"
 													value={selectedMatch?.id || ''}
 													aria-label="Existing transaction match"
@@ -4423,7 +4552,7 @@
 													<span
 														class="badge preset-tonal-surface max-w-full px-2 py-1 text-[10px] font-semibold normal-case"
 													>
-														<span class="opacity-50">{detail.label}:</span>
+														<span class="text-surface-700-300">{detail.label}:</span>
 														<span class="ml-1 truncate">{detail.value}</span>
 													</span>
 												{/each}
@@ -4534,7 +4663,7 @@
 						<IconCheckCircle2 class="text-success-900 dark:text-success-400 h-10 w-10" />
 					</div>
 					<h3 class="text-lg font-bold">All caught up!</h3>
-					<p class="mt-1 max-w-xs text-sm opacity-60">
+					<p class="text-surface-700-300 mt-1 max-w-xs text-sm">
 						No bank feeds need review. Open Connections to sync, connect an account, or import a
 						CSV.
 					</p>
@@ -4550,6 +4679,8 @@
 				method="POST"
 				use:enhance={enhanceIdempotentForm('journal')}
 				action="?/journal"
+				oninput={() => markFormDirty('journal')}
+				onchange={() => markFormDirty('journal')}
 				class="card preset-tonal-surface border-surface-500/10 space-y-5 border p-6 shadow-sm"
 			>
 				<input
@@ -4674,9 +4805,10 @@
 								type="button"
 								onclick={() => removeJournalLine(index)}
 								disabled={journalLines.length <= 2}
+								aria-label={`Remove journal line ${index + 1}`}
 								title="Remove Line"
 							>
-								×
+								<span aria-hidden="true">×</span>
 							</button>
 						</div>
 					{/each}
@@ -4733,8 +4865,10 @@
 			<!-- Public Defaults Form -->
 			<form
 				method="POST"
-				use:enhance
+				use:enhance={enhanceGuardedForm('saveSettings', { reset: false })}
 				action="?/saveSettings"
+				oninput={() => markFormDirty('saveSettings')}
+				onchange={() => markFormDirty('saveSettings')}
 				class="card preset-tonal-surface border-surface-500/10 space-y-5 border p-6 shadow-sm"
 			>
 				<ManageCardHeader
@@ -5152,4 +5286,16 @@
 	returnFocusEl={voidConfirmReturnFocusEl}
 	onConfirm={executeConfirmedVoid}
 	onCancel={clearPendingVoid}
+/>
+
+<UnsavedNavigationDialog
+	open={leaveConfirmOpen}
+	title={leaveConfirmMode === 'switch' ? 'Discard unsaved accounting edits?' : 'Leave Accounting?'}
+	description={leaveConfirmMode === 'switch'
+		? 'You have unsaved accounting edits on this tab. If you switch tabs now, your changes will be lost.'
+		: 'You have unsaved accounting edits. If you leave now, your changes will be lost.'}
+	confirmLabel={leaveConfirmMode === 'switch' ? 'Discard and switch' : 'Leave accounting'}
+	cancelLabel={leaveConfirmMode === 'switch' ? 'Keep editing' : 'Stay in accounting'}
+	onConfirm={unsavedNavigationGuard.confirmLeave}
+	onCancel={unsavedNavigationGuard.cancelLeave}
 />

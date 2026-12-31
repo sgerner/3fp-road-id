@@ -1540,7 +1540,7 @@
 {/if}
 
 <div
-	class="roadid-screen-workspace bg-surface-950 text-surface-50 -m-4 flex min-h-[calc(100dvh-41px)] flex-col overflow-x-clip"
+	class="roadid-screen-workspace bg-surface-950 text-surface-50 -m-4 flex min-h-[calc(100dvh-41px)] flex-col overflow-x-clip [color-scheme:dark]"
 >
 	<!-- HERO -->
 	<section
