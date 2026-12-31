@@ -3644,7 +3644,11 @@ test('RideEditor exposes live region roles on all six action feedback banners an
 								start_location_name: 'Tempe Beach Park',
 								start_latitude: 33.4323,
 								start_longitude: -111.9428,
-								rsvps: []
+								rsvps: [
+									{ id: 'rsvp-1', status: 'going', participantEmail: 'rider1@example.com' },
+									{ id: 'rsvp-2', status: 'going', participantEmail: 'rider2@example.com' },
+									{ id: 'rsvp-3', status: 'going', participantEmail: 'rider3@example.com' }
+								]
 							}
 						]
 					}
@@ -3734,12 +3738,19 @@ test('RideEditor exposes live region roles on all six action feedback banners an
 		await page.getByLabel('Subject').fill('Route update');
 		await page.getByLabel('Message').fill('Meet at the north pavilion.');
 		await page.getByRole('button', { name: 'Send to participants' }).click();
+		const emailConfirmDialog = page.locator('dialog.confirm-dialog[open]');
+		await emailConfirmDialog.waitFor({ state: 'visible' });
+		await emailConfirmDialog.getByRole('button', { name: 'Send email' }).click();
+		await emailConfirmDialog.waitFor({ state: 'hidden' });
 		const emailStatus = page.getByRole('status').filter({ hasText: 'Sent 3 emails.' });
 		await emailStatus.waitFor({ state: 'visible' });
 
 		await page.getByLabel('Subject').fill('Second update');
 		await page.getByLabel('Message').fill('Bring lights.');
 		await page.getByRole('button', { name: 'Send to participants' }).click();
+		await emailConfirmDialog.waitFor({ state: 'visible' });
+		await emailConfirmDialog.getByRole('button', { name: 'Send email' }).click();
+		await emailConfirmDialog.waitFor({ state: 'hidden' });
 		const emailAlert = page.getByRole('alert').filter({ hasText: 'Email delivery failed.' });
 		await emailAlert.waitFor({ state: 'visible' });
 

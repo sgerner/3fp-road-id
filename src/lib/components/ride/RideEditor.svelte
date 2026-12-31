@@ -1308,10 +1308,49 @@
 		}
 	}
 
+	function openOrganizerEmailConfirm() {
+		if (organizerEmailSending) return;
+		organizerEmailError = '';
+		organizerEmailSuccess = '';
+		const occurrenceId = selectedOccurrence?.id ?? null;
+		const trimmedSubject = organizerEmailSubject.trim();
+		const trimmedBody = organizerEmailBody.trim();
+		if (!occurrenceId) {
+			organizerEmailError = 'Choose a ride occurrence before sending.';
+			return;
+		}
+		if (!trimmedSubject && !trimmedBody) {
+			organizerEmailError = 'Enter a subject and message before sending.';
+			return;
+		}
+		if (!trimmedSubject) {
+			organizerEmailError = 'Enter a subject before sending.';
+			return;
+		}
+		if (!trimmedBody) {
+			organizerEmailError = 'Enter a message before sending.';
+			return;
+		}
+		if (activeOccurrenceRecipientCount <= 0) {
+			organizerEmailError = 'No active participants found for this occurrence.';
+			return;
+		}
+		organizerEmailConfirmOpen = true;
+	}
+
 	async function sendOrganizerEmail() {
 		const occurrenceId = selectedOccurrence?.id ?? null;
-		if (!occurrenceId || !organizerEmailSubject.trim() || !organizerEmailBody.trim()) return;
+		if (
+			organizerEmailSending ||
+			!occurrenceId ||
+			!organizerEmailSubject.trim() ||
+			!organizerEmailBody.trim() ||
+			activeOccurrenceRecipientCount <= 0
+		) {
+			return;
+		}
 		organizerEmailError = '';
+		organizerEmailSuccess = '';
 		organizerEmailSending = true;
 		try {
 			const response = await fetch(`/api/rides/${rideId}/emails`, {
@@ -1422,6 +1461,9 @@
 	let organizerEmailSending = $state(false);
 	let organizerEmailError = $state('');
 	let organizerEmailSuccess = $state('');
+	let organizerEmailConfirmOpen = $state(false);
+	/** @type {HTMLButtonElement | null} */
+	let sendOrganizerEmailBtnEl = $state(null);
 	let selectedManageOccurrenceId = $state(null);
 	let applyFromOccurrenceId = $state('');
 	let localHostGroups = $state([]);
@@ -1479,6 +1521,25 @@
 	const activeOccurrenceRecipientCount = $derived(
 		countActiveRsvpRecipients(selectedOccurrenceRsvps)
 	);
+	const organizerEmailConfirmDetails = $derived.by(() => {
+		/** @type {Array<{ label: string; value: string }>} */
+		const items = [];
+		if (selectedOccurrence) {
+			items.push({
+				label: 'Occurrence',
+				value: formatOccurrenceOptionLabel(selectedOccurrence)
+			});
+		}
+		items.push({
+			label: 'Recipients',
+			value: `${activeOccurrenceRecipientCount} active ${activeOccurrenceRecipientCount === 1 ? 'recipient' : 'recipients'}`
+		});
+		const trimmedSubject = safeTrim(organizerEmailSubject);
+		if (trimmedSubject) {
+			items.push({ label: 'Subject', value: trimmedSubject });
+		}
+		return items;
+	});
 	const showHeroSeriesSave = $derived(!manageMode || activeManageTab === 'details');
 	const publicRideHref = $derived(rideSlug ? `/ride/${encodeURIComponent(rideSlug)}` : '/ride');
 	const primarySaveLabel = $derived(
@@ -3008,9 +3069,10 @@
 						</label>
 						<div class="flex flex-wrap items-center gap-3">
 							<button
+								bind:this={sendOrganizerEmailBtnEl}
 								type="button"
 								class="btn preset-filled-primary-500 min-h-11"
-								onclick={sendOrganizerEmail}
+								onclick={openOrganizerEmailConfirm}
 								disabled={organizerEmailSending || !selectedManageOccurrenceId}
 							>
 								{organizerEmailSending ? 'Sending...' : 'Send to participants'}
@@ -3298,6 +3360,24 @@
 	returnFocusEl={removeHostReturnFocusEl}
 	onCancel={cancelRemoveHostConfirm}
 	onConfirm={confirmRemoveHost}
+/>
+
+<ConfirmDialog
+	bind:open={organizerEmailConfirmOpen}
+	title="Send email to participants?"
+	description={`Send this message to ${activeOccurrenceRecipientCount} active ${activeOccurrenceRecipientCount === 1 ? 'recipient' : 'recipients'} for the selected occurrence.`}
+	details={organizerEmailConfirmDetails}
+	warning="Emails are sent immediately and cannot be unsent."
+	confirmLabel="Send email"
+	busyLabel="Sending…"
+	cancelLabel="Cancel"
+	tone="primary"
+	busy={organizerEmailSending}
+	returnFocusEl={sendOrganizerEmailBtnEl}
+	onCancel={() => {
+		organizerEmailConfirmOpen = false;
+	}}
+	onConfirm={sendOrganizerEmail}
 />
 
 <ConfirmDialog
