@@ -1,9 +1,12 @@
 <script>
+	import { beforeNavigate, goto } from '$app/navigation';
+	import { createUnsavedNavigationGuard } from '#lib/client/navigation';
 	import EventSummary from '#lib/components/volunteer/manage/EventSummary.svelte';
 	import SignupManagement from '#lib/components/volunteer/manage/SignupManagement.svelte';
 	import EventHostManagement from '#lib/components/volunteer/manage/EventHostManagement.svelte';
 	import CommunicationsStep from '#lib/components/volunteer/CommunicationsStep.svelte';
 	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
+	import UnsavedNavigationDialog from '#lib/components/ui/UnsavedNavigationDialog.svelte';
 	import { normalizeConfirmationEmailBody } from '#lib/components/volunteer/form-utils';
 	import SmsInlineSection from '#lib/components/sms/SmsInlineSection.svelte';
 	import {
@@ -123,6 +126,24 @@
 	const selectedManageSmsKeys = $derived(
 		getSelectedNewCategoryKeys(manageSmsMode.availableCategories, manageSmsSelected)
 	);
+	const manageSmsDirty = $derived(
+		!manageSmsSaving &&
+			(Boolean(manageSmsConsent) ||
+				selectedManageSmsKeys.length > 0 ||
+				Object.values(manageSmsSelected).some(Boolean) ||
+				(manageSmsPhoneDirty &&
+					manageSmsPhone.trim() !== String(manageSmsPreferences?.phone ?? '').trim()))
+	);
+
+	function resetManageSmsDraft() {
+		manageSmsSelected = { admin_messages: false };
+		manageSmsConsent = false;
+		manageSmsPhone = manageSmsPreferences?.phone || '';
+		manageSmsPhoneDirty = false;
+		manageSmsPhoneError = '';
+		manageSmsConsentError = '';
+		manageSmsError = '';
+	}
 
 	onMount(async () => {
 		if (!currentUser?.id) return;
@@ -184,6 +205,8 @@
 			});
 			manageSmsSelected = { admin_messages: false };
 			manageSmsConsent = false;
+			manageSmsPhone = result.preferences?.phone || manageSmsPhone;
+			manageSmsPhoneDirty = false;
 			manageSmsSuccess = 'Organizer text messages are enabled.';
 		} finally {
 			manageSmsSaving = false;
@@ -2097,13 +2120,78 @@
 	/** @type {HTMLDivElement | null} */
 	let manageHeaderEl = $state(null);
 	let manageHeaderHeight = $state(0);
+	let immediateBroadcastDirty = $state(false);
+	let discardCommunicationsConfirmOpen = $state(false);
+	/** @type {string | null} */
+	let pendingSectionId = $state(null);
+	/** @type {HTMLElement | null} */
+	let discardCommunicationsReturnFocusEl = $state(null);
+	let leaveConfirmOpen = $state(false);
+
+	const hasUnsavedCommunicationsChanges = $derived(
+		activeSection === 'communications' && (immediateBroadcastDirty || manageSmsDirty)
+	);
+
+	const unsavedNavigationGuard = createUnsavedNavigationGuard({
+		isDirty: () => hasUnsavedCommunicationsChanges && !manageSmsSaving,
+		navigate: (target) => goto(target),
+		onOpenChange: (open) => {
+			leaveConfirmOpen = open;
+		}
+	});
+
+	beforeNavigate((navigation) => {
+		unsavedNavigationGuard.handleBeforeNavigate(navigation);
+	});
+
+	onMount(() => {
+		const warn = (/** @type {BeforeUnloadEvent} */ event) => {
+			if (!hasUnsavedCommunicationsChanges || manageSmsSaving) return;
+			event.preventDefault();
+			event.returnValue = '';
+		};
+		window.addEventListener('beforeunload', warn);
+		return () => {
+			window.removeEventListener('beforeunload', warn);
+		};
+	});
 
 	/**
 	 * @param {string} id
+	 * @param {{ force?: boolean; triggerEl?: EventTarget | null }} [options]
 	 */
-	function setActiveSection(id) {
-		if (sections.some((section) => section.id === id)) {
-			activeSection = id;
+	function setActiveSection(id, options = {}) {
+		if (!sections.some((section) => section.id === id)) return;
+		if (activeSection === id) return;
+		if (!options?.force && hasUnsavedCommunicationsChanges && !manageSmsSaving) {
+			pendingSectionId = id;
+			discardCommunicationsReturnFocusEl =
+				options?.triggerEl instanceof HTMLElement
+					? options.triggerEl
+					: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+						? document.activeElement
+						: null;
+			discardCommunicationsConfirmOpen = true;
+			return;
+		}
+		activeSection = id;
+	}
+
+	function cancelDiscardCommunicationsSwitch() {
+		discardCommunicationsConfirmOpen = false;
+		pendingSectionId = null;
+		discardCommunicationsReturnFocusEl = null;
+	}
+
+	function confirmDiscardCommunicationsSwitch() {
+		const nextSectionId = pendingSectionId;
+		pendingSectionId = null;
+		discardCommunicationsReturnFocusEl = null;
+		discardCommunicationsConfirmOpen = false;
+		resetManageSmsDraft();
+		immediateBroadcastDirty = false;
+		if (nextSectionId) {
+			setActiveSection(nextSectionId, { force: true });
 		}
 	}
 
@@ -2206,7 +2294,7 @@
 							: 'text-surface-700-300 hover:text-surface-950-50 hover:border-surface-500 border-transparent'}"
 						aria-current={active ? 'page' : undefined}
 						aria-pressed={active}
-						onclick={() => setActiveSection(section.id)}
+						onclick={(event) => setActiveSection(section.id, { triggerEl: event.currentTarget })}
 					>
 						<Icon class="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" aria-hidden="true" />
 						<span>{section.label}</span>
@@ -2325,6 +2413,10 @@
 					onComposeEmail={composeEmailWithAi}
 					onCancelEmailComposition={(id) => composeEmailWithAi.cancel?.(id)}
 					onSendImmediateEmail={sendImmediateVolunteerEmail}
+					onImmediateDraftDirtyChange={(dirty) => {
+						immediateBroadcastDirty = Boolean(dirty);
+					}}
+					manageBeforeUnload={false}
 					emailTypeOptions={['reminder', 'thankyou', 'follow_up', 'custom']}
 					fieldTypeOptions={['short_text', 'long_text', 'select', 'checkbox']}
 				/>
@@ -2362,4 +2454,22 @@
 		pendingRemoveEmail = null;
 	}}
 	onConfirm={confirmRemoveEmailTemplate}
+/>
+
+<ConfirmDialog
+	bind:open={discardCommunicationsConfirmOpen}
+	title="Discard unsaved communications?"
+	description="You have unsaved broadcast email or SMS preference edits. If you switch sections now, your changes will be lost."
+	confirmLabel="Discard changes"
+	cancelLabel="Keep editing"
+	tone="warning"
+	returnFocusEl={discardCommunicationsReturnFocusEl}
+	onCancel={cancelDiscardCommunicationsSwitch}
+	onConfirm={confirmDiscardCommunicationsSwitch}
+/>
+
+<UnsavedNavigationDialog
+	open={leaveConfirmOpen}
+	onConfirm={() => unsavedNavigationGuard.confirmLeave()}
+	onCancel={() => unsavedNavigationGuard.cancelLeave()}
 />

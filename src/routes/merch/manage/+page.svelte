@@ -1,6 +1,8 @@
 <script>
 	import { enhance } from '$app/forms';
-	import { onDestroy, tick, untrack } from 'svelte';
+	import { beforeNavigate, goto } from '$app/navigation';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
+	import { createUnsavedNavigationGuard } from '#lib/client/navigation';
 	import {
 		acquireDocumentScrollLock,
 		isDialogBackdropClick,
@@ -24,6 +26,7 @@
 	import AdminHero from '#lib/components/admin/AdminHero.svelte';
 	import AdminNotice from '#lib/components/admin/AdminNotice.svelte';
 	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
+	import UnsavedNavigationDialog from '#lib/components/ui/UnsavedNavigationDialog.svelte';
 
 	/** @type {Record<string, any>} */
 	let { data, form } = $props();
@@ -92,6 +95,10 @@
 	let orderStatusFilter = $state(untrack(() => cleanText(data?.status) || 'paid'));
 
 	let printfulActionState = $state('');
+	let savingFormCount = $state(0);
+	/** @type {Record<string, boolean>} */
+	let dirtyForms = $state({});
+	let leaveConfirmOpen = $state(false);
 	let productQuery = $state('');
 	let productSourceFilter = $state('all');
 	let productStatusFilter = $state('all');
@@ -806,71 +813,337 @@
 
 	function addVariantDraftRow() {
 		newProductVariants = [...newProductVariants, createBlankVariantRow()];
+		markFormDirty('createProduct');
 	}
 
 	/** @param {string} rowId */
 	function removeVariantDraftRow(rowId) {
 		newProductVariants = newProductVariants.filter((row) => row.id !== rowId);
+		markFormDirty('createProduct');
 	}
 
-	function enhancePreserveState() {
-		return async (/** @type {any} */ { update }) => {
-			await update({ reset: false, navigate: false });
+	/** @param {string} key */
+	function markFormDirty(key) {
+		if (!key || dirtyForms[key]) return;
+		dirtyForms = { ...dirtyForms, [key]: true };
+	}
+
+	/** @param {string} key */
+	function clearFormDirty(key) {
+		if (!key || !dirtyForms[key]) return;
+		const next = { ...dirtyForms };
+		delete next[key];
+		dirtyForms = next;
+	}
+
+	/** @param {string[]} keysOrPrefixes */
+	function clearDirtyScopes(keysOrPrefixes) {
+		/** @type {Record<string, boolean>} */
+		let next = dirtyForms;
+		let changed = false;
+		for (const key of Object.keys(dirtyForms)) {
+			if (
+				keysOrPrefixes.some((match) =>
+					match.endsWith(':') ? key.startsWith(match) : key === match
+				)
+			) {
+				if (!changed) {
+					next = { ...dirtyForms };
+					changed = true;
+				}
+				delete next[key];
+			}
+		}
+		if (changed) dirtyForms = next;
+	}
+
+	function resetFulfillmentDraftSelects() {
+		methodTypeById = createMethodFieldMap(data?.fulfillmentMethods ?? [], 'method_type', 'pickup');
+		rateRuleModeById = createMethodFieldMap(
+			data?.fulfillmentMethods ?? [],
+			'rate_rule_mode',
+			'flat'
+		);
+		createMethodType = 'pickup';
+		createRateRuleMode = 'flat';
+	}
+
+	function clearFulfillmentDirty() {
+		clearDirtyScopes(['createFulfillment', 'fulfillment:', 'shippingRule:']);
+		resetFulfillmentDraftSelects();
+	}
+
+	function clearSettingsDirty() {
+		clearDirtyScopes(['printful', 'tax', 'createFulfillment', 'fulfillment:', 'shippingRule:']);
+		resetFulfillmentDraftSelects();
+	}
+
+	function clearCatalogDirty() {
+		clearFormDirty('createProduct');
+		newProductVariants = [createBlankVariantRow()];
+	}
+
+	function clearProductModalDirty() {
+		clearDirtyScopes(['modalProduct', 'modalNewVariant', 'modalVariant:']);
+	}
+
+	const isPrintfulDirty = $derived(Boolean(dirtyForms.printful));
+	const isTaxDirty = $derived(Boolean(dirtyForms.tax));
+	const isFulfillmentDirty = $derived(
+		Object.entries(dirtyForms).some(
+			([key, dirty]) =>
+				dirty &&
+				(key === 'createFulfillment' ||
+					key.startsWith('fulfillment:') ||
+					key.startsWith('shippingRule:'))
+		)
+	);
+	const isCreateProductDirty = $derived(Boolean(dirtyForms.createProduct));
+	const isProductModalDirty = $derived(
+		productModalOpen &&
+			Object.entries(dirtyForms).some(
+				([key, dirty]) =>
+					dirty &&
+					(key === 'modalProduct' || key === 'modalNewVariant' || key.startsWith('modalVariant:'))
+			)
+	);
+	const isSettingsDirty = $derived(
+		(settingsPrintfulOpen && isPrintfulDirty) ||
+			(settingsTaxOpen && isTaxDirty) ||
+			(settingsFulfillmentOpen && isFulfillmentDirty)
+	);
+	const isCatalogDirty = $derived(isCreateProductDirty);
+	const isSaving = $derived(
+		savingFormCount > 0 || printfulActionState !== '' || destructiveSubmitting
+	);
+	const hasUnsavedChanges = $derived(
+		isProductModalDirty ||
+			(manageTab === 'settings' && isSettingsDirty) ||
+			(manageTab === 'catalog' && isCatalogDirty)
+	);
+
+	const unsavedNavigationGuard = createUnsavedNavigationGuard({
+		isDirty: () => hasUnsavedChanges && !isSaving,
+		navigate: (target) => goto(target),
+		onOpenChange: (open) => {
+			leaveConfirmOpen = open;
+		}
+	});
+
+	beforeNavigate((navigation) => {
+		unsavedNavigationGuard.handleBeforeNavigate(navigation);
+	});
+
+	onMount(() => {
+		const warn = (/** @type {BeforeUnloadEvent} */ event) => {
+			if (!hasUnsavedChanges || isSaving) return;
+			event.preventDefault();
+			event.returnValue = '';
+		};
+		window.addEventListener('beforeunload', warn);
+		return () => {
+			window.removeEventListener('beforeunload', warn);
+		};
+	});
+
+	/**
+	 * @param {string} nextTab
+	 * @param {EventTarget | null} [triggerEl]
+	 */
+	function requestManageTab(nextTab, triggerEl = null) {
+		if (!nextTab || manageTab === nextTab) return;
+		const leavingSettingsDirty = manageTab === 'settings' && isSettingsDirty;
+		const leavingCatalogDirty = manageTab === 'catalog' && isCatalogDirty;
+		if ((leavingSettingsDirty || leavingCatalogDirty) && !isSaving) {
+			openConfirmDialog({
+				title: 'Discard unsaved changes?',
+				description: leavingSettingsDirty
+					? 'You have unsaved store settings edits. Switching tabs will discard them.'
+					: 'You have unsaved new product edits. Switching tabs will discard them.',
+				confirmLabel: 'Discard changes',
+				cancelLabel: 'Keep editing',
+				tone: 'warning',
+				returnFocusEl: triggerEl instanceof HTMLElement ? triggerEl : null,
+				onConfirm: () => {
+					if (leavingSettingsDirty) clearSettingsDirty();
+					if (leavingCatalogDirty) clearCatalogDirty();
+					manageTab = nextTab;
+				}
+			});
+			return;
+		}
+		manageTab = nextTab;
+	}
+
+	/**
+	 * @param {'printful' | 'tax' | 'fulfillment'} section
+	 * @param {EventTarget | null} [triggerEl]
+	 */
+	function toggleSettingsAccordion(section, triggerEl = null) {
+		if (section === 'printful') {
+			if (settingsPrintfulOpen && isPrintfulDirty && !isSaving) {
+				openConfirmDialog({
+					title: 'Discard unsaved Printful changes?',
+					description:
+						'You have unsaved Printful settings edits. Collapsing this panel will discard them.',
+					confirmLabel: 'Discard changes',
+					cancelLabel: 'Keep editing',
+					tone: 'warning',
+					returnFocusEl: triggerEl instanceof HTMLElement ? triggerEl : null,
+					onConfirm: () => {
+						clearFormDirty('printful');
+						settingsPrintfulOpen = false;
+					}
+				});
+				return;
+			}
+			settingsPrintfulOpen = !settingsPrintfulOpen;
+			return;
+		}
+
+		if (section === 'tax') {
+			if (settingsTaxOpen && isTaxDirty && !isSaving) {
+				openConfirmDialog({
+					title: 'Discard unsaved tax changes?',
+					description:
+						'You have unsaved sales tax settings edits. Collapsing this panel will discard them.',
+					confirmLabel: 'Discard changes',
+					cancelLabel: 'Keep editing',
+					tone: 'warning',
+					returnFocusEl: triggerEl instanceof HTMLElement ? triggerEl : null,
+					onConfirm: () => {
+						clearFormDirty('tax');
+						settingsTaxOpen = false;
+					}
+				});
+				return;
+			}
+			settingsTaxOpen = !settingsTaxOpen;
+			return;
+		}
+
+		if (settingsFulfillmentOpen && isFulfillmentDirty && !isSaving) {
+			openConfirmDialog({
+				title: 'Discard unsaved fulfillment changes?',
+				description:
+					'You have unsaved fulfillment settings edits. Collapsing this panel will discard them.',
+				confirmLabel: 'Discard changes',
+				cancelLabel: 'Keep editing',
+				tone: 'warning',
+				returnFocusEl: triggerEl instanceof HTMLElement ? triggerEl : null,
+				onConfirm: () => {
+					clearFulfillmentDirty();
+					settingsFulfillmentOpen = false;
+				}
+			});
+			return;
+		}
+		settingsFulfillmentOpen = !settingsFulfillmentOpen;
+	}
+
+	/** @param {string | any} [dirtyKey] */
+	function enhancePreserveState(dirtyKey = '') {
+		const key = typeof dirtyKey === 'string' ? dirtyKey : '';
+		savingFormCount += 1;
+		return async (/** @type {any} */ { result, update }) => {
+			try {
+				await update({ reset: false, navigate: false });
+				if (key && result?.type === 'success') {
+					clearFormDirty(key);
+				}
+			} finally {
+				savingFormCount = Math.max(0, savingFormCount - 1);
+			}
 		};
 	}
 
-	function enhanceResetOnSuccess() {
-		return async (/** @type {any} */ { update }) => {
-			await update({ navigate: false });
+	/** @param {string | any} [dirtyKey] */
+	function enhanceResetOnSuccess(dirtyKey = '') {
+		const key = typeof dirtyKey === 'string' ? dirtyKey : '';
+		savingFormCount += 1;
+		return async (/** @type {any} */ { result, update }) => {
+			try {
+				await update({ navigate: false });
+				if (key && result?.type === 'success') {
+					clearFormDirty(key);
+				}
+			} finally {
+				savingFormCount = Math.max(0, savingFormCount - 1);
+			}
 		};
 	}
 
 	/** @param {string} methodId */
 	function enhanceFulfillmentSave(methodId) {
+		savingFormCount += 1;
 		return async (/** @type {any} */ { result, update }) => {
-			await update({ reset: false, navigate: false });
-			if (result?.type === 'success') {
-				const refreshed = (data.fulfillmentMethods ?? []).find((item) => item.id === methodId);
-				if (refreshed) {
-					methodTypeById[methodId] = cleanText(refreshed.method_type) || 'pickup';
-					rateRuleModeById[methodId] = cleanText(refreshed.rate_rule_mode) || 'flat';
+			try {
+				await update({ reset: false, navigate: false });
+				if (result?.type === 'success') {
+					clearFormDirty(`fulfillment:${methodId}`);
+					const refreshed = (data.fulfillmentMethods ?? []).find((item) => item.id === methodId);
+					if (refreshed) {
+						methodTypeById[methodId] = cleanText(refreshed.method_type) || 'pickup';
+						rateRuleModeById[methodId] = cleanText(refreshed.rate_rule_mode) || 'flat';
+					}
 				}
+			} finally {
+				savingFormCount = Math.max(0, savingFormCount - 1);
 			}
 		};
 	}
 
 	/** @param {string} methodId */
 	function enhanceFulfillmentDelete(methodId) {
+		savingFormCount += 1;
 		return async (/** @type {any} */ { result, update }) => {
-			await update({ reset: false, navigate: false });
-			if (result?.type === 'success') {
-				const nextTypes = { ...methodTypeById };
-				const nextModes = { ...rateRuleModeById };
-				delete nextTypes[methodId];
-				delete nextModes[methodId];
-				methodTypeById = nextTypes;
-				rateRuleModeById = nextModes;
+			try {
+				await update({ reset: false, navigate: false });
+				if (result?.type === 'success') {
+					clearFormDirty(`fulfillment:${methodId}`);
+					clearFormDirty(`shippingRule:${methodId}`);
+					const nextTypes = { ...methodTypeById };
+					const nextModes = { ...rateRuleModeById };
+					delete nextTypes[methodId];
+					delete nextModes[methodId];
+					methodTypeById = nextTypes;
+					rateRuleModeById = nextModes;
+				}
+			} finally {
+				savingFormCount = Math.max(0, savingFormCount - 1);
 			}
 		};
 	}
 
 	function enhanceCreateFulfillment() {
+		savingFormCount += 1;
 		return async (/** @type {any} */ { result, update }) => {
-			await update({ navigate: false });
-			if (result?.type === 'success') {
-				createMethodType = 'pickup';
-				createRateRuleMode = 'flat';
+			try {
+				await update({ navigate: false });
+				if (result?.type === 'success') {
+					clearFormDirty('createFulfillment');
+					createMethodType = 'pickup';
+					createRateRuleMode = 'flat';
+				}
+			} finally {
+				savingFormCount = Math.max(0, savingFormCount - 1);
 			}
 		};
 	}
 
 	function enhanceCreateProduct() {
+		savingFormCount += 1;
 		return async (/** @type {any} */ { result, update }) => {
-			await update({ navigate: false });
-			if (result?.type === 'success') {
-				newProductVariants = [createBlankVariantRow()];
-			} else {
-				createProductOpen = true;
+			try {
+				await update({ navigate: false });
+				if (result?.type === 'success') {
+					clearFormDirty('createProduct');
+					newProductVariants = [createBlankVariantRow()];
+				} else {
+					createProductOpen = true;
+				}
+			} finally {
+				savingFormCount = Math.max(0, savingFormCount - 1);
 			}
 		};
 	}
@@ -895,7 +1168,7 @@
 			await update({ reset: false, navigate: false });
 			if (result?.type === 'success') {
 				if (productModalId === productId || isDeletingOpenModal) {
-					closeProductModal(deleteFallbackSelectors);
+					closeProductModal(deleteFallbackSelectors, { force: true });
 				}
 				if ((data.products?.length ?? 0) === 0) {
 					createProductOpen = true;
@@ -931,11 +1204,15 @@
 	/** @param {any} input */
 	function enhancePrintfulSettings({ submitter }) {
 		const formAction = submitter?.getAttribute('formaction') || '';
-		printfulActionState = formAction.includes('syncPrintfulCatalog') ? 'sync' : 'save';
+		const actionMode = formAction.includes('syncPrintfulCatalog') ? 'sync' : 'save';
+		printfulActionState = actionMode;
 
-		return async (/** @type {any} */ { update }) => {
+		return async (/** @type {any} */ { result, update }) => {
 			try {
 				await update({ reset: false, navigate: false });
+				if (actionMode === 'save' && result?.type === 'success') {
+					clearFormDirty('printful');
+				}
 			} finally {
 				printfulActionState = '';
 			}
@@ -1010,8 +1287,34 @@
 		productModalOpen = true;
 	}
 
-	/** @param {string[] | null} [fallbackSelectors] */
-	function closeProductModal(fallbackSelectors = null) {
+	/**
+	 * @param {string[] | null} [fallbackSelectors]
+	 * @param {{ force?: boolean; triggerEl?: EventTarget | null }} [options]
+	 */
+	function closeProductModal(fallbackSelectors = null, options = {}) {
+		const force = options?.force === true;
+		if (!force && isProductModalDirty && !isSaving) {
+			const triggerEl =
+				options?.triggerEl instanceof HTMLElement
+					? options.triggerEl
+					: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+						? document.activeElement
+						: null;
+			openConfirmDialog({
+				title: 'Discard unsaved product changes?',
+				description:
+					'You have unsaved changes in the product editor. If you close now, your edits will be lost.',
+				confirmLabel: 'Discard changes',
+				cancelLabel: 'Keep editing',
+				tone: 'warning',
+				returnFocusEl: triggerEl,
+				onConfirm: () => {
+					closeProductModal(fallbackSelectors, { force: true });
+				}
+			});
+			return false;
+		}
+		clearProductModalDirty();
 		productModalOpen = false;
 		productModalId = '';
 		if (productDialogEl?.open) {
@@ -1019,6 +1322,13 @@
 		}
 		unlockProductModalScroll();
 		restoreProductModalFocus(Array.isArray(fallbackSelectors) ? fallbackSelectors : null);
+		return true;
+	}
+
+	/** @param {Event} event */
+	function handleProductDialogCancel(event) {
+		event.preventDefault();
+		closeProductModal();
 	}
 
 	/** @param {MouseEvent} event */
@@ -1029,6 +1339,7 @@
 	}
 
 	function handleProductDialogClose() {
+		clearProductModalDirty();
 		productModalOpen = false;
 		productModalId = '';
 		unlockProductModalScroll();
@@ -1264,7 +1575,7 @@
 			<button
 				type="button"
 				aria-pressed={isTabActive}
-				onclick={() => (manageTab = tabItem.key)}
+				onclick={(event) => requestManageTab(tabItem.key, event.currentTarget)}
 				class="-mb-0.5 flex cursor-pointer items-center gap-2.5 border-b-4 px-5 py-4 text-xs font-black tracking-[0.18em] uppercase transition sm:text-sm {isTabActive
 					? 'border-primary-500 text-primary-500'
 					: 'text-surface-300 hover:text-surface-50 border-transparent'}"
@@ -1297,7 +1608,7 @@
 						class="hover:bg-surface-800 flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left"
 						aria-expanded={settingsPrintfulOpen}
 						aria-controls="settings-printful-panel"
-						onclick={() => (settingsPrintfulOpen = !settingsPrintfulOpen)}
+						onclick={(event) => toggleSettingsAccordion('printful', event.currentTarget)}
 					>
 						<span
 							id="settings-printful-heading"
@@ -1403,6 +1714,8 @@
 									method="POST"
 									action="?/savePrintfulSettings"
 									use:enhance={enhancePrintfulSettings}
+									oninput={() => markFormDirty('printful')}
+									onchange={() => markFormDirty('printful')}
 									class="grid gap-4 md:grid-cols-2"
 								>
 									<div class="flex flex-col gap-2 md:col-span-2">
@@ -1508,7 +1821,7 @@
 						class="hover:bg-surface-800 flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left"
 						aria-expanded={settingsTaxOpen}
 						aria-controls="settings-tax-panel"
-						onclick={() => (settingsTaxOpen = !settingsTaxOpen)}
+						onclick={(event) => toggleSettingsAccordion('tax', event.currentTarget)}
 					>
 						<span
 							id="settings-tax-heading"
@@ -1528,7 +1841,9 @@
 							<form
 								method="POST"
 								action="?/saveTax"
-								use:enhance={enhancePreserveState}
+								use:enhance={() => enhancePreserveState('tax')}
+								oninput={() => markFormDirty('tax')}
+								onchange={() => markFormDirty('tax')}
 								class="flex flex-col gap-4"
 							>
 								<input type="hidden" name="store_id" value={data.store.id} />
@@ -1603,7 +1918,7 @@
 						class="hover:bg-surface-800 flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left"
 						aria-expanded={settingsFulfillmentOpen}
 						aria-controls="settings-fulfillment-panel"
-						onclick={() => (settingsFulfillmentOpen = !settingsFulfillmentOpen)}
+						onclick={(event) => toggleSettingsAccordion('fulfillment', event.currentTarget)}
 					>
 						<span
 							id="settings-fulfillment-heading"
@@ -1702,6 +2017,8 @@
 												method="POST"
 												action="?/saveFulfillment"
 												use:enhance={() => enhanceFulfillmentSave(method.id)}
+												oninput={() => markFormDirty(`fulfillment:${method.id}`)}
+												onchange={() => markFormDirty(`fulfillment:${method.id}`)}
 												class="grid gap-4 md:grid-cols-2"
 											>
 												<input type="hidden" name="method_id" value={method.id} />
@@ -1903,7 +2220,9 @@
 													<form
 														method="POST"
 														action="?/saveShippingRule"
-														use:enhance={enhanceResetOnSuccess}
+														use:enhance={() => enhanceResetOnSuccess(`shippingRule:${method.id}`)}
+														oninput={() => markFormDirty(`shippingRule:${method.id}`)}
+														onchange={() => markFormDirty(`shippingRule:${method.id}`)}
 														class="grid gap-3 md:grid-cols-4"
 													>
 														<input type="hidden" name="fulfillment_method_id" value={method.id} />
@@ -2006,6 +2325,8 @@
 								method="POST"
 								action="?/createFulfillment"
 								use:enhance={enhanceCreateFulfillment}
+								oninput={() => markFormDirty('createFulfillment')}
+								onchange={() => markFormDirty('createFulfillment')}
 								class="bg-surface-950 border-surface-800 border-t-primary-500 grid gap-4 border-2 border-t-4 p-5 md:grid-cols-2"
 							>
 								<input type="hidden" name="store_id" value={data.store.id} />
@@ -2165,6 +2486,8 @@
 						action="?/saveProduct"
 						enctype="multipart/form-data"
 						use:enhance={enhanceCreateProduct}
+						oninput={() => markFormDirty('createProduct')}
+						onchange={() => markFormDirty('createProduct')}
 						hidden={!createProductOpen}
 						class="border-surface-800 {createProductOpen
 							? 'flex'
@@ -2869,6 +3192,7 @@
 	<dialog
 		bind:this={productDialogEl}
 		aria-labelledby={selectedProduct ? `product-editor-title-${selectedProduct.id}` : undefined}
+		oncancel={handleProductDialogCancel}
 		onclick={handleProductDialogClick}
 		onclose={handleProductDialogClose}
 		class="bg-surface-950 text-surface-50 border-surface-700 border-t-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[92dvh] w-full max-w-[min(72rem,calc(100%-2rem))] flex-col overflow-hidden border-2 border-t-4 p-0 open:flex"
@@ -2894,7 +3218,7 @@
 						data-product-modal-close
 						class="btn btn-sm preset-outlined-surface-500 shrink-0"
 						aria-label="Close product editor"
-						onclick={() => closeProductModal()}
+						onclick={(event) => closeProductModal(null, { triggerEl: event.currentTarget })}
 					>
 						<IconX class="h-4 w-4 shrink-0" aria-hidden="true" /> Close
 					</button>
@@ -2916,7 +3240,9 @@
 						method="POST"
 						action="?/saveProduct"
 						enctype="multipart/form-data"
-						use:enhance={enhancePreserveState}
+						use:enhance={() => enhancePreserveState('modalProduct')}
+						oninput={() => markFormDirty('modalProduct')}
+						onchange={() => markFormDirty('modalProduct')}
 						class="grid gap-4 md:grid-cols-2"
 					>
 						<input type="hidden" name="store_id" value={data.store.id} />
@@ -3077,7 +3403,9 @@
 										<form
 											method="POST"
 											action="?/saveVariant"
-											use:enhance={enhancePreserveState}
+											use:enhance={() => enhancePreserveState(`modalVariant:${variant.id}`)}
+											oninput={() => markFormDirty(`modalVariant:${variant.id}`)}
+											onchange={() => markFormDirty(`modalVariant:${variant.id}`)}
 											class="grid gap-3 md:grid-cols-4"
 										>
 											<input type="hidden" name="product_id" value={selectedProduct.id} />
@@ -3219,7 +3547,7 @@
 												action="?/deleteVariant"
 												use:enhance={createConfirmedEnhance(
 													() => getDeleteVariantConfirmSpec(selectedProduct, variant),
-													enhancePreserveState
+													() => enhancePreserveState(`modalVariant:${variant.id}`)
 												)}
 											>
 												<input type="hidden" name="variant_id" value={variant.id} />
@@ -3240,7 +3568,9 @@
 						<form
 							method="POST"
 							action="?/saveVariant"
-							use:enhance={enhanceResetOnSuccess}
+							use:enhance={() => enhanceResetOnSuccess('modalNewVariant')}
+							oninput={() => markFormDirty('modalNewVariant')}
+							onchange={() => markFormDirty('modalNewVariant')}
 							class="border-surface-800 grid gap-3 border-t-2 pt-4 md:grid-cols-4"
 						>
 							<input type="hidden" name="product_id" value={selectedProduct.id} />
@@ -3405,6 +3735,12 @@
 	busy={destructiveSubmitting}
 	returnFocusEl={confirmDialogConfig.returnFocusEl}
 	onConfirm={confirmDialogConfig.onConfirm}
+/>
+
+<UnsavedNavigationDialog
+	open={leaveConfirmOpen}
+	onConfirm={() => unsavedNavigationGuard.confirmLeave()}
+	onCancel={() => unsavedNavigationGuard.cancelLeave()}
 />
 
 <style>
