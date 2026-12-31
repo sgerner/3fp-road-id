@@ -17,6 +17,9 @@ function readRepoFile(relPath) {
 const STUDIO_FILES = [
 	'src/lib/components/ui/UnsavedNavigationDialog.svelte',
 	'src/routes/profile/+page.svelte',
+	'src/routes/groups/new/+page.svelte',
+	'src/routes/groups/[slug]/manage/accounting/+page.svelte',
+	'src/routes/groups/[slug]/membership/+page.svelte',
 	'src/routes/groups/[slug]/manage/membership/+page.svelte',
 	'src/routes/groups/[slug]/manage/presence/+page.svelte',
 	'src/routes/groups/[slug]/manage/email/+page.svelte',
@@ -392,4 +395,200 @@ test('createUnsavedNavigationGuard cancels cross-studio navigation when dirty, r
 		assert.equal(dialogOpen, false);
 		assert.equal(cleanCancelled, false);
 	}
+});
+
+test('Group creation route wires createUnsavedNavigationGuard, UnsavedNavigationDialog, cleaned-up beforeunload, and native POST submit bypass', () => {
+	const source = readRepoFile('src/routes/groups/new/+page.svelte');
+
+	assert.match(source, /import\s*\{[^}]*\bonMount\b[^}]*\}\s*from\s*'svelte'/);
+	assert.match(
+		source,
+		/import\s*\{[^}]*\bbeforeNavigate\b[^}]*\bgoto\b[^}]*\}\s*from\s*'\$app\/navigation'/
+	);
+	assert.match(
+		source,
+		/import\s*\{[^}]*\bcreateUnsavedNavigationGuard\b[^}]*\}\s*from\s*'#lib\/client\/navigation'/
+	);
+	assert.match(
+		source,
+		/import\s+UnsavedNavigationDialog\s+from\s+'#lib\/components\/ui\/UnsavedNavigationDialog\.svelte'/
+	);
+	assert.match(source, /function\s+serializeGroupDraftSnapshot\(\)/);
+	assert.match(
+		source,
+		/createUnsavedNavigationGuard\(\{\s*isDirty:\s*\(\)\s*=>\s*isDirty\s*&&\s*!submitting,/s
+	);
+	assert.match(
+		source,
+		/beforeNavigate\(\(navigation\)\s*=>\s*\{\s*unsavedNavigationGuard\.handleBeforeNavigate\(navigation\);/s
+	);
+	assert.match(
+		source,
+		/<form[\s\S]*method="POST"[\s\S]*onsubmit=\{\(\)\s*=>\s*\{\s*submitting\s*=\s*true;\s*\}\}/
+	);
+	assert.match(source, /<UnsavedNavigationDialog[\s\S]*open=\{leaveConfirmOpen\}/);
+	assert.doesNotMatch(source, /\b(?:window|globalThis)\.confirm\b/);
+	assert.match(source, /window\.addEventListener\('beforeunload',\s*warn\)/);
+	assert.match(source, /window\.removeEventListener\('beforeunload',\s*warn\)/);
+});
+
+test('Group accounting workspace wires createUnsavedNavigationGuard, tab-switch interception, UnsavedNavigationDialog, and cleaned-up beforeunload', () => {
+	const source = readRepoFile('src/routes/groups/[slug]/manage/accounting/+page.svelte');
+
+	assert.match(source, /import\s*\{[^}]*\bonMount\b[^}]*\}\s*from\s*'svelte'/);
+	assert.match(
+		source,
+		/import\s*\{[^}]*\bbeforeNavigate\b[^}]*\bgoto\b[^}]*\}\s*from\s*'\$app\/navigation'/
+	);
+	assert.match(
+		source,
+		/import\s*\{[^}]*\bcreateUnsavedNavigationGuard\b[^}]*\}\s*from\s*'#lib\/client\/navigation'/
+	);
+	assert.match(
+		source,
+		/import\s+UnsavedNavigationDialog\s+from\s+'#lib\/components\/ui\/UnsavedNavigationDialog\.svelte'/
+	);
+	assert.match(
+		source,
+		/createUnsavedNavigationGuard\(\{\s*isDirty:\s*\(\)\s*=>\s*hasUnsavedChanges,/s
+	);
+	assert.doesNotMatch(source, /submittingFormCount/);
+	assert.match(source, /if\s*\(!hasUnsavedChanges\)\s*return;/);
+	assert.match(
+		source,
+		/function\s+setActiveTab\([\s\S]*unsavedNavigationGuard\.requestNavigation\(target,[\s\S]*if\s*\(intercepted\)\s*\{\s*return;\s*\}[\s\S]*activeTab\s*=\s*tabId;/
+	);
+	assert.match(
+		source,
+		/beforeNavigate\(\(navigation\)\s*=>\s*\{[\s\S]*unsavedNavigationGuard\.handleBeforeNavigate\(navigation\);/
+	);
+	for (const formKey of [
+		'recordMoney',
+		'transfer',
+		'openingBalance',
+		'createAccount',
+		'mercury',
+		'journal',
+		'saveSettings'
+	]) {
+		assert.match(source, new RegExp(`markFormDirty\\('${formKey}'\\)`));
+	}
+	assert.match(source, /<UnsavedNavigationDialog[\s\S]*open=\{leaveConfirmOpen\}/);
+	assert.doesNotMatch(source, /\b(?:window|globalThis)\.confirm\b/);
+	assert.match(source, /window\.addEventListener\('beforeunload',\s*warn\)/);
+	assert.match(source, /window\.removeEventListener\('beforeunload',\s*warn\)/);
+});
+
+test('Public membership route wires createUnsavedNavigationGuard, UnsavedNavigationDialog, cleaned-up beforeunload, and submit/checkout/magic-link bypasses', () => {
+	const source = readRepoFile('src/routes/groups/[slug]/membership/+page.svelte');
+
+	assert.match(source, /import\s*\{[^}]*\bonMount\b[^}]*\}\s*from\s*'svelte'/);
+	assert.match(
+		source,
+		/import\s*\{[^}]*\bbeforeNavigate\b[^}]*\bgoto\b[^}]*\}\s*from\s*'\$app\/navigation'/
+	);
+	assert.match(
+		source,
+		/import\s*\{[^}]*\bcreateUnsavedNavigationGuard\b[^}]*\}\s*from\s*'#lib\/client\/navigation'/
+	);
+	assert.match(
+		source,
+		/import\s+UnsavedNavigationDialog\s+from\s+'#lib\/components\/ui\/UnsavedNavigationDialog\.svelte'/
+	);
+	assert.match(source, /function\s+serializeMembershipDraftSnapshot\(\)/);
+	assert.match(source, /selectedTierId:\s*String\(selectedTierId\s*\|\|\s*''\)/);
+	assert.match(source, /selectedBillingInterval:\s*String\(selectedBillingInterval\s*\|\|\s*''\)/);
+	assert.match(
+		source,
+		/createUnsavedNavigationGuard\(\{\s*isDirty:\s*\(\)\s*=>\s*isDraftDirty\s*&&\s*!busy\s*&&\s*!guestMagicLinkBusy\s*&&\s*!memberActionBusy,/s
+	);
+	assert.match(
+		source,
+		/beforeNavigate\(\(navigation\)\s*=>\s*\{\s*unsavedNavigationGuard\.handleBeforeNavigate\(navigation\);/s
+	);
+	assert.match(source, /<UnsavedNavigationDialog[\s\S]*open=\{leaveConfirmOpen\}/);
+	assert.doesNotMatch(source, /\b(?:window|globalThis)\.confirm\b/);
+	assert.match(source, /window\.addEventListener\('beforeunload',\s*warn\)/);
+	assert.match(source, /window\.removeEventListener\('beforeunload',\s*warn\)/);
+});
+
+test('createUnsavedNavigationGuard intercepts dirty accounting tab switches without mutating activeTab on cancel and allows clean pagination', async () => {
+	let activeTab = 'enter';
+	let dirty = true;
+	let dialogOpen = false;
+	/** @type {string[]} */
+	const navigated = [];
+
+	/** @type {ReturnType<typeof createUnsavedNavigationGuard>} */
+	let guard;
+	guard = createUnsavedNavigationGuard({
+		isDirty: () => dirty,
+		navigate: async (target) => {
+			navigated.push(target);
+			const resumedBlocked = guard.handleBeforeNavigate({
+				type: 'goto',
+				shallow: false,
+				willUnload: false,
+				from: { url: new URL('https://3fp.org/groups/tbag/manage/accounting?tab=enter') },
+				to: { url: new URL(target, 'https://3fp.org') },
+				cancel: () => {
+					throw new Error('resumed navigation should not be cancelled');
+				}
+			});
+			assert.equal(resumedBlocked, false);
+		},
+		onOpenChange: (open) => {
+			dialogOpen = open;
+		}
+	});
+
+	// Dirty tab switch is intercepted before activeTab changes
+	const intercepted = guard.requestNavigation('/groups/tbag/manage/accounting?tab=reports', {
+		onConfirm: () => {
+			dirty = false;
+			activeTab = 'reports';
+		}
+	});
+	assert.equal(intercepted, true);
+	assert.equal(dialogOpen, true);
+	assert.equal(activeTab, 'enter');
+
+	// Cancelling preserves activeTab and dirty draft
+	guard.cancelLeave();
+	assert.equal(dialogOpen, false);
+	assert.equal(activeTab, 'enter');
+	assert.equal(dirty, true);
+	assert.deepEqual(navigated, []);
+
+	// Confirming runs onConfirm, resets dirty state, updates activeTab, and navigates
+	const interceptedAgain = guard.requestNavigation('/groups/tbag/manage/accounting?tab=reports', {
+		onConfirm: () => {
+			dirty = false;
+			activeTab = 'reports';
+		}
+	});
+	assert.equal(interceptedAgain, true);
+	assert.equal(await guard.confirmLeave(), true);
+	assert.equal(activeTab, 'reports');
+	assert.equal(dirty, false);
+	assert.equal(dialogOpen, false);
+	assert.deepEqual(navigated, ['/groups/tbag/manage/accounting?tab=reports']);
+
+	// Clean pagination proceeds immediately without opening the dialog
+	let paginationCancelled = false;
+	const paginationBlocked = guard.handleBeforeNavigate({
+		type: 'goto',
+		shallow: false,
+		willUnload: false,
+		from: { url: new URL('https://3fp.org/groups/tbag/manage/accounting?tab=banking') },
+		to: {
+			url: new URL('https://3fp.org/groups/tbag/manage/accounting?tab=banking&bankReviewPage=2')
+		},
+		cancel: () => {
+			paginationCancelled = true;
+		}
+	});
+	assert.equal(paginationBlocked, false);
+	assert.equal(paginationCancelled, false);
+	assert.equal(dialogOpen, false);
 });

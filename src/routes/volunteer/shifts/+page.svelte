@@ -426,7 +426,7 @@
 	{/if}
 
 	<div
-		class="bg-surface-950 text-surface-50 flex flex-col gap-16 px-6 py-12 sm:px-10 lg:px-14 lg:py-16"
+		class="bg-surface-950 text-surface-50 flex flex-col gap-16 px-6 py-12 [color-scheme:dark] sm:px-10 lg:px-14 lg:py-16"
 	>
 		{#if !user}
 			<!-- SIGNED-OUT STATE -->
@@ -814,7 +814,7 @@
 		onclick={handleCancelDialogClick}
 		aria-labelledby="cancel-shift-dialog-title"
 		aria-describedby="cancel-shift-dialog-desc"
-		class="bg-surface-900 text-surface-50 border-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg flex-col gap-5 overflow-y-auto overscroll-contain border-2 border-t-4 p-6 open:flex"
+		class="bg-surface-900 text-surface-50 border-primary-500 backdrop:bg-surface-950/80 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg flex-col gap-5 overflow-y-auto overscroll-contain border-2 border-t-4 p-6 [color-scheme:dark] open:flex"
 	>
 		<div class="flex flex-col gap-2">
 			<p class="text-primary-500 m-0 text-xs font-bold tracking-[0.22em] uppercase">

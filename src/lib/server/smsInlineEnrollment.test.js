@@ -1376,3 +1376,44 @@ test('SmsPreferencesSheet and SmsInlineSection include START + online consent co
 		assert.match(source, /href="\/profile#sms"/, `${name} must deep-link to /profile#sms`);
 	}
 });
+
+test('SmsInlineSection scopes role="status" to non-interactive text in the unsubscribed branch', () => {
+	const inlineSource = readFileSync(
+		resolve('src/lib/components/sms/SmsInlineSection.svelte'),
+		'utf8'
+	);
+
+	const unsubscribedMatch = inlineSource.match(
+		/\{#if smsState\.mode === 'unsubscribed'\}([\s\S]*?)\{\/if\}/
+	);
+	assert.ok(unsubscribedMatch, 'SmsInlineSection.svelte must define the unsubscribed branch');
+	const unsubscribedBlock = unsubscribedMatch[1];
+
+	const outerDivMatch = unsubscribedBlock.match(/<div\b([^>]*)>/);
+	assert.ok(outerDivMatch, 'unsubscribed branch must render an outer wrapper div');
+	assert.doesNotMatch(
+		outerDivMatch[1],
+		/\brole\s*=\s*["']status["']/,
+		'unsubscribed outer wrapper must not set role="status" around the /profile#sms link'
+	);
+
+	const statusRoleMatches = unsubscribedBlock.match(/\brole\s*=\s*["']status["']/g) ?? [];
+	assert.equal(
+		statusRoleMatches.length,
+		1,
+		'unsubscribed branch must have exactly one role="status" attribute'
+	);
+
+	assert.match(
+		unsubscribedBlock,
+		/<div\b[^>]*\brole="status"[^>]*>\s*SMS opted out via STOP\s*<\/div>/,
+		'unsubscribed branch must scope role="status" to the non-interactive opted-out heading text'
+	);
+
+	const statusHeadingEnd = unsubscribedBlock.indexOf('SMS opted out via STOP</div>');
+	const profileLinkIndex = unsubscribedBlock.indexOf('href="/profile#sms"');
+	assert.ok(
+		statusHeadingEnd !== -1 && profileLinkIndex > statusHeadingEnd,
+		'unsubscribed branch must close the role="status" element before the /profile#sms link'
+	);
+});

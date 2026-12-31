@@ -21,8 +21,9 @@
 		isThreeFeetPleaseGroup,
 		THREE_FEET_PLEASE_PUBLIC_HOST_HREF
 	} from '#lib/microsites/threeFeetPlease.js';
+	import { focusScrollTarget } from '#lib/client/focusTarget.js';
 	import { applyVolunteerUrlState, parseVolunteerUrlState } from '#lib/url/directoryUrlState';
-	import { onMount, untrack } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import IconArrowRight from '@lucide/svelte/icons/arrow-right';
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconSearch from '@lucide/svelte/icons/search';
@@ -119,6 +120,8 @@
 		)
 	);
 	let viewerTimezone = $state('UTC');
+	/** @type {HTMLInputElement | null} */
+	let searchInputEl = $state(null);
 	/** @type {HTMLElement | null} */
 	let directoryTopEl = $state(null);
 	let routerReady = false;
@@ -387,7 +390,7 @@
 		}
 	}
 
-	function clearVolunteerFilters() {
+	async function clearVolunteerFilters() {
 		clearTimeout(searchDebounceTimer);
 		clearTimeout(locationDebounceTimer);
 		searchInput = '';
@@ -400,6 +403,12 @@
 		calendarMonthTouched = false;
 		calendarReference = defaultCalendarMonth;
 		syncUrlToState();
+		await tick();
+		if (searchInputEl?.isConnected) {
+			searchInputEl.focus({ preventScroll: true });
+		} else if (directoryTopEl?.isConnected) {
+			focusScrollTarget(directoryTopEl, { scroll: false });
+		}
 	}
 
 	function changeMonth(offset) {
@@ -601,7 +610,7 @@
 	<!-- OPPORTUNITY FINDER -->
 	{#if hasUpcomingEvents}
 		<section
-			class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-6 py-5 sm:px-10 lg:px-12 {isGroupScoped
+			class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-6 py-5 [color-scheme:dark] sm:px-10 lg:px-12 {isGroupScoped
 				? 'border-t-2'
 				: ''}"
 			aria-label="Filter volunteer opportunities"
@@ -616,6 +625,7 @@
 						class="border-surface-700 bg-surface-950 focus-within:border-primary-500 flex border-2"
 					>
 						<input
+							bind:this={searchInputEl}
 							type="search"
 							class="bg-surface-950 text-surface-50 placeholder:text-surface-400 focus-visible:outline-primary-500 min-w-0 flex-1 border-0 px-3.5 py-2.5 text-sm font-medium focus:ring-0 focus-visible:outline-2 focus-visible:outline-offset-[-2px] pointer-coarse:min-h-11"
 							aria-label="Search volunteer opportunities"

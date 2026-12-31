@@ -3868,6 +3868,17 @@ test('/merch/manage mobile layout at 375x667 and 360x800 keeps badges, Delete bu
 				return { destroy() {} };
 			}
 		`,
+		'$app/navigation': `
+			export async function goto() {}
+			export function afterNavigate() {}
+			export function beforeNavigate() {}
+			export function onNavigate() {}
+			export function replaceState() {}
+			export function pushState() {}
+			export async function invalidate() {}
+			export async function invalidateAll() {}
+			export async function refreshAll() {}
+		`,
 		'$app/state': `
 			export const page = {
 				get url() {

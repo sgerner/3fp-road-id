@@ -1086,3 +1086,79 @@ test('FileUploadTrigger, ResponsiveTableScroll, and CoverMediaField adopt adapti
 		/\.cover-media-preview-actions\s+button:focus-visible\s*\{[^}]*box-shadow:\s*0\s+0\s+0\s+\d+px\s+var\(--color-surface-950\);/s
 	);
 });
+
+test('RideEditor inline email success and occurrence error feedback use 900-100 tokens meeting WCAG AA contrast', () => {
+	const rideEditor = readRepoFile('src/lib/components/ride/RideEditor.svelte');
+	const themeCss = readRepoFile('src/3fp.css');
+	const tokens = parseThemeLinearRgb(themeCss);
+
+	/**
+	 * @param {string} name
+	 */
+	const color = (name) => {
+		const value = tokens[name];
+		assert.ok(value, `Missing color token --color-${name} in src/3fp.css`);
+		return value;
+	};
+
+	const emailSuccessSnippet = sliceAround(rideEditor, '{organizerEmailSuccess}', 120, 40);
+	assert.match(emailSuccessSnippet, /\btext-success-900-100\b/);
+	assert.match(emailSuccessSnippet, /\brole="status"/);
+	assert.doesNotMatch(emailSuccessSnippet, /\btext-success-700-300\b/);
+
+	const occurrenceErrorSnippet = sliceAround(rideEditor, '{occurrenceSaveError}', 120, 40);
+	assert.match(occurrenceErrorSnippet, /\btext-error-900-100\b/);
+	assert.match(occurrenceErrorSnippet, /\brole="alert"/);
+	assert.doesNotMatch(occurrenceErrorSnippet, /\btext-error-700-300\b/);
+
+	assert.doesNotMatch(rideEditor, /\btext-success-700-300\b/);
+	assert.doesNotMatch(rideEditor, /\btext-error-700-300\b/);
+
+	const contrastPairs = [
+		{
+			label: 'success-900 on light surface-50',
+			fg: color('success-900'),
+			bg: color('surface-50')
+		},
+		{
+			label: 'success-900 on light surface-100',
+			fg: color('success-900'),
+			bg: color('surface-100')
+		},
+		{
+			label: 'success-100 on dark surface-800',
+			fg: color('success-100'),
+			bg: color('surface-800')
+		},
+		{
+			label: 'success-100 on dark surface-900',
+			fg: color('success-100'),
+			bg: color('surface-900')
+		},
+		{
+			label: 'error-900 on light surface-50',
+			fg: color('error-900'),
+			bg: color('surface-50')
+		},
+		{
+			label: 'error-900 on light surface-100',
+			fg: color('error-900'),
+			bg: color('surface-100')
+		},
+		{
+			label: 'error-100 on dark surface-800',
+			fg: color('error-100'),
+			bg: color('surface-800')
+		},
+		{
+			label: 'error-100 on dark surface-900',
+			fg: color('error-100'),
+			bg: color('surface-900')
+		}
+	];
+
+	for (const pair of contrastPairs) {
+		const ratio = contrastRatio(pair.fg, pair.bg);
+		assert.ok(ratio >= 4.5, `${pair.label} contrast ${ratio.toFixed(2)}:1 is below required 4.5:1`);
+	}
+});

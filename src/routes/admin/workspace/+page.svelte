@@ -50,6 +50,10 @@
 	let confirmInputEl = $state(null);
 	/** @type {HTMLInputElement | null} */
 	let searchInputEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let createUserBtnEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let selectedUserTriggerEl = null;
 	/** @type {HTMLInputElement | null} */
 	let newAliasInputEl = $state(null);
 	/** @type {any} */
@@ -86,6 +90,22 @@
 	async function restoreConfirmFocus(triggerEl, fallbacks) {
 		await tick();
 		restoreDialogFocus(triggerEl, fallbacks);
+	}
+
+	async function closeCreateForm() {
+		createPassword = '';
+		showCreateForm = false;
+		await tick();
+		restoreDialogFocus(createUserBtnEl, [searchInputEl]);
+	}
+
+	async function closeSelectedUser() {
+		const returnFocusEl = selectedUserTriggerEl;
+		selectedUserId = null;
+		selectedUserTriggerEl = null;
+		resetPassword = '';
+		await tick();
+		restoreDialogFocus(returnFocusEl, [searchInputEl, createUserBtnEl]);
 	}
 
 	$effect(() => {
@@ -482,10 +502,12 @@
 				<div class="flex flex-wrap items-center justify-between gap-3">
 					<h2 id="workspace-users-heading" class="m-0 text-xl">Users ({users.length})</h2>
 					<button
+						bind:this={createUserBtnEl}
 						type="button"
 						class="btn btn-sm preset-filled-primary-500"
 						onclick={() => {
 							selectedUserId = null;
+							selectedUserTriggerEl = null;
 							resetPassword = '';
 							createPassword = '';
 							showCreateForm = true;
@@ -526,7 +548,8 @@
 							<button
 								type="button"
 								aria-pressed={isSelected}
-								onclick={() => {
+								onclick={(event) => {
+									selectedUserTriggerEl = event.currentTarget;
 									createPassword = '';
 									resetPassword = '';
 									selectedUserId = user.id;
@@ -620,10 +643,7 @@
 						<button
 							type="button"
 							class="btn btn-sm preset-outlined-surface-500 shrink-0 md:hidden"
-							onclick={() => {
-								createPassword = '';
-								showCreateForm = false;
-							}}
+							onclick={closeCreateForm}
 						>
 							<IconChevronLeft class="h-4 w-4" /> Back
 						</button>
@@ -723,10 +743,7 @@
 							<button
 								type="button"
 								class="btn preset-outlined-surface-500 flex-1 py-3"
-								onclick={() => {
-									createPassword = '';
-									showCreateForm = false;
-								}}
+								onclick={closeCreateForm}
 							>
 								Cancel
 							</button>
@@ -779,10 +796,7 @@
 						<button
 							type="button"
 							class="btn btn-sm preset-outlined-surface-500 shrink-0 md:hidden"
-							onclick={() => {
-								selectedUserId = null;
-								resetPassword = '';
-							}}
+							onclick={closeSelectedUser}
 						>
 							<IconChevronLeft class="h-4 w-4" /> Back
 						</button>

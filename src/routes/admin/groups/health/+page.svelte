@@ -1,5 +1,6 @@
 <script>
 	import { formatDistanceToNow } from 'date-fns';
+	import { tick } from 'svelte';
 	import { slide } from 'svelte/transition';
 	import IconCircleCheck from '@lucide/svelte/icons/circle-check';
 	import IconCircleAlert from '@lucide/svelte/icons/circle-alert';
@@ -46,6 +47,8 @@
 	let pageSize = $state(24);
 	/** @type {any} */
 	let expandedGroups = $state(new Set());
+	/** @type {HTMLInputElement | null} */
+	let searchInputEl = $state(null);
 
 	/** @type {any} */
 	const healthData = $derived(data.healthData);
@@ -166,6 +169,19 @@
 		expandedGroups = new Set(expandedGroups);
 	}
 
+	async function clearSearchTerm() {
+		searchTerm = '';
+		await tick();
+		searchInputEl?.focus({ preventScroll: true });
+	}
+
+	async function clearAllFilters() {
+		statusFilter = 'all';
+		searchTerm = '';
+		await tick();
+		searchInputEl?.focus({ preventScroll: true });
+	}
+
 	$effect(() => {
 		// Reset page when search changes
 		if (searchTerm) {
@@ -208,6 +224,7 @@
 				class="text-surface-300 pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2"
 			/>
 			<input
+				bind:this={searchInputEl}
 				type="text"
 				aria-label="Search groups"
 				bind:value={searchTerm}
@@ -219,7 +236,7 @@
 					class="text-surface-300 hover:text-primary-500 absolute top-1/2 right-0 inline-flex size-10 -translate-y-1/2 items-center justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 					type="button"
 					aria-label="Clear group search"
-					onclick={() => (searchTerm = '')}
+					onclick={clearSearchTerm}
 				>
 					<IconX class="size-4" />
 				</button>
@@ -285,14 +302,7 @@
 				<span class="text-surface-300 font-medium">matching "{searchTerm}"</span>
 			{/if}
 		</p>
-		<button
-			class="btn btn-sm preset-outlined-surface-500"
-			type="button"
-			onclick={() => {
-				statusFilter = 'all';
-				searchTerm = '';
-			}}
-		>
+		<button class="btn btn-sm preset-outlined-surface-500" type="button" onclick={clearAllFilters}>
 			Clear Filters
 		</button>
 	</section>
@@ -605,10 +615,7 @@
 			<button
 				class="btn preset-filled-primary-500 mt-4 px-7 py-4"
 				type="button"
-				onclick={() => {
-					searchTerm = '';
-					statusFilter = 'all';
-				}}
+				onclick={clearAllFilters}
 			>
 				Clear All Filters
 			</button>

@@ -163,6 +163,11 @@ before(async () => {
 			globalThis.__DEFER_NEXT_DELETE = false;
 			globalThis.__RESOLVE_DEFERRED_DELETE = null;
 			globalThis.__NEXT_DELETE_ERROR = '';
+			globalThis.__POST_LOG = [];
+			globalThis.__DEFER_NEXT_POST = false;
+			globalThis.__RESOLVE_DEFERRED_POST = null;
+			globalThis.__NEXT_POST_ERROR = '';
+			globalThis.__NEXT_POST_DATA = null;
 
 			const originalFetch = window.fetch.bind(window);
 			window.fetch = async (input, init = {}) => {
@@ -197,6 +202,37 @@ before(async () => {
 						headers: { 'content-type': 'application/json' }
 					});
 				}
+				if (method === 'POST') {
+					let parsedBody = null;
+					if (typeof init?.body === 'string' && init.body) {
+						try {
+							parsedBody = JSON.parse(init.body);
+						} catch {
+							parsedBody = init.body;
+						}
+					}
+					globalThis.__POST_LOG.push({ url, method, body: parsedBody });
+					if (globalThis.__DEFER_NEXT_POST) {
+						globalThis.__DEFER_NEXT_POST = false;
+						await new Promise((resolve) => {
+							globalThis.__RESOLVE_DEFERRED_POST = resolve;
+						});
+					}
+					if (globalThis.__NEXT_POST_ERROR) {
+						const errMsg = globalThis.__NEXT_POST_ERROR;
+						globalThis.__NEXT_POST_ERROR = '';
+						return new Response(JSON.stringify({ error: errMsg }), {
+							status: 500,
+							headers: { 'content-type': 'application/json' }
+						});
+					}
+					const responseData = globalThis.__NEXT_POST_DATA ?? { sent: 0 };
+					globalThis.__NEXT_POST_DATA = null;
+					return new Response(JSON.stringify({ ok: true, data: responseData }), {
+						status: 200,
+						headers: { 'content-type': 'application/json' }
+					});
+				}
 				if (url.startsWith('/api/')) {
 					return new Response(JSON.stringify({ ok: true, data: [] }), {
 						status: 200,
@@ -215,6 +251,11 @@ before(async () => {
 				globalThis.__DEFER_NEXT_DELETE = false;
 				globalThis.__RESOLVE_DEFERRED_DELETE = null;
 				globalThis.__NEXT_DELETE_ERROR = '';
+				globalThis.__POST_LOG = [];
+				globalThis.__DEFER_NEXT_POST = false;
+				globalThis.__RESOLVE_DEFERRED_POST = null;
+				globalThis.__NEXT_POST_ERROR = '';
+				globalThis.__NEXT_POST_DATA = null;
 				window.history.replaceState({}, '', pathname);
 				globalThis.__ROUTE_HREF = window.location.href;
 				globalThis.__notifyRouteChange?.();
@@ -405,6 +446,18 @@ async function getDeleteLog(page) {
 		() =>
 			/** @type {Array<{ url: string; method: string; body: any }>} */ (
 				Reflect.get(globalThis, '__DELETE_LOG')
+			)
+	);
+}
+
+/**
+ * @param {import('playwright').Page} page
+ */
+async function getPostLog(page) {
+	return page.evaluate(
+		() =>
+			/** @type {Array<{ url: string; method: string; body: any }>} */ (
+				Reflect.get(globalThis, '__POST_LOG')
 			)
 	);
 }
@@ -822,6 +875,223 @@ test('Ride co-host removal, sponsorship cancellation, and profile photo removal 
 		assert.equal(await removePhotoBtn.count(), 0, 'Remove photo button should unmount');
 
 		await assertFocusedButtonText(page, 'Upload photo', 'profile photo remove surviving focus');
+
+		// =========================================================================
+		// 4. PARTICIPANT EMAIL BROADCAST (RideEditor.svelte)
+		// =========================================================================
+		await page.evaluate(async () => {
+			const mountRideEditor = Reflect.get(globalThis, '__mountRideEditor');
+			await mountRideEditor({
+				pageTitle: 'Manage Saturday Morning Ride',
+				manageMode: true,
+				currentUser: { id: 'owner-1', email: 'owner@example.com' },
+				currentProfile: { full_name: 'Ride Owner', email: 'owner@example.com' },
+				initialRide: {
+					activity: {
+						id: 'ride-1',
+						title: 'Saturday Morning Ride',
+						slug: 'saturday-morning-ride',
+						status: 'published',
+						timezone: 'America/Phoenix',
+						host_user_id: 'owner-1',
+						starts_at: '2026-12-28T15:00:00Z',
+						ends_at: '2026-12-28T17:00:00Z',
+						start_location_name: 'Tempe Town Lake',
+						contact_email: 'owner@example.com'
+					},
+					rideDetails: {
+						participant_visibility: 'public',
+						is_no_drop: true,
+						image_urls: []
+					},
+					hosts: [],
+					occurrences: [
+						{
+							id: 'occ-active',
+							status: 'scheduled',
+							starts_at: '2026-12-28T15:00:00Z',
+							ends_at: '2026-12-28T17:00:00Z',
+							title_override: 'Canal Loop',
+							rsvps: [
+								{ id: 'rsvp-1', status: 'going', participantEmail: 'rider1@example.com' },
+								{ id: 'rsvp-2', status: 'going', participantEmail: 'rider2@example.com' },
+								{ id: 'rsvp-3', status: 'going', participantEmail: 'rider1@example.com' },
+								{ id: 'rsvp-4', status: 'cancelled', participantEmail: 'cancelled@example.com' }
+							]
+						},
+						{
+							id: 'occ-empty',
+							status: 'scheduled',
+							starts_at: '2027-01-04T15:00:00Z',
+							ends_at: '2027-01-04T17:00:00Z',
+							title_override: 'Quiet Ride',
+							rsvps: [{ id: 'rsvp-5', status: 'cancelled', participantEmail: 'gone@example.com' }]
+						}
+					],
+					emailTemplates: [],
+					exclusions: [],
+					difficultyLevels: [],
+					ridingDisciplines: []
+				}
+			});
+		});
+
+		await page
+			.locator('[aria-label="Ride management sections"] button', {
+				hasText: 'Email Participants'
+			})
+			.click();
+
+		const occurrenceSelect = page.getByLabel('Occurrence');
+		const subjectInput = page.getByLabel('Subject');
+		const messageInput = page.getByLabel('Message');
+		const sendEmailBtn = page.getByRole('button', { name: 'Send to participants' });
+		const emailAlert = page.locator('[role="alert"]');
+		await sendEmailBtn.waitFor();
+
+		// Blank subject & message -> inline error, no ConfirmDialog, no POST
+		await sendEmailBtn.click();
+		await emailAlert.waitFor({ state: 'visible' });
+		assert.match((await emailAlert.textContent()) || '', /subject and message/i);
+		assert.equal(await confirmDialog.count(), 0, 'Blank fields must not open ConfirmDialog');
+		assert.equal((await getPostLog(page)).length, 0, 'Blank fields must not POST');
+
+		// Blank message only -> inline error, no ConfirmDialog, no POST
+		await subjectInput.fill('   Route change   ');
+		await sendEmailBtn.click();
+		assert.match((await emailAlert.textContent()) || '', /message/i);
+		assert.equal(await confirmDialog.count(), 0, 'Blank message must not open ConfirmDialog');
+		assert.equal((await getPostLog(page)).length, 0);
+
+		// Blank subject only -> inline error, no ConfirmDialog, no POST
+		await subjectInput.fill('   ');
+		await messageInput.fill('Meet at the north pavilion.');
+		await sendEmailBtn.click();
+		assert.match((await emailAlert.textContent()) || '', /subject/i);
+		assert.equal(await confirmDialog.count(), 0, 'Blank subject must not open ConfirmDialog');
+		assert.equal((await getPostLog(page)).length, 0);
+
+		// Zero active recipients -> inline error, no ConfirmDialog, no POST
+		await subjectInput.fill('  Route change  ');
+		await occurrenceSelect.selectOption('occ-empty');
+		await sendEmailBtn.click();
+		assert.match((await emailAlert.textContent()) || '', /no active participants/i);
+		assert.equal(await confirmDialog.count(), 0, 'Zero recipients must not open ConfirmDialog');
+		assert.equal((await getPostLog(page)).length, 0);
+
+		// Active recipients + filled fields -> opens primary ConfirmDialog with occurrence, recipient count, trimmed subject, and irreversible warning
+		await occurrenceSelect.selectOption('occ-active');
+		await sendEmailBtn.click();
+		await confirmDialog.waitFor();
+		assert.equal((await getPostLog(page)).length, 0, 'Opening ConfirmDialog must not POST');
+		await assertFocusedButtonText(page, 'Cancel', 'participant email confirm');
+
+		const emailDialogText = (await confirmDialog.textContent()) || '';
+		assert.match(emailDialogText, /Send email to participants\?/);
+		assert.match(emailDialogText, /Canal Loop/);
+		assert.match(emailDialogText, /2 active recipients/);
+		assert.match(emailDialogText, /Route change/);
+		assert.match(emailDialogText, /cannot be unsent/i);
+		assert.equal(
+			await confirmDialog.locator('.confirm-dialog__icon--primary').count(),
+			1,
+			'Participant email dialog should use primary tone'
+		);
+
+		if (saveScreenshots) {
+			await page.screenshot({ path: '/tmp/confirm-ride-participant-email.png' });
+		}
+
+		// Dismiss via Cancel -> zero POST calls, focus restored to Send to participants, draft preserved
+		await confirmDialog.locator('button', { hasText: 'Cancel' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal((await getPostLog(page)).length, 0);
+		await assertFocusedButtonText(page, 'Send to participants', 'participant email cancel');
+		assert.equal(await subjectInput.inputValue(), '  Route change  ');
+		assert.equal(await messageInput.inputValue(), 'Meet at the north pavilion.');
+
+		// Dismiss via Escape -> zero POST calls
+		await sendEmailBtn.click();
+		await confirmDialog.waitFor();
+		await page.keyboard.press('Escape');
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal((await getPostLog(page)).length, 0);
+
+		// Dismiss via close icon -> zero POST calls
+		await sendEmailBtn.click();
+		await confirmDialog.waitFor();
+		await confirmDialog.locator('button[aria-label="Close confirmation dialog"]').click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal((await getPostLog(page)).length, 0);
+
+		// Dismiss via backdrop -> zero POST calls
+		await sendEmailBtn.click();
+		await confirmDialog.waitFor();
+		await page.mouse.click(8, 8);
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal((await getPostLog(page)).length, 0);
+
+		// Confirm with deferred POST -> busy guards block Escape/backdrop, then delivers POST and clears draft
+		await page.evaluate(() => {
+			Reflect.set(globalThis, '__DEFER_NEXT_POST', true);
+			Reflect.set(globalThis, '__NEXT_POST_DATA', { sent: 2 });
+		});
+		await sendEmailBtn.click();
+		await confirmDialog.waitFor();
+		await confirmDialog.locator('button', { hasText: 'Send email' }).click();
+
+		const emailBusyBtn = confirmDialog.locator('button[aria-busy="true"]');
+		await emailBusyBtn.waitFor();
+		assert.equal(await emailBusyBtn.isDisabled(), true);
+		assert.match((await emailBusyBtn.textContent()) || '', /Sending…/);
+		assert.equal(await confirmDialog.locator('button', { hasText: 'Cancel' }).isDisabled(), true);
+
+		await page.keyboard.press('Escape');
+		await page.mouse.click(8, 8);
+		assert.equal(
+			await confirmDialog.count(),
+			1,
+			'Participant email dialog must stay open while POST is in flight'
+		);
+
+		await page.evaluate(() => {
+			const resolvePost = Reflect.get(globalThis, '__RESOLVE_DEFERRED_POST');
+			resolvePost?.();
+		});
+		await confirmDialog.waitFor({ state: 'hidden' });
+
+		const postLog = await getPostLog(page);
+		assert.equal(postLog.length, 1);
+		assert.equal(postLog[0].url, '/api/rides/ride-1/emails');
+		assert.deepEqual(postLog[0].body, {
+			occurrenceId: 'occ-active',
+			subject: '  Route change  ',
+			body: 'Meet at the north pavilion.'
+		});
+
+		const emailStatus = page.locator('[role="status"]');
+		await emailStatus.waitFor({ state: 'visible' });
+		assert.match((await emailStatus.textContent()) || '', /Sent 2 emails\./);
+		assert.equal(await subjectInput.inputValue(), '');
+		assert.equal(await messageInput.inputValue(), '');
+		await assertFocusedButtonText(page, 'Send to participants', 'participant email send focus');
+
+		// Failed POST clears previous success status, shows error, and preserves draft for retry
+		await subjectInput.fill('Weather alert');
+		await messageInput.fill('Bring rain shells.');
+		await page.evaluate(() => {
+			Reflect.set(globalThis, '__NEXT_POST_ERROR', 'Email service unavailable.');
+		});
+		await sendEmailBtn.click();
+		await confirmDialog.waitFor();
+		await confirmDialog.locator('button', { hasText: 'Send email' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+
+		await emailAlert.waitFor({ state: 'visible' });
+		assert.match((await emailAlert.textContent()) || '', /Email service unavailable\./);
+		assert.equal(await emailStatus.count(), 0, 'Previous success status should clear before retry');
+		assert.equal(await subjectInput.inputValue(), 'Weather alert');
+		assert.equal(await messageInput.inputValue(), 'Bring rain shells.');
 
 		assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
 	} finally {
