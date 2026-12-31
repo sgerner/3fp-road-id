@@ -1438,3 +1438,367 @@ test('ReconciliationWorkspace meets >=4.5:1 contrast in light and dark modes, wi
 		await mobileContext.close();
 	}
 });
+
+test('accounting inputs meet 44px coarse-pointer targets, bank metadata uses text-surface-700-300 with >=4.5:1 contrast, and journal remove buttons expose row-specific aria-labels', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const fixtureWithFeedItem = {
+		...buildAccountingFixtureData(),
+		year: 2026,
+		budgets: [],
+		feed_items: [
+			{
+				id: 'feed-item-mercury-1',
+				provider: 'mercury',
+				status: 'needs_review',
+				transaction_date: '2026-04-02',
+				description: 'Local Bike Shop tubes',
+				amount_cents: -3200,
+				account_id: 'acct-checking',
+				raw: {
+					counterpartyName: 'Local Bike Shop',
+					method: 'ACH'
+				},
+				match_candidates: [
+					{
+						id: 'entry-match-1',
+						entry_date: '2026-04-02',
+						description: 'Tube restock',
+						amount_cents: 3200,
+						reason: 'Exact amount'
+					}
+				]
+			}
+		]
+	};
+
+	/**
+	 * Measure rendered WCAG contrast ratio of an element's computed text color against its effective
+	 * composited background color across ancestor containers.
+	 * @param {import('playwright').Locator} locator
+	 */
+	async function measureEffectiveContrast(locator) {
+		return locator.evaluate((el) => {
+			for (const animation of el.getAnimations()) {
+				animation.finish();
+			}
+			const canvas = document.createElement('canvas');
+			canvas.width = 1;
+			canvas.height = 1;
+			const ctx = canvas.getContext('2d', { willReadFrequently: true });
+			if (!ctx) throw new Error('Failed to create 2D canvas context');
+
+			/** @param {string} cssColor */
+			const parseRgba = (cssColor) => {
+				ctx.clearRect(0, 0, 1, 1);
+				ctx.fillStyle = cssColor;
+				ctx.fillRect(0, 0, 1, 1);
+				const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+				return [r, g, b, a / 255];
+			};
+
+			/** @type {Element[]} */
+			const chain = [];
+			/** @type {Element | null} */
+			let cur = el;
+			while (cur) {
+				chain.push(cur);
+				cur = cur.parentElement;
+			}
+			chain.reverse();
+
+			const isDark = document.documentElement.classList.contains('dark');
+			let bg = isDark ? [0, 0, 0] : [255, 255, 255];
+			for (const node of chain) {
+				const [r, g, b, a] = parseRgba(getComputedStyle(node).backgroundColor);
+				if (a > 0) {
+					bg = [r * a + bg[0] * (1 - a), g * a + bg[1] * (1 - a), b * a + bg[2] * (1 - a)];
+				}
+			}
+
+			const style = getComputedStyle(el);
+			const opacity = Number.parseFloat(style.opacity || '1');
+			const [fr, fg, fb, fa] = parseRgba(style.color);
+			const effectiveAlpha = fa * opacity;
+			const fgRgb = [
+				fr * effectiveAlpha + bg[0] * (1 - effectiveAlpha),
+				fg * effectiveAlpha + bg[1] * (1 - effectiveAlpha),
+				fb * effectiveAlpha + bg[2] * (1 - effectiveAlpha)
+			];
+
+			/** @param {number[]} rgb */
+			const luminance = (rgb) => {
+				const [r, g, b] = rgb.map((channel) => {
+					const s = channel / 255;
+					return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+				});
+				return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+			};
+
+			const fgLum = luminance(fgRgb);
+			const bgLum = luminance(bg);
+			const ratio = (Math.max(fgLum, bgLum) + 0.05) / (Math.min(fgLum, bgLum) + 0.05);
+			return {
+				ratio,
+				color: style.color,
+				opacity: style.opacity,
+				effectiveBg: `rgb(${Math.round(bg[0])}, ${Math.round(bg[1])}, ${Math.round(bg[2])})`
+			};
+		});
+	}
+
+	/**
+	 * @param {import('playwright').Locator} locator
+	 */
+	async function getClassSet(locator) {
+		const className = (await locator.getAttribute('class')) || '';
+		return new Set(className.split(/\s+/).filter(Boolean));
+	}
+
+	// 1. Mobile coarse-pointer checks: all 8 inputs/selects declare coarse-pointer classes and render >= 44px tall
+	const mobileContext = await browser.newContext({
+		viewport: { width: 390, height: 844 },
+		hasTouch: true,
+		isMobile: true
+	});
+	const mobilePage = await mobileContext.newPage();
+
+	try {
+		await mobilePage.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await mobilePage.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await mobilePage.evaluate(
+			async ({ pathname, data }) => {
+				await /** @type {any} */ (globalThis).__mountRoute({ pathname, data });
+			},
+			{
+				pathname: '/groups/tempe-bicycle-action-group/manage/accounting',
+				data: fixtureWithFeedItem
+			}
+		);
+
+		const isCoarse = await mobilePage.evaluate(
+			() => window.matchMedia('(pointer: coarse)').matches
+		);
+		assert.equal(isCoarse, true, 'Expected mobile touch context to match (pointer: coarse)');
+
+		/**
+		 * @param {string} label
+		 * @param {import('playwright').Locator} locator
+		 * @param {string[]} expectedClasses
+		 */
+		async function assertCoarseControl(label, locator, expectedClasses) {
+			await locator.waitFor({ state: 'visible' });
+			const classes = await getClassSet(locator);
+			for (const cls of expectedClasses) {
+				assert.ok(classes.has(cls), `${label} must include class ${cls}`);
+			}
+			const box = await locator.boundingBox();
+			assert.ok(box, `Expected bounding box for ${label}`);
+			assert.ok(
+				Math.round(box.height) >= 44,
+				`Expected ${label} height >= 44px on coarse pointer, got ${box.height}px`
+			);
+		}
+
+		// Buckets tab: inline account name, code, and bucket select
+		await mobilePage.getByRole('button', { name: 'Buckets', exact: true }).click();
+		await assertCoarseControl(
+			'inline account name input',
+			mobilePage.locator('#account-name-acct-checking'),
+			['pointer-coarse:h-auto', 'pointer-coarse:min-h-11']
+		);
+		await assertCoarseControl(
+			'inline account code input',
+			mobilePage.locator('#account-code-acct-checking'),
+			['pointer-coarse:h-auto', 'pointer-coarse:min-h-11']
+		);
+		await assertCoarseControl(
+			'inline account bucket select',
+			mobilePage.locator('#account-bucket-acct-checking'),
+			['pointer-coarse:h-auto', 'pointer-coarse:min-h-11']
+		);
+
+		// Budgets tab: fiscal year select
+		await mobilePage.getByRole('button', { name: 'Budgets', exact: true }).click();
+		await assertCoarseControl(
+			'budget fiscal year select',
+			mobilePage.locator('#accounting-budget-fiscal-year'),
+			['pointer-coarse:h-auto', 'pointer-coarse:min-h-11']
+		);
+
+		// Reports tab: reporting period select and custom start/end date inputs
+		await mobilePage.getByRole('button', { name: 'Reports', exact: true }).click();
+		const reportingPeriodSelect = mobilePage.getByRole('combobox', { name: 'Reporting period' });
+		await assertCoarseControl('reporting period select', reportingPeriodSelect, [
+			'pointer-coarse:h-auto',
+			'pointer-coarse:min-h-11'
+		]);
+		await reportingPeriodSelect.selectOption('custom');
+		await assertCoarseControl(
+			'custom report start date input',
+			mobilePage.locator('#report-period-from'),
+			['pointer-coarse:h-auto', 'pointer-coarse:min-h-11']
+		);
+		await assertCoarseControl(
+			'custom report end date input',
+			mobilePage.locator('#report-period-to'),
+			['pointer-coarse:h-auto', 'pointer-coarse:min-h-11']
+		);
+
+		// Bank Feeds tab: match candidate select
+		await mobilePage.getByRole('button', { name: 'Bank Feeds', exact: true }).click();
+		await assertCoarseControl(
+			'bank feed match candidate select',
+			mobilePage.getByRole('combobox', { name: 'Existing transaction match' }),
+			['pointer-coarse:min-h-11', 'pointer-coarse:py-2']
+		);
+	} finally {
+		await mobileContext.close();
+	}
+
+	// 2. Desktop checks: compact desktop heights preserved, 5 bank metadata/heading elements use
+	//    text-surface-700-300 with >= 4.5:1 contrast in dark & light modes, and journal remove buttons
+	//    expose row-specific aria-labels while keeping title="Remove Line"
+	const desktopContext = await browser.newContext({
+		viewport: { width: 1280, height: 900 },
+		hasTouch: false
+	});
+	const desktopPage = await desktopContext.newPage();
+
+	try {
+		await desktopPage.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await desktopPage.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await desktopPage.evaluate(
+			async ({ pathname, data }) => {
+				await /** @type {any} */ (globalThis).__mountRoute({ pathname, data });
+			},
+			{
+				pathname: '/groups/tempe-bicycle-action-group/manage/accounting',
+				data: fixtureWithFeedItem
+			}
+		);
+
+		// Compact desktop height preserved on fine pointer
+		await desktopPage.getByRole('button', { name: 'Buckets', exact: true }).click();
+		const desktopAccountNameBox = await desktopPage
+			.locator('#account-name-acct-checking')
+			.boundingBox();
+		assert.ok(desktopAccountNameBox, 'Expected desktop account name bounding box');
+		assert.ok(
+			desktopAccountNameBox.height <= 38,
+			`Expected compact desktop account name input (~36px), got ${desktopAccountNameBox.height}px`
+		);
+
+		// Bank Feeds tab with feed item: Connections headings + bank transaction metadata + Mercury detail label
+		await desktopPage.getByRole('button', { name: 'Bank Feeds', exact: true }).click();
+		await desktopPage.locator('button[aria-controls="bank-connections-content"]').click();
+
+		const connectedAccountsHeading = desktopPage.locator('p', { hasText: /^Connected Accounts$/ });
+		const importCsvHeading = desktopPage.locator('p', { hasText: /^Import CSV$/ });
+		const bankTxMetadata = desktopPage.locator('span', { hasText: /·\s*mercury/i }).first();
+		const mercuryDetailLabel = desktopPage.locator('span', { hasText: /^To\/From:$/ }).first();
+
+		/** @type {Array<[string, import('playwright').Locator]>} */
+		const populatedBankTargets = [
+			['Connected Accounts heading', connectedAccountsHeading],
+			['Import CSV heading', importCsvHeading],
+			['bank transaction date and provider metadata', bankTxMetadata],
+			['Mercury detail label', mercuryDetailLabel]
+		];
+
+		for (const [label, locator] of populatedBankTargets) {
+			await locator.waitFor({ state: 'visible' });
+			const classes = await getClassSet(locator);
+			assert.ok(classes.has('text-surface-700-300'), `${label} must use text-surface-700-300`);
+			for (const lowOpacity of ['opacity-40', 'opacity-50', 'opacity-60']) {
+				assert.ok(!classes.has(lowOpacity), `${label} must not use ${lowOpacity}`);
+			}
+		}
+
+		for (const theme of ['dark', 'light']) {
+			await desktopPage.evaluate((mode) => {
+				document.documentElement.classList.toggle('dark', mode === 'dark');
+			}, theme);
+
+			for (const [label, locator] of populatedBankTargets) {
+				const contrast = await measureEffectiveContrast(locator);
+				assert.ok(
+					contrast.ratio >= 4.5,
+					`Expected ${label} contrast >= 4.5:1 in ${theme} mode, got ${contrast.ratio.toFixed(2)}:1 (${contrast.color} on ${contrast.effectiveBg}, opacity=${contrast.opacity})`
+				);
+			}
+		}
+
+		// Advanced tab: journal row remove buttons
+		await desktopPage.getByRole('button', { name: 'Advanced', exact: true }).click();
+		for (const rowNumber of [1, 2]) {
+			const removeBtn = desktopPage.getByRole('button', {
+				name: `Remove journal line ${rowNumber}`,
+				exact: true
+			});
+			await removeBtn.waitFor({ state: 'visible' });
+			assert.equal(await removeBtn.getAttribute('aria-label'), `Remove journal line ${rowNumber}`);
+			assert.equal(await removeBtn.getAttribute('title'), 'Remove Line');
+			assert.equal(await removeBtn.isDisabled(), true);
+			const hiddenGlyph = removeBtn.locator('span[aria-hidden="true"]');
+			assert.equal(await hiddenGlyph.count(), 1);
+			assert.equal((await hiddenGlyph.textContent())?.trim(), '×');
+		}
+
+		await desktopPage.getByRole('button', { name: '+ Add Line', exact: true }).click();
+		const thirdRemoveBtn = desktopPage.getByRole('button', {
+			name: 'Remove journal line 3',
+			exact: true
+		});
+		await thirdRemoveBtn.waitFor({ state: 'visible' });
+		assert.equal(await thirdRemoveBtn.getAttribute('title'), 'Remove Line');
+		assert.equal(await thirdRemoveBtn.isDisabled(), false);
+		assert.equal(
+			await desktopPage.locator('button[title="Remove Line"]').count(),
+			3,
+			'All three journal remove buttons must keep title="Remove Line"'
+		);
+
+		// Empty bank-feed state instruction
+		await desktopPage.evaluate(
+			async ({ pathname, data }) => {
+				await /** @type {any} */ (globalThis).__mountRoute({ pathname, data });
+			},
+			{
+				pathname: '/groups/tempe-bicycle-action-group/manage/accounting',
+				data: buildAccountingFixtureData()
+			}
+		);
+		await desktopPage.getByRole('button', { name: 'Bank Feeds', exact: true }).click();
+		const emptyBankInstruction = desktopPage.locator('p', {
+			hasText: 'No bank feeds need review.'
+		});
+		await emptyBankInstruction.waitFor({ state: 'visible' });
+		const emptyClasses = await getClassSet(emptyBankInstruction);
+		assert.ok(
+			emptyClasses.has('text-surface-700-300'),
+			'Empty bank-feed instruction must use text-surface-700-300'
+		);
+		assert.ok(
+			!emptyClasses.has('opacity-60'),
+			'Empty bank-feed instruction must not use opacity-60'
+		);
+		for (const theme of ['dark', 'light']) {
+			await desktopPage.evaluate((mode) => {
+				document.documentElement.classList.toggle('dark', mode === 'dark');
+			}, theme);
+			const contrast = await measureEffectiveContrast(emptyBankInstruction);
+			assert.ok(
+				contrast.ratio >= 4.5,
+				`Expected empty bank-feed instruction contrast >= 4.5:1 in ${theme} mode, got ${contrast.ratio.toFixed(2)}:1 (${contrast.color} on ${contrast.effectiveBg}, opacity=${contrast.opacity})`
+			);
+		}
+	} finally {
+		await desktopContext.close();
+	}
+});

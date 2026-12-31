@@ -2478,7 +2478,7 @@
 														</label>
 														<input
 															id={`account-name-${account.id}`}
-															class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 h-9 min-h-9 w-full border-2 px-2.5 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2"
+															class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 h-9 min-h-9 w-full border-2 px-2.5 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:h-auto pointer-coarse:min-h-11"
 															type="text"
 															name="name"
 															value={account.name}
@@ -2496,7 +2496,7 @@
 														</label>
 														<input
 															id={`account-code-${account.id}`}
-															class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 h-9 min-h-9 w-full border-2 px-2.5 font-mono text-sm focus-visible:outline-2 focus-visible:outline-offset-2"
+															class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 h-9 min-h-9 w-full border-2 px-2.5 font-mono text-sm focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:h-auto pointer-coarse:min-h-11"
 															type="text"
 															name="code"
 															value={account.code}
@@ -2518,7 +2518,7 @@
 															name="displayGroup"
 															value={group.displayGroup}
 															onchange={(event) => handleAccountBucketChange(event, account, kind)}
-															class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 h-9 min-h-9 w-full min-w-9 border-2 py-1 pr-8 pl-2.5 text-xs font-bold focus-visible:outline-2 focus-visible:outline-offset-2"
+															class="border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 h-9 min-h-9 w-full min-w-9 border-2 py-1 pr-8 pl-2.5 text-xs font-bold focus-visible:outline-2 focus-visible:outline-offset-2 pointer-coarse:h-auto pointer-coarse:min-h-11"
 														>
 															{#each rowBucketOptions as option (option)}
 																<option value={option}>{option}</option>
@@ -2655,7 +2655,7 @@
 							onSubmit={(nextYear) => changeBudgetYear(nextYear)}
 							class="flex flex-wrap items-center gap-2"
 							labelClass="text-xs font-semibold whitespace-nowrap"
-							selectClass="select preset-tonal-surface h-9 w-auto text-sm"
+							selectClass="select preset-tonal-surface h-9 w-auto text-sm pointer-coarse:h-auto pointer-coarse:min-h-11"
 							buttonClass="btn btn-sm preset-filled-primary-500 h-9 px-3 font-semibold"
 						/>
 					{/snippet}
@@ -2736,7 +2736,7 @@
 				{/snippet}
 				{#snippet actions()}
 					<select
-						class="select preset-tonal-surface h-9 text-sm"
+						class="select preset-tonal-surface h-9 text-sm pointer-coarse:h-auto pointer-coarse:min-h-11"
 						aria-label="Reporting period"
 						bind:value={reportPeriodKey}
 						onchange={(event) => {
@@ -2753,7 +2753,7 @@
 						<label class="sr-only" for="report-period-from">From</label>
 						<input
 							id="report-period-from"
-							class="input preset-tonal-surface h-9 w-full text-sm sm:w-32"
+							class="input preset-tonal-surface h-9 w-full text-sm sm:w-32 pointer-coarse:h-auto pointer-coarse:min-h-11"
 							type="date"
 							aria-label="Report period start date"
 							bind:value={reportFrom}
@@ -2762,7 +2762,7 @@
 						<label class="sr-only" for="report-period-to">To</label>
 						<input
 							id="report-period-to"
-							class="input preset-tonal-surface h-9 w-full text-sm sm:w-32"
+							class="input preset-tonal-surface h-9 w-full text-sm sm:w-32 pointer-coarse:h-auto pointer-coarse:min-h-11"
 							type="date"
 							aria-label="Report period end date"
 							bind:value={reportTo}
@@ -3879,7 +3879,7 @@
 								<div class="grid gap-6 md:grid-cols-2">
 									<!-- Connected Accounts -->
 									<div class="min-w-0 space-y-3">
-										<p class="text-xs font-bold tracking-wider uppercase opacity-60">
+										<p class="text-surface-700-300 text-xs font-bold tracking-wider uppercase">
 											Connected Accounts
 										</p>
 
@@ -4049,7 +4049,9 @@
 
 									<!-- Manual Import -->
 									<div class="space-y-3">
-										<p class="text-xs font-bold tracking-wider uppercase opacity-60">Import CSV</p>
+										<p class="text-surface-700-300 text-xs font-bold tracking-wider uppercase">
+											Import CSV
+										</p>
 										<form
 											method="POST"
 											use:enhance
@@ -4375,7 +4377,7 @@
 												>
 													{item.amount_cents >= 0 ? '+' : ''}{formatCents(item.amount_cents)}
 												</span>
-												<span class="text-xs opacity-40"
+												<span class="text-surface-700-300 text-xs"
 													>{formatDate(item.transaction_date)} · {item.provider}</span
 												>
 												{#if item.status === 'matched'}
@@ -4392,7 +4394,7 @@
 												class="bg-surface-500/5 border-surface-500/10 mb-2 flex max-w-3xl flex-col gap-2 rounded-lg border p-2 sm:flex-row sm:items-center"
 											>
 												<select
-													class="select preset-tonal-surface min-w-0 flex-1 py-1 text-xs"
+													class="select preset-tonal-surface min-w-0 flex-1 py-1 text-xs pointer-coarse:min-h-11 pointer-coarse:py-2"
 													name="entryId"
 													value={selectedMatch?.id || ''}
 													aria-label="Existing transaction match"
@@ -4423,7 +4425,7 @@
 													<span
 														class="badge preset-tonal-surface max-w-full px-2 py-1 text-[10px] font-semibold normal-case"
 													>
-														<span class="opacity-50">{detail.label}:</span>
+														<span class="text-surface-700-300">{detail.label}:</span>
 														<span class="ml-1 truncate">{detail.value}</span>
 													</span>
 												{/each}
@@ -4534,7 +4536,7 @@
 						<IconCheckCircle2 class="text-success-900 dark:text-success-400 h-10 w-10" />
 					</div>
 					<h3 class="text-lg font-bold">All caught up!</h3>
-					<p class="mt-1 max-w-xs text-sm opacity-60">
+					<p class="text-surface-700-300 mt-1 max-w-xs text-sm">
 						No bank feeds need review. Open Connections to sync, connect an account, or import a
 						CSV.
 					</p>
@@ -4674,9 +4676,10 @@
 								type="button"
 								onclick={() => removeJournalLine(index)}
 								disabled={journalLines.length <= 2}
+								aria-label={`Remove journal line ${index + 1}`}
 								title="Remove Line"
 							>
-								×
+								<span aria-hidden="true">×</span>
 							</button>
 						</div>
 					{/each}
