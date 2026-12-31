@@ -2807,10 +2807,10 @@
 
 			{#if manageMode && activeManageTab === 'hosts'}
 				<section class="card preset-tonal-surface min-w-0 p-5">
-					<div class="mb-4 flex items-center gap-2 text-lg font-semibold">
+					<h2 class="mb-4 flex items-center gap-2 text-lg font-semibold">
 						<IconUsers class="h-5 w-5 shrink-0" />
 						Hosts and Participants
-					</div>
+					</h2>
 					<div class="grid grid-cols-1 gap-6 xl:grid-cols-2">
 						<div class="min-w-0 space-y-4">
 							<div>
@@ -2975,10 +2975,10 @@
 			{#if manageMode && activeManageTab === 'email'}
 				<section class="card preset-tonal-surface min-w-0 p-5">
 					<div class="mb-4 flex flex-wrap items-center justify-between gap-2">
-						<div class="flex items-center gap-2 text-lg font-semibold">
+						<h2 class="flex items-center gap-2 text-lg font-semibold">
 							<IconMail class="h-5 w-5 shrink-0" />
 							Email Participants
-						</div>
+						</h2>
 						{#if selectedOccurrence}
 							<span
 								class="bg-primary-500 text-surface-950 px-2.5 py-1 text-xs font-black tracking-wide uppercase tabular-nums"
@@ -3016,7 +3016,7 @@
 								{organizerEmailSending ? 'Sending...' : 'Send to participants'}
 							</button>
 							{#if organizerEmailSuccess}
-								<span class="text-success-700-300 text-sm" role="status"
+								<span class="text-success-900-100 text-sm" role="status"
 									>{organizerEmailSuccess}</span
 								>
 							{/if}
@@ -3032,10 +3032,10 @@
 
 			{#if manageMode && activeManageTab === 'occurrence'}
 				<section class="card preset-tonal-surface min-w-0 p-5">
-					<div class="mb-4 flex items-center gap-2 text-lg font-semibold">
+					<h2 class="mb-4 flex items-center gap-2 text-lg font-semibold">
 						<IconCalendarClock class="h-5 w-5 shrink-0" />
 						Edit One Occurrence
-					</div>
+					</h2>
 					{#if occurrenceEntries.length}
 						<div class="grid grid-cols-1 gap-4">
 							<label class="block min-w-0">
@@ -3182,7 +3182,7 @@
 										{occurrenceSaving ? 'Saving...' : 'Save occurrence'}
 									</button>
 									{#if occurrenceSaveError}
-										<span class="text-error-700-300 text-sm" role="alert"
+										<span class="text-error-900-100 text-sm" role="alert"
 											>{occurrenceSaveError}</span
 										>
 									{/if}

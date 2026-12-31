@@ -3842,3 +3842,53 @@ test('RideEditor.svelte never wraps buttons inside labels and binds all four add
 		assert.equal(matchingInputs.length, 1, `Expected one <input id="${id}">`);
 	}
 });
+
+test('RideEditor.svelte renders management tab titles as h2 headings and uses 900-100 inline status tokens', () => {
+	const source = readFileSync(
+		resolve(ROOT_DIR, 'src/lib/components/ride/RideEditor.svelte'),
+		'utf8'
+	);
+	const doc = parseDocument(source, { lowerCaseTags: true, lowerCaseAttributeNames: true });
+	const h2s = findElements(doc, (el) => el.name === 'h2');
+
+	const expectedHeadings = [
+		{ title: 'Hosts and Participants', requireMb4: true },
+		{ title: 'Email Participants', requireMb4: false },
+		{ title: 'Edit One Occurrence', requireMb4: true }
+	];
+
+	for (const { title, requireMb4 } of expectedHeadings) {
+		const matchingH2s = h2s.filter(
+			(el) => getTextContent(el).replace(/\s+/g, ' ').trim() === title
+		);
+		assert.equal(matchingH2s.length, 1, `Expected "${title}" to render as a single <h2>`);
+		const classes = (matchingH2s[0].attribs?.class || '').split(/\s+/);
+		assert.ok(classes.includes('text-lg'), `Expected text-lg on <h2> "${title}"`);
+		assert.ok(classes.includes('font-semibold'), `Expected font-semibold on <h2> "${title}"`);
+		if (requireMb4) {
+			assert.ok(classes.includes('mb-4'), `Expected mb-4 on <h2> "${title}"`);
+		} else {
+			assert.ok(
+				!classes.includes('mb-4'),
+				`Expected no mb-4 on <h2> "${title}" inside mb-4 wrapper`
+			);
+		}
+	}
+
+	const spans = findElements(doc, (el) => el.name === 'span');
+	const emailSuccessSpan = spans.find(
+		(el) => getTextContent(el).trim() === '{organizerEmailSuccess}'
+	);
+	assert.ok(emailSuccessSpan, 'Expected inline organizerEmailSuccess status <span>');
+	assert.equal(emailSuccessSpan.attribs?.role, 'status');
+	assert.match(emailSuccessSpan.attribs?.class || '', /\btext-success-900-100\b/);
+	assert.doesNotMatch(emailSuccessSpan.attribs?.class || '', /\btext-success-700-300\b/);
+
+	const occurrenceErrorSpan = spans.find(
+		(el) => getTextContent(el).trim() === '{occurrenceSaveError}'
+	);
+	assert.ok(occurrenceErrorSpan, 'Expected inline occurrenceSaveError alert <span>');
+	assert.equal(occurrenceErrorSpan.attribs?.role, 'alert');
+	assert.match(occurrenceErrorSpan.attribs?.class || '', /\btext-error-900-100\b/);
+	assert.doesNotMatch(occurrenceErrorSpan.attribs?.class || '', /\btext-error-700-300\b/);
+});
