@@ -3,8 +3,11 @@
 	let { data, form } = $props();
 	import { Progress } from '@skeletonlabs/skeleton-svelte';
 	import CoverMediaField from '#lib/components/ai/CoverMediaField.svelte';
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, untrack } from 'svelte';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import * as env from '$app/env/public';
+	import { createUnsavedNavigationGuard } from '#lib/client/navigation';
+	import UnsavedNavigationDialog from '#lib/components/ui/UnsavedNavigationDialog.svelte';
 	import { geocodeAddress } from '#lib/groups/geocoding';
 	import { GROUP_SOCIAL_CHANNELS, isReservedGroupSocialLinkKey } from '#lib/groups/socialLinks.js';
 	import { resolveTaxonomyCategoryIds } from '#lib/groups/taxonomyClassifier.js';
@@ -1080,6 +1083,72 @@
 		hiddenCoverUrl = '';
 		hiddenCoverAlt = '';
 	}
+
+	let submitting = $state(false);
+	let leaveConfirmOpen = $state(false);
+
+	function serializeGroupDraftSnapshot() {
+		return JSON.stringify({
+			name,
+			handle,
+			tagline,
+			description,
+			hiddenCoverUrl,
+			hiddenCoverAlt,
+			city,
+			stateRegion,
+			country,
+			websiteUrl,
+			publicContactEmail,
+			publicPhoneNumber,
+			preferredContactMethod,
+			howToJoinInstructions,
+			socialLinkRows: socialLinkRows.map((row) => ({
+				platform: row.platform,
+				value: row.value
+			})),
+			selectedGroupTypeIds: [...selectedGroupTypeIds].sort(),
+			selectedAudienceFocusIds: [...selectedAudienceFocusIds].sort(),
+			selectedRidingDisciplineIds: [...selectedRidingDisciplineIds].sort(),
+			selectedSkillLevelIds: [...selectedSkillLevelIds].sort(),
+			duplicateOverrideConfirmed
+		});
+	}
+
+	const initialDraftSnapshot = untrack(() => serializeGroupDraftSnapshot());
+	const isDirty = $derived(
+		Boolean(data.groupsNavUser?.id) && serializeGroupDraftSnapshot() !== initialDraftSnapshot
+	);
+
+	const unsavedNavigationGuard = createUnsavedNavigationGuard({
+		isDirty: () => isDirty && !submitting,
+		navigate: (target) => goto(target),
+		onOpenChange: (open) => {
+			leaveConfirmOpen = open;
+		}
+	});
+
+	beforeNavigate((navigation) => {
+		unsavedNavigationGuard.handleBeforeNavigate(navigation);
+	});
+
+	onMount(() => {
+		/** @param {BeforeUnloadEvent} event */
+		const warn = (event) => {
+			if (!isDirty || submitting) return;
+			event.preventDefault();
+			event.returnValue = '';
+		};
+		const resetSubmitting = () => {
+			submitting = false;
+		};
+		window.addEventListener('beforeunload', warn);
+		window.addEventListener('pageshow', resetSubmitting);
+		return () => {
+			window.removeEventListener('beforeunload', warn);
+			window.removeEventListener('pageshow', resetSubmitting);
+		};
+	});
 </script>
 
 <svelte:head>
@@ -1159,7 +1228,13 @@
 			</div>
 		</header>
 
-		<form method="POST" class="flex flex-col">
+		<form
+			method="POST"
+			class="flex flex-col"
+			onsubmit={() => {
+				submitting = true;
+			}}
+		>
 			<!-- Derived non-text fields (geocoded coordinates, visible cover media, serialized visible social links) -->
 			<input type="hidden" id="latitude" name="latitude" value={hiddenLat} />
 			<input type="hidden" id="longitude" name="longitude" value={hiddenLng} />
@@ -1871,3 +1946,13 @@
 		</form>
 	</div>
 {/if}
+
+<UnsavedNavigationDialog
+	open={leaveConfirmOpen}
+	title="Leave group creation?"
+	description="You have unsaved group details. If you leave now, your draft will be lost."
+	confirmLabel="Leave page"
+	cancelLabel="Keep editing"
+	onConfirm={unsavedNavigationGuard.confirmLeave}
+	onCancel={unsavedNavigationGuard.cancelLeave}
+/>
