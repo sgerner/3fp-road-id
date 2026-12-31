@@ -3429,6 +3429,7 @@
 
 	/* Lane Lines fixed asphalt ground rules matching src/routes/admin/+layout.svelte */
 	.manage-page {
+		color-scheme: dark;
 		--color-error-contrast-500: var(--color-surface-950);
 	}
 

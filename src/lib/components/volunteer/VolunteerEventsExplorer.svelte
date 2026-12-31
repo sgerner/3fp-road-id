@@ -601,7 +601,7 @@
 	<!-- OPPORTUNITY FINDER -->
 	{#if hasUpcomingEvents}
 		<section
-			class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-6 py-5 sm:px-10 lg:px-12 {isGroupScoped
+			class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-6 py-5 [color-scheme:dark] sm:px-10 lg:px-12 {isGroupScoped
 				? 'border-t-2'
 				: ''}"
 			aria-label="Filter volunteer opportunities"

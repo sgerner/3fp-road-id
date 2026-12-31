@@ -1243,7 +1243,7 @@
 <!-- ── Main unified Volunteers workspace ──────────────────────────────────── -->
 <section
 	aria-labelledby={sectionHeadingId}
-	class="printable-roster border-tertiary-500 bg-surface-900 text-surface-50 flex w-full min-w-0 flex-col border-t-4"
+	class="printable-roster border-tertiary-500 bg-surface-900 text-surface-50 flex w-full min-w-0 flex-col border-t-4 [color-scheme:dark]"
 >
 	<!-- ── Workspace Header & Roster / Notification Controls ───────────────── -->
 	<div
