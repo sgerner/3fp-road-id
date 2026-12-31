@@ -302,6 +302,7 @@ before(async () => {
 			}
 			export async function invalidateAll() {}
 			export async function refreshAll() {}
+			export function beforeNavigate() {}
 		`,
 		'$app/state': `
 			export const page = {
