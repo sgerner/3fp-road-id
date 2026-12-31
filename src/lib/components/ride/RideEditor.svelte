@@ -3,7 +3,7 @@
 	import { focusScrollTarget } from '#lib/client/focusTarget';
 	import { createUnsavedNavigationGuard, navigateAfterMutation } from '#lib/client/navigation';
 	import { watchImageError } from '#lib/media/optimized';
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import {
 		DEFAULT_RIDE_EMAIL_TEMPLATES,
 		DEFAULT_RIDE_FORM,
@@ -323,8 +323,33 @@
 		};
 	}
 
-	function removeExclusion(id) {
-		form = { ...form, exclusions: form.exclusions.filter((entry) => entry.id !== id) };
+	async function clearExternalEventUrl() {
+		form = { ...form, externalEventUrl: '' };
+		await tick();
+		externalEventUrlInputEl?.focus();
+	}
+
+	async function clearExternalOrganizerName() {
+		form = { ...form, externalOrganizerName: '' };
+		await tick();
+		externalOrganizerNameInputEl?.focus();
+	}
+
+	async function removeExclusion(id) {
+		const removedIndex = form.exclusions.findIndex((entry) => entry.id === id);
+		const nextExclusions = form.exclusions.filter((entry) => entry.id !== id);
+		form = { ...form, exclusions: nextExclusions };
+		await tick();
+		if (nextExclusions.length > 0) {
+			const targetIndex = Math.min(Math.max(removedIndex, 0), nextExclusions.length - 1);
+			const rows = exclusionsListEl?.querySelectorAll('[data-exclusion-row]');
+			const targetInput = rows?.[targetIndex]?.querySelector('input:not([disabled])');
+			if (targetInput instanceof HTMLElement) {
+				targetInput.focus();
+				return;
+			}
+		}
+		addExclusionBtnEl?.focus();
 	}
 
 	function addEmailTemplate() {
@@ -354,11 +379,21 @@
 		};
 	}
 
-	function removeEmailTemplate(id) {
-		form = {
-			...form,
-			emailTemplates: form.emailTemplates.filter((template) => template.id !== id)
-		};
+	async function removeEmailTemplate(id) {
+		const removedIndex = form.emailTemplates.findIndex((template) => template.id === id);
+		const nextTemplates = form.emailTemplates.filter((template) => template.id !== id);
+		form = { ...form, emailTemplates: nextTemplates };
+		await tick();
+		if (nextTemplates.length > 0) {
+			const targetIndex = Math.min(Math.max(removedIndex, 0), nextTemplates.length - 1);
+			const rows = emailTemplatesListEl?.querySelectorAll('[data-email-template-row]');
+			const targetInput = rows?.[targetIndex]?.querySelector('input:not([disabled])');
+			if (targetInput instanceof HTMLElement) {
+				targetInput.focus();
+				return;
+			}
+		}
+		addEmailTemplateBtnEl?.focus();
 	}
 
 	function restoreDefaultEmailTemplates() {
@@ -908,7 +943,7 @@
 		};
 	}
 
-	function removeImage(index) {
+	async function removeImage(index) {
 		const removedUrl = form.imageUrls[index] || '';
 		const currentLeadUrl = form.imageUrls[0] || '';
 		const flushedAltMap = {
@@ -929,6 +964,44 @@
 			imageAltByUrl: nextAltMap
 		};
 		leadImageAlt = nextImages[0] ? nextAltMap[nextImages[0]] || '' : '';
+		await tick();
+
+		if (index > 0 && nextImages.length > 1) {
+			const targetCardIndex = Math.min(Math.max(index - 1, 0), nextImages.length - 2);
+			const cards = imagesSectionEl?.querySelectorAll('.ride-image-card');
+			const targetButton = cards?.[targetCardIndex]?.querySelector('button:not([disabled])');
+			if (targetButton instanceof HTMLElement) {
+				targetButton.focus();
+				return;
+			}
+		}
+
+		if (index > 0 && nextImages.length === 1) {
+			const galleryUploadTrigger = imagesSectionEl?.querySelector(
+				'[data-focus-key="ride-add-gallery-photos"]:not([disabled])'
+			);
+			if (galleryUploadTrigger instanceof HTMLElement) {
+				galleryUploadTrigger.focus();
+				return;
+			}
+		}
+
+		if (index === 0 && nextImages.length > 0) {
+			const coverRemoveTrigger = imagesSectionEl?.querySelector(
+				'.cover-media-preview-actions button:not([disabled])'
+			);
+			if (coverRemoveTrigger instanceof HTMLElement) {
+				coverRemoveTrigger.focus();
+				return;
+			}
+		}
+
+		const coverUploadTrigger = imagesSectionEl?.querySelector(
+			'.cover-media-field button:not([disabled])'
+		);
+		if (coverUploadTrigger instanceof HTMLElement) {
+			coverUploadTrigger.focus();
+		}
 	}
 
 	function promoteImage(index) {
@@ -1439,6 +1512,20 @@
 	let deleteConfirmOpen = $state(false);
 	/** @type {HTMLButtonElement | null} */
 	let deleteRideBtnEl = $state(null);
+	/** @type {HTMLInputElement | null} */
+	let externalEventUrlInputEl = $state(null);
+	/** @type {HTMLInputElement | null} */
+	let externalOrganizerNameInputEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let addExclusionBtnEl = $state(null);
+	/** @type {HTMLElement | null} */
+	let exclusionsListEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let addEmailTemplateBtnEl = $state(null);
+	/** @type {HTMLElement | null} */
+	let emailTemplatesListEl = $state(null);
+	/** @type {HTMLElement | null} */
+	let imagesSectionEl = $state(null);
 	let timezoneOptions = $state(RIDE_TIMEZONES);
 	const initialRideHostGroupId = $derived(initialRide?.activity?.host_group_id || '');
 
@@ -2044,6 +2131,7 @@
 									>
 									<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
 										<input
+											bind:this={externalEventUrlInputEl}
 											id="ride-external-event-url"
 											type="url"
 											class="input min-h-11 w-full min-w-0 sm:flex-1"
@@ -2054,7 +2142,7 @@
 											<button
 												type="button"
 												class="btn preset-outlined-surface-500 min-h-11 shrink-0 px-3"
-												onclick={() => (form = { ...form, externalEventUrl: '' })}
+												onclick={clearExternalEventUrl}
 											>
 												Clear link
 											</button>
@@ -2067,6 +2155,7 @@
 									>
 									<div class="flex min-w-0 flex-col gap-2 sm:flex-row">
 										<input
+											bind:this={externalOrganizerNameInputEl}
 											id="ride-external-organizer-name"
 											class="input min-h-11 w-full min-w-0 sm:flex-1"
 											bind:value={form.externalOrganizerName}
@@ -2076,7 +2165,7 @@
 											<button
 												type="button"
 												class="btn preset-outlined-surface-500 min-h-11 shrink-0 px-3"
-												onclick={() => (form = { ...form, externalOrganizerName: '' })}
+												onclick={clearExternalOrganizerName}
 											>
 												Clear organizer
 											</button>
@@ -2093,7 +2182,7 @@
 						<div class="editor-section-icon"><IconPlus class="h-4 w-4" /></div>
 						<h2 class="editor-section-title">Images</h2>
 					</div>
-					<div class="min-w-0 space-y-4 p-5 pt-4">
+					<div bind:this={imagesSectionEl} class="min-w-0 space-y-4 p-5 pt-4">
 						<CoverMediaField
 							label="Lead cover photo"
 							description="The lead image appears at the top of the ride page and on featured cards on /ride."
@@ -2147,6 +2236,7 @@
 											multiple
 											disabled={!currentUser || imageUploading || form.imageUrls.length >= 6}
 											resetOnSelect={true}
+											dataFocusKey="ride-add-gallery-photos"
 											class="btn btn-sm preset-tonal-surface min-h-11 gap-2"
 											onSelectFiles={uploadImages}
 										>
@@ -2437,6 +2527,7 @@
 										</p>
 									</div>
 									<button
+										bind:this={addExclusionBtnEl}
 										type="button"
 										class="btn preset-outlined-secondary-500 min-h-11 shrink-0"
 										onclick={addExclusion}
@@ -2445,9 +2536,10 @@
 										<span>Add skip<span class="sr-only">, date or date range</span></span>
 									</button>
 								</div>
-								<div class="space-y-3">
+								<div bind:this={exclusionsListEl} class="space-y-3">
 									{#each form.exclusions as exclusion, index (exclusion.id)}
 										<div
+											data-exclusion-row
 											class="border-surface-500 grid grid-cols-1 gap-3 border p-3 md:grid-cols-[1fr_1fr_2fr_auto]"
 										>
 											<input
@@ -2628,6 +2720,7 @@
 								</button>
 							{/if}
 							<button
+								bind:this={addEmailTemplateBtnEl}
 								type="button"
 								class="btn btn-sm border-surface-300 text-surface-50 hover:bg-surface-800 min-h-11 gap-1 border"
 								onclick={addEmailTemplate}
@@ -2638,7 +2731,7 @@
 						</div>
 					</div>
 					<div class="p-5 pt-4">
-						<div class="space-y-4">
+						<div bind:this={emailTemplatesListEl} class="space-y-4">
 							{#if !form.emailTemplates.length}
 								<p class="text-sm opacity-70">
 									No reminder emails configured. Add a custom template or restore the default
@@ -2646,7 +2739,7 @@
 								</p>
 							{/if}
 							{#each form.emailTemplates as template (template.id)}
-								<div class="border-surface-500 min-w-0 border p-4">
+								<div data-email-template-row class="border-surface-500 min-w-0 border p-4">
 									<div class="grid grid-cols-1 gap-3 md:grid-cols-2">
 										<label class="block min-w-0">
 											<span class="label mb-1">Template name</span>

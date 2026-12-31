@@ -3842,3 +3842,316 @@ test('RideEditor.svelte never wraps buttons inside labels and binds all four add
 		assert.equal(matchingInputs.length, 1, `Expected one <input id="${id}">`);
 	}
 });
+
+test('RideEditor restores keyboard focus after all five clear and remove actions without dropping to document.body', async (t) => {
+	const browser = await launchChromiumForRideEditor(t);
+	if (!browser) return;
+
+	const clientCacheDir = mkdtempSync(join(tmpdir(), '3fp-ride-editor-focus-restore-'));
+	/** @type {import('node:http').Server | null} */
+	let server = null;
+	try {
+		/** @type {Record<string, string>} */
+		const virtualModules = {
+			'$app/navigation':
+				'export const beforeNavigate = () => {}; export const goto = async () => {}; export const invalidateAll = async () => {}; export const refreshAll = async () => {};',
+			'#lib/client/navigation': `export { createUnsavedNavigationGuard } from '/src/lib/client/navigationCore.js'; export const navigateAfterMutation = async (url) => { window.__NAVIGATED_TO = url; };`,
+			'#lib/ai/assistantContext.svelte.js': `export function getAssistantContext() { return { register: () => () => {}, open: () => {} }; }`,
+			'#lib/components/groups/HostOrganizationSelector.svelte': `<script>let { label = 'Host organization' } = $props();</script><div>{label}</div>`,
+			'virtual:ride-editor-focus-entry': `
+			import { mount } from 'svelte';
+			import RideEditor from '/src/lib/components/ride/RideEditor.svelte';
+			const target = document.getElementById('app');
+			const props = window.__RIDE_EDITOR_PROPS || {};
+			mount(RideEditor, { target, props });
+		`
+		};
+
+		const buildResult = await buildVite({
+			root: ROOT_DIR,
+			cacheDir: clientCacheDir,
+			publicDir: false,
+			configFile: false,
+			logLevel: 'error',
+			resolve: {
+				alias: { '#lib': resolve(ROOT_DIR, 'src/lib') }
+			},
+			plugins: [
+				{
+					name: 'ride-editor-focus-virtuals',
+					resolveId(id) {
+						return id in virtualModules ? `\0${id}` : null;
+					},
+					load(id) {
+						return id.startsWith('\0') && id.slice(1) in virtualModules
+							? virtualModules[id.slice(1)]
+							: null;
+					}
+				},
+				svelte({ preprocess: vitePreprocess() })
+			],
+			build: {
+				write: false,
+				minify: false,
+				cssCodeSplit: false,
+				rollupOptions: {
+					input: 'virtual:ride-editor-focus-entry',
+					output: {
+						codeSplitting: false,
+						entryFileNames: 'ride-editor-focus.js',
+						assetFileNames: 'ride-editor-focus.[ext]'
+					}
+				}
+			}
+		});
+
+		const outputs = Array.isArray(buildResult)
+			? buildResult.flatMap((entry) => ('output' in entry ? entry.output : []))
+			: 'output' in buildResult
+				? buildResult.output
+				: [];
+		const jsChunk = outputs.find((item) => item.type === 'chunk');
+		assert.ok(jsChunk, 'Expected compiled client bundle');
+
+		const sampleSvg =
+			'<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#1e293b"/></svg>';
+
+		server = createHttpServer((req, res) => {
+			const url = new URL(req.url || '/', 'http://127.0.0.1');
+			if (url.pathname === '/ride-editor-focus.js') {
+				res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+				res.end(jsChunk.code);
+				return;
+			}
+			if (url.pathname.startsWith('/ride-photo-') && url.pathname.endsWith('.svg')) {
+				res.writeHead(200, { 'content-type': 'image/svg+xml' });
+				res.end(sampleSvg);
+				return;
+			}
+			if (url.pathname === '/api/timezone') {
+				res.writeHead(200, { 'content-type': 'application/json' });
+				res.end(JSON.stringify({ data: { timezone: 'America/Phoenix' } }));
+				return;
+			}
+			res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+			res.end(
+				`<!doctype html><html><head><meta charset="utf-8"></head><body><div id="app"></div><script type="module" src="/ride-editor-focus.js"></script></body></html>`
+			);
+		});
+
+		await new Promise((resolveListen) =>
+			server?.listen(0, '127.0.0.1', () => resolveListen(undefined))
+		);
+		const address = server.address();
+		assert.ok(address && typeof address === 'object');
+		const baseUrl = `http://127.0.0.1:${address.port}`;
+
+		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		const page = await context.newPage();
+
+		const getActiveElementInfo = () =>
+			page.evaluate(() => {
+				const el = document.activeElement;
+				return {
+					tagName: el?.tagName || '',
+					id: el?.id || '',
+					ariaLabel: el?.getAttribute('aria-label') || '',
+					dataFocusKey: el?.getAttribute('data-focus-key') || '',
+					text: (el?.textContent || '').replace(/\s+/g, ' ').trim(),
+					isBody: el === document.body,
+					value: el instanceof HTMLInputElement ? el.value : '',
+					inCoverMediaField: Boolean(el?.closest('.cover-media-field')),
+					inRideImageCard: Boolean(el?.closest('.ride-image-card'))
+				};
+			});
+
+		await page.addInitScript(
+			({ props }) => {
+				/** @type {any} */ (window).__RIDE_EDITOR_PROPS = props;
+			},
+			{
+				props: {
+					pageTitle: 'Manage Focus Test Ride',
+					manageMode: true,
+					currentUser: { id: 'host-1', email: 'host@3fp.org' },
+					initialRide: {
+						activity: {
+							id: 'ride-focus-1',
+							slug: 'focus-test-ride',
+							title: 'Focus Test Ride',
+							status: 'published',
+							timezone: 'America/Phoenix',
+							starts_at: '2026-12-12T14:00:00.000Z',
+							ends_at: '2026-12-12T16:30:00.000Z',
+							start_location_name: 'Tempe Beach Park',
+							start_latitude: 33.4323,
+							start_longitude: -111.9428,
+							host_user_id: 'host-1'
+						},
+						rideDetails: {
+							external_event_url: 'https://www.meetup.com/tempe-riders/events/123/',
+							external_organizer_name: 'Tempe Valley Cyclists',
+							image_urls: [
+								`${baseUrl}/ride-photo-1.svg`,
+								`${baseUrl}/ride-photo-2.svg`,
+								`${baseUrl}/ride-photo-3.svg`
+							],
+							image_alt_by_url: {
+								[`${baseUrl}/ride-photo-1.svg`]: 'Lead cover photo'
+							},
+							participant_visibility: 'public',
+							is_no_drop: true
+						},
+						recurrenceRule: {
+							frequency: 'weekly',
+							interval_count: 1,
+							by_weekdays: ['SA']
+						},
+						exclusions: [
+							{ id: 'excl-1', starts_on: '2026-12-19', ends_on: '2026-12-19', note: 'Holiday 1' },
+							{ id: 'excl-2', starts_on: '2026-12-26', ends_on: '2026-12-26', note: 'Holiday 2' },
+							{ id: 'excl-3', starts_on: '2027-01-02', ends_on: '2027-01-02', note: 'Holiday 3' }
+						],
+						emailTemplates: [
+							{
+								id: 'tpl-1',
+								name: 'Day before reminder',
+								template_type: 'reminder',
+								send_offset_minutes: 1440,
+								subject: 'Ride tomorrow',
+								body: 'See you there',
+								is_active: true
+							},
+							{
+								id: 'tpl-2',
+								name: 'Morning check-in',
+								template_type: 'reminder',
+								send_offset_minutes: 120,
+								subject: 'Ride soon',
+								body: 'Bring water',
+								is_active: true
+							}
+						],
+						occurrences: []
+					}
+				}
+			}
+		);
+
+		await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+		await page.locator('#ride-external-event-url').waitFor({ state: 'visible' });
+
+		// 1. Clear external registration link -> refocuses #ride-external-event-url
+		await page.getByRole('button', { name: 'Clear link' }).click();
+		let active = await getActiveElementInfo();
+		assert.equal(active.isBody, false, 'Focus must not drop to document.body after Clear link');
+		assert.equal(active.id, 'ride-external-event-url');
+
+		// 2. Clear external organizer name -> refocuses #ride-external-organizer-name
+		await page.getByRole('button', { name: 'Clear organizer' }).click();
+		active = await getActiveElementInfo();
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus must not drop to document.body after Clear organizer'
+		);
+		assert.equal(active.id, 'ride-external-organizer-name');
+
+		// 3. Remove skipped dates: last-row clamp -> surviving row input; middle/first -> surviving row input; final -> Add skip button
+		await page.getByRole('button', { name: 'Remove skipped date 3' }).click();
+		active = await getActiveElementInfo();
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus must not drop to document.body after removing last skipped date'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.ariaLabel, 'Skip range start date 2');
+
+		await page.getByRole('button', { name: 'Remove skipped date 1' }).click();
+		active = await getActiveElementInfo();
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus must not drop to document.body after removing first skipped date'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.ariaLabel, 'Skip range start date 1');
+
+		await page.getByRole('button', { name: 'Remove skipped date 1' }).click();
+		active = await getActiveElementInfo();
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus must not drop to document.body after removing final skipped date'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.match(active.text, /Add skip/);
+
+		// 4. Remove email templates: last-row clamp -> surviving template input; final -> Add template button
+		await page.getByRole('button', { name: 'Remove, Morning check-in' }).click();
+		active = await getActiveElementInfo();
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus must not drop to document.body after removing last email template'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.value, 'Day before reminder');
+
+		await page.getByRole('button', { name: 'Remove, Day before reminder' }).click();
+		active = await getActiveElementInfo();
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus must not drop to document.body after removing final email template'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.match(active.text, /Add template/);
+
+		// 5. Remove images: gallery last-item clamp -> remaining gallery card button; final gallery -> Add gallery photos; final cover -> Cover upload trigger
+		await page.getByRole('button', { name: 'Remove ride image 3' }).click();
+		active = await getActiveElementInfo();
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus must not drop to document.body after removing last gallery image'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.inRideImageCard, true);
+
+		await page.getByRole('button', { name: 'Remove ride image 2' }).click();
+		active = await getActiveElementInfo();
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus must not drop to document.body after removing final gallery image'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.dataFocusKey, 'ride-add-gallery-photos');
+
+		const coverRemoveBtn = page.locator('.cover-media-preview-actions button', {
+			hasText: 'Remove'
+		});
+		await coverRemoveBtn.waitFor({ state: 'visible' });
+		await coverRemoveBtn.click();
+		active = await getActiveElementInfo();
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus must not drop to document.body after removing final cover image'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.inCoverMediaField, true);
+		assert.match(active.text, /Upload photo/);
+
+		await context.close();
+	} finally {
+		await browser.close();
+		if (server) {
+			server.closeAllConnections?.();
+			await new Promise((resolveClose) => server?.close(() => resolveClose(undefined)));
+		}
+		rmSync(clientCacheDir, { recursive: true, force: true });
+	}
+});
