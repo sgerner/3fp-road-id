@@ -1019,7 +1019,7 @@ test('Merch manager product editor dialog locks scroll, dismisses on backdrop cl
 
 		const firstEditBtn = page.locator('button[data-catalog-edit-product="prod-jersey-1"]');
 		const productDialogLocator = page.locator('dialog:not(.confirm-dialog)');
-		const confirmDialogLocator = page.locator('dialog.confirm-dialog');
+		const confirmDialogLocator = page.locator('dialog.confirm-dialog[open]');
 
 		// 1. Opening locks scroll; in-bounds click keeps dialog open; backdrop click closes & restores focus
 		await firstEditBtn.click();
