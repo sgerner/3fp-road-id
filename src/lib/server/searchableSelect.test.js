@@ -130,6 +130,14 @@ function createSearchableSelectHarness(initialProps = {}) {
 			});
 			continue;
 		}
+		if (stmt.type === 'ExportNamedDeclaration' && stmt.declaration) {
+			replacements.push({
+				start: stmt.start - baseOffset,
+				end: stmt.end - baseOffset,
+				text: componentSource.slice(stmt.declaration.start, stmt.declaration.end)
+			});
+			continue;
+		}
 		if (stmt.type === 'VariableDeclaration' && stmt.declarations.length === 1) {
 			const declarator = stmt.declarations[0];
 			if (
