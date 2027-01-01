@@ -805,7 +805,7 @@
 
 	<!-- DISCOVERY TOOLBAR -->
 	<section
-		class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-4 py-2.5 sm:px-10 sm:py-4 lg:px-12 lg:py-5"
+		class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-4 py-2.5 [color-scheme:dark] sm:px-10 sm:py-4 lg:px-12 lg:py-5"
 		aria-label="Search and filter rides"
 	>
 		<div

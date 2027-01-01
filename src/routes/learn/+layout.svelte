@@ -168,7 +168,7 @@
 		sections={navSections}
 		{pathname}
 	/>
-	<FullBleedShell fullHeight class="text-surface-50">
+	<FullBleedShell fullHeight class="text-surface-50 [color-scheme:dark]">
 		{#if viewingRevision && currentArticleSlug}
 			<div
 				class="bg-tertiary-500 text-surface-950 border-surface-950 flex flex-wrap items-center justify-between gap-3 border-b-2 px-6 py-2.5 text-xs font-bold sm:px-10 lg:px-14"

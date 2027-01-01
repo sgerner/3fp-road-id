@@ -552,7 +552,7 @@
 		<input type="hidden" name="coverImageAlt" value={coverImageAlt} />
 
 		<section
-			class="border-surface-800 bg-surface-950 min-w-0 space-y-5 border-2 p-4 sm:p-7"
+			class="border-surface-800 bg-surface-950 min-w-0 space-y-5 border-2 p-4 [color-scheme:dark] sm:p-7"
 			aria-label="Article metadata and draft"
 		>
 			<label class="block min-w-0 space-y-2">

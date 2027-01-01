@@ -77,6 +77,14 @@ test('Fixed dark asphalt containers declare color-scheme: dark while adaptive la
 		'src/lib/components/volunteer/manage/SignupManagement.svelte'
 	);
 	const volunteerManagePage = readRepoFile('src/routes/volunteer/[slug]/manage/+page.svelte');
+	const ridePage = readRepoFile('src/routes/ride/+page.svelte');
+	const rideWidgetFrame = readRepoFile('src/routes/ride/widget/frame/+page.svelte');
+	const learnLayout = readRepoFile('src/routes/learn/+layout.svelte');
+	const learnAuthoringForm = readRepoFile('src/lib/components/learn/LearnAuthoringForm.svelte');
+	const positionAssignmentBar = readRepoFile('src/lib/components/ui/PositionAssignmentBar.svelte');
+	const volunteerQuestionFields = readRepoFile(
+		'src/lib/components/volunteer/VolunteerQuestionFields.svelte'
+	);
 
 	// Merch manage: .manage-page matches .admin-shell with color-scheme: dark
 	assert.match(merchManage, /\.manage-page\s*\{[^}]*color-scheme:\s*dark;/s);
@@ -135,6 +143,37 @@ test('Fixed dark asphalt containers declare color-scheme: dark while adaptive la
 	);
 	assert.ok(commsSectionMatch, 'Expected #section-communications in volunteer manage page');
 	assert.doesNotMatch(commsSectionMatch[0], /color-scheme/);
+
+	// Rides directory: fixed dark discovery toolbar declares [color-scheme:dark]
+	assert.match(
+		ridePage,
+		/<section\s+class="bg-surface-900[^"]*\[color-scheme:dark\][^"]*"\s+aria-label="Search and filter rides"/s
+	);
+
+	// Ride Widget frame: .ride-widget-shell declares color-scheme: light and .theme-dark overrides to dark
+	assert.match(rideWidgetFrame, /\.ride-widget-shell\s*\{[^}]*color-scheme:\s*light;/s);
+	assert.match(rideWidgetFrame, /\.ride-widget-shell\.theme-dark\s*\{[^}]*color-scheme:\s*dark;/s);
+
+	// Learn layout: FullBleedShell declares [color-scheme:dark], while isResearchReport stays outside it
+	assert.match(
+		learnLayout,
+		/\{#if isResearchReport\}\s*\{@render children\(\)\}\s*\{:else\}[\s\S]*?<FullBleedShell[^>]*class="[^"]*\[color-scheme:dark\][^"]*"/s
+	);
+
+	// LearnAuthoringForm: dark metadata section declares [color-scheme:dark] independently of layout
+	assert.match(
+		learnAuthoringForm,
+		/<section\s+class="[^"]*bg-surface-950[^"]*\[color-scheme:dark\][^"]*"\s+aria-label="Article metadata and draft"/s
+	);
+
+	// PositionAssignmentBar: root dark reorder bar declares [color-scheme:dark]
+	assert.match(
+		positionAssignmentBar,
+		/<div\s+class="bg-surface-900[^"]*\[color-scheme:dark\][^"]*"\s+role="group"/s
+	);
+
+	// VolunteerQuestionFields: root container declares [color-scheme:dark]
+	assert.match(volunteerQuestionFields, /<div\s+class="flex flex-col gap-5 \[color-scheme:dark\]"/);
 });
 
 test('Computed color-scheme resolves to dark in light mode on fixed asphalt containers while adaptive siblings stay light', async (t) => {
@@ -159,6 +198,12 @@ test('Computed color-scheme resolves to dark in light mode on fixed asphalt cont
 					return {};
 				},
 				error: null
+			};
+			export const navigating = {
+				to: null,
+				from: null,
+				type: null,
+				delta: null
 			};
 		`,
 		'$app/env': `
@@ -219,6 +264,12 @@ test('Computed color-scheme resolves to dark in light mode on fixed asphalt cont
 				import ManageFilterToolbar from '/src/lib/components/volunteer/manage/ManageFilterToolbar.svelte';
 				import SignupManagement from '/src/lib/components/volunteer/manage/SignupManagement.svelte';
 				import VolunteerManagePage from '/src/routes/volunteer/[slug]/manage/+page.svelte';
+				import RidePage from '/src/routes/ride/+page.svelte';
+				import RideWidgetFramePage from '/src/routes/ride/widget/frame/+page.svelte';
+				import LearnLayout from '/src/routes/learn/+layout.svelte';
+				import LearnAuthoringForm from '/src/lib/components/learn/LearnAuthoringForm.svelte';
+				import PositionAssignmentBar from '/src/lib/components/ui/PositionAssignmentBar.svelte';
+				import VolunteerQuestionFields from '/src/lib/components/volunteer/VolunteerQuestionFields.svelte';
 
 				merchCart.set([
 					{
@@ -388,6 +439,85 @@ test('Computed color-scheme resolves to dark in light mode on fixed asphalt cont
 					communications: [],
 					smsPreferences: null
 				};
+
+				const ridePageData = {
+					rides: [],
+					totalRides: 0,
+					totalPages: 1,
+					defaultMonth: '2027-06',
+					activeMonth: '2027-06',
+					difficultyOptions: ['Beginner', 'Casual', 'Challenging'],
+					hostGroups: [],
+					filters: {
+						q: '',
+						difficulty: 'all',
+						needsHost: false,
+						host_group_id: '',
+						country: 'US',
+						state_region: 'AZ',
+						city: '',
+						sort: '',
+						view: 'list',
+						page: 1
+					}
+				};
+
+				const rideWidgetLightData = {
+					rides: [],
+					config: {
+						theme: 'light',
+						density: 'comfortable',
+						defaultTab: 'list',
+						showUserFilters: true,
+						showHeader: true,
+						showAddButton: false,
+						difficultyColors: false
+					}
+				};
+
+				const rideWidgetDarkData = {
+					rides: [],
+					config: {
+						theme: 'dark',
+						density: 'comfortable',
+						defaultTab: 'list',
+						showUserFilters: true,
+						showHeader: true,
+						showAddButton: false,
+						difficultyColors: false
+					}
+				};
+
+				const learnAuthoringData = {
+					article: null,
+					categories: [
+						{ slug: 'safety', name: 'Safety' },
+						{ slug: 'advocacy', name: 'Advocacy' }
+					],
+					subcategories: [
+						{ slug: 'passing-laws', name: 'Passing Laws', category_slug: 'safety' }
+					],
+					initialValues: {
+						title: 'Safe Passing Basics',
+						summary: 'Key facts for passing cyclists safely.',
+						categoryName: 'Safety',
+						subcategorySlug: 'passing-laws',
+						bodyMarkdown: ''
+					},
+					articleAssets: [],
+					recentAssets: [],
+					learnMediaAvailable: false
+				};
+
+				const volunteerQuestions = [
+					{
+						id: 'q-shirt',
+						label: 'T-Shirt Size',
+						field_type: 'select',
+						is_required: true,
+						options: ['Small', 'Medium', 'Large']
+					}
+				];
 			</script>
 
 			<div class="app-shell">
@@ -492,6 +622,51 @@ test('Computed color-scheme resolves to dark in light mode on fixed asphalt cont
 
 					<div id="fixture-volunteer-manage">
 						<VolunteerManagePage data={volunteerManageData} />
+					</div>
+
+					<div id="fixture-ride-directory">
+						<RidePage data={ridePageData} />
+					</div>
+
+					<div id="fixture-ride-widget-light">
+						<RideWidgetFramePage data={rideWidgetLightData} />
+					</div>
+
+					<div id="fixture-ride-widget-dark">
+						<RideWidgetFramePage data={rideWidgetDarkData} />
+					</div>
+
+					<div id="fixture-learn-layout">
+						<LearnLayout data={{ user: null }}>
+							{#snippet children()}
+								<div data-learn-layout-child class="p-4">Learn content</div>
+							{/snippet}
+						</LearnLayout>
+					</div>
+
+					<div id="fixture-learn-authoring">
+						<LearnAuthoringForm data={learnAuthoringData} form={null} />
+					</div>
+
+					<div id="fixture-position-bar">
+						<PositionAssignmentBar
+							itemLabel="Bike Valet"
+							index={0}
+							count={3}
+							groups={[
+								{ value: 'setup', label: 'Setup' },
+								{ value: 'checkin', label: 'Check-In' }
+							]}
+							groupValue="setup"
+						/>
+					</div>
+
+					<div id="fixture-volunteer-questions">
+						<VolunteerQuestionFields
+							questions={volunteerQuestions}
+							values={{ 'q-shirt': 'Medium' }}
+							errors={{}}
+						/>
 					</div>
 				</main>
 			</div>
@@ -611,6 +786,16 @@ test('Computed color-scheme resolves to dark in light mode on fixed asphalt cont
 		await rescheduleBtn.click();
 		await page.locator('#fixture-volunteer-shifts select').waitFor({ state: 'attached' });
 
+		// Switch both Ride Widget Date selects to "custom" so Start/End <input type="date"> mount in DOM
+		await page.locator('#fixture-ride-widget-light select').selectOption('custom');
+		await page.locator('#fixture-ride-widget-light input[type="date"]').first().waitFor({
+			state: 'attached'
+		});
+		await page.locator('#fixture-ride-widget-dark select').selectOption('custom');
+		await page.locator('#fixture-ride-widget-dark input[type="date"]').first().waitFor({
+			state: 'attached'
+		});
+
 		// Enter keyboard modality so programmatic focus on [tabindex='-1'] triggers :focus-visible
 		await page.keyboard.press('Tab');
 
@@ -681,10 +866,62 @@ test('Computed color-scheme resolves to dark in light mode on fixed asphalt cont
 				volunteerManageCommunicationsSection: schemeOf(
 					'#fixture-volunteer-manage #section-communications'
 				),
+				rideToolbarSection: schemeOf(
+					'#fixture-ride-directory section[aria-label="Search and filter rides"]'
+				),
+				rideCountrySelect: schemeOf('#fixture-ride-directory select[aria-label="Country"]'),
+				rideStateSelect: schemeOf('#fixture-ride-directory select[aria-label="State or region"]'),
+				rideWidgetLightShell: schemeOf('#fixture-ride-widget-light .ride-widget-shell'),
+				rideWidgetLightDateSelect: schemeOf('#fixture-ride-widget-light select'),
+				rideWidgetLightDateInput: schemeOf('#fixture-ride-widget-light input[type="date"]'),
+				rideWidgetDarkShell: schemeOf('#fixture-ride-widget-dark .ride-widget-shell.theme-dark'),
+				rideWidgetDarkDateSelect: schemeOf('#fixture-ride-widget-dark select'),
+				rideWidgetDarkDateInput: schemeOf('#fixture-ride-widget-dark input[type="date"]'),
+				learnLayoutChild: schemeOf('#fixture-learn-layout [data-learn-layout-child]'),
+				learnAuthoringSection: schemeOf(
+					'#fixture-learn-authoring section[aria-label="Article metadata and draft"]'
+				),
+				learnAuthoringCategorySelect: schemeOf(
+					'#fixture-learn-authoring select[name="categoryName"]'
+				),
+				learnAuthoringSubcategorySelect: schemeOf(
+					'#fixture-learn-authoring select[name="subcategorySlug"]'
+				),
+				positionBarRoot: schemeOf('#fixture-position-bar [role="group"]'),
+				positionBarPositionSelect: schemeOf(
+					'#fixture-position-bar select[aria-label="Position for Bike Valet"]'
+				),
+				positionBarSectionSelect: schemeOf(
+					'#fixture-position-bar select[aria-label="Section for Bike Valet"]'
+				),
+				volunteerQuestionsRoot: schemeOf('#fixture-volunteer-questions > div'),
+				volunteerQuestionsSelect: schemeOf('#fixture-volunteer-questions select'),
 				darkFocusScheme,
 				darkFocusOutlineColor,
 				primary500Color
 			};
+		});
+
+		// Verify light Ride Widget stays color-scheme: light even inside a dark-mode host page
+		const darkHostWidgetResults = await page.evaluate(() => {
+			document.documentElement.classList.add('dark');
+			try {
+				const htmlScheme = getComputedStyle(document.documentElement).colorScheme;
+				/** @param {string} selector */
+				const schemeOf = (selector) => {
+					const el = document.querySelector(selector);
+					if (!el) return `MISSING:${selector}`;
+					return getComputedStyle(el).colorScheme;
+				};
+				return {
+					htmlScheme,
+					rideWidgetLightShell: schemeOf('#fixture-ride-widget-light .ride-widget-shell'),
+					rideWidgetLightDateSelect: schemeOf('#fixture-ride-widget-light select'),
+					rideWidgetLightDateInput: schemeOf('#fixture-ride-widget-light input[type="date"]')
+				};
+			} finally {
+				document.documentElement.classList.remove('dark');
+			}
 		});
 
 		assert.equal(results.htmlHasDarkClass, false, 'Test must run in light mode');
@@ -707,6 +944,30 @@ test('Computed color-scheme resolves to dark in light mode on fixed asphalt cont
 		assert.equal(results.manageFilterToolbarSelect, 'dark');
 		assert.equal(results.signupManagementRoster, 'dark');
 		assert.equal(results.signupManagementSelect, 'dark');
+		assert.equal(results.rideToolbarSection, 'dark');
+		assert.equal(results.rideCountrySelect, 'dark');
+		assert.equal(results.rideStateSelect, 'dark');
+		assert.equal(results.rideWidgetDarkShell, 'dark');
+		assert.equal(results.rideWidgetDarkDateSelect, 'dark');
+		assert.equal(results.rideWidgetDarkDateInput, 'dark');
+		assert.equal(results.learnLayoutChild, 'dark');
+		assert.equal(results.learnAuthoringSection, 'dark');
+		assert.equal(results.learnAuthoringCategorySelect, 'dark');
+		assert.equal(results.learnAuthoringSubcategorySelect, 'dark');
+		assert.equal(results.positionBarRoot, 'dark');
+		assert.equal(results.positionBarPositionSelect, 'dark');
+		assert.equal(results.positionBarSectionSelect, 'dark');
+		assert.equal(results.volunteerQuestionsRoot, 'dark');
+		assert.equal(results.volunteerQuestionsSelect, 'dark');
+
+		// Light Ride Widget must resolve to light in both light-mode and dark-mode host pages
+		assert.equal(results.rideWidgetLightShell, 'light');
+		assert.equal(results.rideWidgetLightDateSelect, 'light');
+		assert.equal(results.rideWidgetLightDateInput, 'light');
+		assert.equal(darkHostWidgetResults.htmlScheme, 'dark');
+		assert.equal(darkHostWidgetResults.rideWidgetLightShell, 'light');
+		assert.equal(darkHostWidgetResults.rideWidgetLightDateSelect, 'light');
+		assert.equal(darkHostWidgetResults.rideWidgetLightDateInput, 'light');
 
 		// Programmatic [tabindex='-1'] focus target inside dark asphalt inherits dark scheme and primary-500 outline
 		assert.equal(results.darkFocusScheme, 'dark');
@@ -731,6 +992,32 @@ test('Computed color-scheme resolves to dark in light mode on fixed asphalt cont
 			await page.locator('#fixture-volunteer-explorer').scrollIntoViewIfNeeded();
 			await page.locator('#fixture-volunteer-explorer').screenshot({
 				path: join(screenshotDir, 'volunteer-explorer-light-mode.png')
+			});
+			await page
+				.locator('#fixture-ride-directory section[aria-label="Search and filter rides"]')
+				.scrollIntoViewIfNeeded();
+			await page
+				.locator('#fixture-ride-directory section[aria-label="Search and filter rides"]')
+				.screenshot({
+					path: join(screenshotDir, 'ride-toolbar-light-mode.png')
+				});
+			await page.locator('#fixture-ride-widget-dark .widget-shell-header').scrollIntoViewIfNeeded();
+			await page.locator('#fixture-ride-widget-dark .widget-shell-header').screenshot({
+				path: join(screenshotDir, 'ride-widget-dark-light-mode.png')
+			});
+			await page
+				.locator('#fixture-ride-widget-light .widget-shell-header')
+				.scrollIntoViewIfNeeded();
+			await page.locator('#fixture-ride-widget-light .widget-shell-header').screenshot({
+				path: join(screenshotDir, 'ride-widget-light-light-mode.png')
+			});
+			await page.locator('#fixture-position-bar').scrollIntoViewIfNeeded();
+			await page.locator('#fixture-position-bar').screenshot({
+				path: join(screenshotDir, 'position-assignment-bar-light-mode.png')
+			});
+			await page.locator('#fixture-volunteer-questions').scrollIntoViewIfNeeded();
+			await page.locator('#fixture-volunteer-questions').screenshot({
+				path: join(screenshotDir, 'volunteer-question-fields-light-mode.png')
 			});
 		}
 	} finally {

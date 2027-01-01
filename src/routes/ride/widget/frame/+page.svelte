@@ -1048,6 +1048,7 @@
 	   CSS TOKENS
 	════════════════════════════════════════════ */
 	.ride-widget-shell {
+		color-scheme: light;
 		/* Light theme defaults */
 		--widget-bg: #f6f8fc;
 		--widget-surface: #ffffff;
@@ -1086,6 +1087,7 @@
 	}
 
 	.ride-widget-shell.theme-dark {
+		color-scheme: dark;
 		--widget-bg: #07101e;
 		--widget-surface: #0f1d30;
 		--widget-surface-alt: #162438;
