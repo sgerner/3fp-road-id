@@ -75,6 +75,8 @@
 	let serverSearchResults = $state(untrack(() => data?.initialSearchResults ?? null));
 	let searching = $state(false);
 	let searchError = $state('');
+	/** @type {HTMLInputElement | null} */
+	let searchInputEl = $state(null);
 	let activeSubcategory = $state(
 		untrack(
 			() =>
@@ -217,11 +219,16 @@
 
 	/**
 	 * @param {string} nextSubcategory
+	 * @param {{ restoreFocus?: boolean }} [options]
 	 */
-	function selectSubcategory(nextSubcategory) {
+	async function selectSubcategory(nextSubcategory, { restoreFocus = false } = {}) {
 		const resolved = resolveCategorySubcategoryParam(nextSubcategory, subcategories);
 		activeSubcategory = resolved;
 		syncCategoryQueryUrl(searchQuery, resolved);
+		if (restoreFocus) {
+			await tick();
+			searchInputEl?.focus({ preventScroll: true });
+		}
 	}
 
 	/**
@@ -292,7 +299,7 @@
 		}, 250);
 	}
 
-	function clearCategorySearch() {
+	async function clearCategorySearch() {
 		clearPendingSearch();
 		searchQuery = '';
 		searching = false;
@@ -300,6 +307,8 @@
 		activeQuery = '';
 		serverSearchResults = null;
 		syncCategoryQueryUrl('');
+		await tick();
+		searchInputEl?.focus({ preventScroll: true });
 	}
 
 	onMount(() => {
@@ -972,6 +981,7 @@
 					<IconSearch class="h-4 w-4" />
 				</span>
 				<input
+					bind:this={searchInputEl}
 					value={searchQuery}
 					oninput={(event) => handleCategorySearchInput(event.currentTarget.value)}
 					class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-500 focus:border-primary-500 focus-visible:outline-primary-500 h-11 w-full border-2 pr-4 pl-10 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
@@ -1323,7 +1333,7 @@
 						<button
 							type="button"
 							class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex min-h-11 items-center gap-2 px-6 py-3.5 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11"
-							onclick={() => selectSubcategory('all')}
+							onclick={() => selectSubcategory('all', { restoreFocus: true })}
 						>
 							<span>
 								Show {totalCategoryMatches}
@@ -1347,7 +1357,7 @@
 						<button
 							type="button"
 							class="border-surface-50 bg-surface-950 text-surface-50 hover:bg-surface-50 hover:text-surface-950 min-h-11 border-2 px-6 py-3.5 text-xs font-black tracking-[0.18em] uppercase transition pointer-coarse:min-h-11"
-							onclick={() => selectSubcategory('all')}
+							onclick={() => selectSubcategory('all', { restoreFocus: true })}
 						>
 							Clear subcategory filter
 						</button>

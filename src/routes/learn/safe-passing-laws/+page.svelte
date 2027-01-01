@@ -55,6 +55,8 @@
 	let expandedSlug = $state(initialUrlState.expandedSlug);
 	/** @type {string[]} */
 	let openSlugs = $state(computeDefaultOpenSlugs(initialUrlState));
+	/** @type {HTMLInputElement | null} */
+	let searchInputEl = $state(null);
 
 	const filteredLaws = $derived.by(() =>
 		filterAndRankThreeFeetLaws(THREE_FEET_LAWS, {
@@ -237,8 +239,10 @@
 		updateLawQuery(event.currentTarget.value);
 	}
 
-	function clearLawQuery() {
+	async function clearLawQuery() {
 		updateLawQuery('');
+		await tick();
+		searchInputEl?.focus({ preventScroll: true });
 	}
 
 	/**
@@ -265,12 +269,14 @@
 		syncUrlState({ query: lawQuery, filter: nextFilter, slug: nextSlug });
 	}
 
-	function resetDirectoryFilters() {
+	async function resetDirectoryFilters() {
 		lawQuery = '';
 		lawFilter = 'all';
 		expandedSlug = '';
 		openSlugs = computeDefaultOpenSlugs({ query: '', filter: 'all', expandedSlug: '' });
 		syncUrlState({ query: '', filter: 'all', slug: '' });
+		await tick();
+		searchInputEl?.focus({ preventScroll: true });
 	}
 
 	/**
@@ -453,6 +459,7 @@
 							<IconSearch class="h-4 w-4 shrink-0" />
 						</span>
 						<input
+							bind:this={searchInputEl}
 							id="laws-search"
 							type="search"
 							value={lawQuery}
