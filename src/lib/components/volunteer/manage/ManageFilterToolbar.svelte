@@ -3,7 +3,8 @@
 	import IconChevronUp from '@lucide/svelte/icons/chevron-up';
 	import IconSearch from '@lucide/svelte/icons/search';
 	import IconSlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
-	import type { Snippet } from 'svelte';
+	import { tick, type Snippet } from 'svelte';
+	import { isElementVisibleAndFocusable } from '#lib/client/focusTarget.js';
 
 	export type ToolbarFilterOption = {
 		value: string;
@@ -64,16 +65,40 @@
 
 	const baseId = $props.id();
 	let mobileDrawerOpen = $state(false);
+	let mobileFilterToggleEl: HTMLButtonElement | null = $state(null);
+	let desktopControlsEl: HTMLDivElement | null = $state(null);
+	let desktopSearchInputEl: HTMLInputElement | null = $state(null);
 
 	const hasMobileDrawerControls = $derived(filters.length > 0 || Boolean(drawerActions));
 
-	function closeMobileDrawer() {
+	async function closeMobileDrawer() {
 		mobileDrawerOpen = false;
+		await tick();
+		if (mobileFilterToggleEl?.isConnected && isElementVisibleAndFocusable(mobileFilterToggleEl)) {
+			mobileFilterToggleEl.focus({ preventScroll: true });
+		}
 	}
 
-	function handleMobileFilterChange(filter: ToolbarSelectFilter, value: string) {
+	async function handleMobileFilterChange(filter: ToolbarSelectFilter, value: string) {
 		filter.onChange(value);
-		mobileDrawerOpen = false;
+		await closeMobileDrawer();
+	}
+
+	export function focusPrimaryControl(): boolean {
+		if (desktopSearchInputEl?.isConnected && isElementVisibleAndFocusable(desktopSearchInputEl)) {
+			desktopSearchInputEl.focus({ preventScroll: true });
+			return true;
+		}
+		if (desktopControlsEl?.isConnected) {
+			const selects = desktopControlsEl.querySelectorAll('select');
+			for (const select of selects) {
+				if (select.isConnected && isElementVisibleAndFocusable(select)) {
+					select.focus({ preventScroll: true });
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	function pillClasses(pill: ToolbarPillOption, active: boolean): string {
@@ -208,6 +233,7 @@
 			{#if hasMobileDrawerControls}
 				<button
 					type="button"
+					bind:this={mobileFilterToggleEl}
 					aria-expanded={mobileDrawerOpen}
 					aria-controls={`${baseId}-mobile-filters`}
 					onclick={() => (mobileDrawerOpen = !mobileDrawerOpen)}
@@ -265,6 +291,7 @@
 	{/if}
 
 	<div
+		bind:this={desktopControlsEl}
 		class={`${sticky ? 'hidden sm:flex' : 'flex'} w-full min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end`}
 	>
 		{#each filters as filter (filter.id)}
@@ -304,6 +331,7 @@
 					/>
 					<input
 						id={`${baseId}-search`}
+						bind:this={desktopSearchInputEl}
 						type="search"
 						aria-label={searchLabel}
 						value={searchValue}

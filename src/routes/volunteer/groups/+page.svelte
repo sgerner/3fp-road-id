@@ -1,5 +1,5 @@
 <script>
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { slide } from 'svelte/transition';
 	import FullBleedShell from '#lib/components/layout/FullBleedShell.svelte';
 	import {
@@ -38,7 +38,17 @@
 	}
 
 	let searchTerm = $state('');
+	/** @type {HTMLInputElement | null} */
+	let searchInputEl = $state(null);
 	let viewerTimezone = $state('UTC');
+
+	async function clearSearch() {
+		searchTerm = '';
+		await tick();
+		if (searchInputEl?.isConnected) {
+			searchInputEl.focus({ preventScroll: true });
+		}
+	}
 
 	onMount(() => {
 		viewerTimezone = getViewerTimezone('UTC') || 'UTC';
@@ -259,6 +269,7 @@
 							<IconSearch class="text-primary-500 pointer-events-none ml-4 h-5 w-5 shrink-0" />
 							<input
 								id="search-groups"
+								bind:this={searchInputEl}
 								type="search"
 								bind:value={searchTerm}
 								placeholder="Search by group name or location…"
@@ -542,7 +553,7 @@
 						<button
 							type="button"
 							class="border-surface-50 text-surface-50 hover:bg-surface-50 hover:text-surface-950 inline-flex min-h-11 min-w-11 items-center justify-center border-[3px] px-6 py-3 text-sm font-black tracking-wide uppercase motion-safe:transition"
-							onclick={() => (searchTerm = '')}
+							onclick={clearSearch}
 						>
 							Clear search
 						</button>
