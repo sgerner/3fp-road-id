@@ -327,6 +327,15 @@
 			move(event.key === 'ArrowLeft' ? -1 : 1);
 		}
 	}
+
+	async function resetFilters() {
+		type = 'All';
+		topic = 'All';
+		activeIndex = 0;
+		activePageIndex = 0;
+		await tick();
+		formatSelectEl?.focus({ preventScroll: true });
+	}
 </script>
 
 <div class="gallery" bind:this={galleryRoot}>
@@ -379,16 +388,7 @@
 			</select>
 		</label>
 		{#if type !== 'All' || topic !== 'All'}
-			<button
-				type="button"
-				class="reset-filters"
-				onclick={() => {
-					type = 'All';
-					topic = 'All';
-					activeIndex = 0;
-					activePageIndex = 0;
-				}}>Reset filters</button
-			>
+			<button type="button" class="reset-filters" onclick={resetFilters}>Reset filters</button>
 		{/if}
 	</div>
 

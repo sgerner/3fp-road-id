@@ -1,5 +1,5 @@
 <script>
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import { scrollableRegion } from '#lib/client/scrollableRegion.js';
 	/** @type {{ report: Record<string, any>, outcome?: string, originChapterId?: string, onNavigate?: (target: string) => void }} */
@@ -13,6 +13,8 @@
 	let motionDuration = $state(140);
 	let chartOverflows = $state(false);
 	let chartAtEnd = $state(false);
+	/** @type {HTMLSelectElement | null} */
+	let outcomeSelectEl = $state(null);
 
 	onMount(() => {
 		const preference = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -117,6 +119,12 @@
 			if (el instanceof HTMLDetailsElement) el.open = open;
 		});
 	}
+
+	async function resetOutcomeFilter() {
+		outcome = 'All';
+		await tick();
+		outcomeSelectEl?.focus({ preventScroll: true });
+	}
 </script>
 
 <div class="evidence-explorer">
@@ -133,7 +141,7 @@
 	<div class="controls">
 		<div class="filter-field">
 			<label for="evidence-outcome">Filter by measured outcome</label>
-			<select id="evidence-outcome" bind:value={outcome}>
+			<select id="evidence-outcome" bind:this={outcomeSelectEl} bind:value={outcome}>
 				<option value="All">All outcomes ({report?.sources?.length ?? 68})</option>
 				{#each filters as [label] (label)}<option value={label}>{label}</option>{/each}
 			</select>
@@ -164,7 +172,7 @@
 			<button type="button" onclick={() => setAllStudiesOpen(true)}>Expand all +</button>
 			<button type="button" onclick={() => setAllStudiesOpen(false)}>Collapse all −</button>
 			{#if outcome !== 'All'}
-				<button type="button" onclick={() => (outcome = 'All')}>Show all 68</button>
+				<button type="button" onclick={resetOutcomeFilter}>Show all 68</button>
 			{/if}
 		</div>
 	</div>

@@ -1,5 +1,5 @@
 <script>
-	import { onDestroy, onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { browser } from '$app/env';
 	import { afterNavigate, replaceState } from '$app/navigation';
@@ -74,6 +74,8 @@
 	let serverResults = $state(untrack(() => data?.initialSearchResults ?? null));
 	let searching = $state(false);
 	let searchError = $state('');
+	/** @type {HTMLInputElement | null} */
+	let searchInputEl = $state(null);
 	let routerReady = false;
 	let debounceTimer = null;
 	let activeController = null;
@@ -207,7 +209,7 @@
 		syncUrlToState(search, nextCategory, pageSize);
 	}
 
-	function clearLearnFilters() {
+	async function clearLearnFilters() {
 		clearPendingSearch();
 		search = '';
 		category = 'all';
@@ -217,6 +219,8 @@
 		activeQuery = '';
 		serverResults = null;
 		syncUrlToState('', 'all', pageSize);
+		await tick();
+		searchInputEl?.focus({ preventScroll: true });
 	}
 
 	function showMoreArticles() {
@@ -475,6 +479,7 @@
 						<IconSearch class="h-4 w-4" />
 					</span>
 					<input
+						bind:this={searchInputEl}
 						value={search}
 						oninput={(event) => handleSearchChange(event.currentTarget.value)}
 						class="bg-surface-950 text-surface-50 placeholder:text-surface-400 border-surface-500 focus:border-primary-500 focus-visible:outline-primary-500 h-11 w-full border-2 pr-4 pl-10 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
