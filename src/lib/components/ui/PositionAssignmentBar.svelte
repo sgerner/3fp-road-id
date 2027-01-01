@@ -84,7 +84,7 @@
 </script>
 
 <div
-	class="bg-surface-900 text-surface-50 flex flex-wrap items-end gap-2.5"
+	class="bg-surface-900 text-surface-50 flex flex-wrap items-end gap-2.5 [color-scheme:dark]"
 	role="group"
 	aria-label={`Reorder ${itemLabel}`}
 >

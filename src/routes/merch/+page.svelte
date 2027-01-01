@@ -91,6 +91,12 @@
 	let mobileCartOpen = $state(false);
 	/** @type {HTMLDialogElement | null} */
 	let mobileCartDialog = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let mobileCartCloseButton = $state(null);
+	/** @type {HTMLElement | null} */
+	let desktopCartSection = $state(null);
+	/** @type {HTMLHeadingElement | null} */
+	let desktopCartHeading = $state(null);
 	/** @type {(() => void) | null} */
 	let releaseMobileCartScrollLock = null;
 	/** @type {HTMLElement | null} */
@@ -335,18 +341,70 @@
 		);
 	}
 
-	function removeCartLine(variantId) {
-		const currentLine = (get(merchCart) ?? []).find((line) => line.variantId === variantId);
+	/**
+	 * @param {any} variantId
+	 * @param {'desktop' | 'mobile' | null} [surface]
+	 */
+	async function removeCartLine(variantId, surface = null) {
+		const previousItems = get(merchCart) ?? [];
+		const removedIndex = previousItems.findIndex((line) => line.variantId === variantId);
+		const currentLine = removedIndex >= 0 ? previousItems[removedIndex] : null;
+		const activeEl =
+			typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
+		const resolvedSurface =
+			surface ??
+			(mobileCartDialog?.open && activeEl && mobileCartDialog.contains(activeEl)
+				? 'mobile'
+				: activeEl && desktopCartSection?.contains(activeEl)
+					? 'desktop'
+					: null);
+		const surfaceEl =
+			resolvedSurface === 'mobile'
+				? mobileCartDialog
+				: resolvedSurface === 'desktop'
+					? desktopCartSection
+					: null;
+		const shouldRestoreFocus = Boolean(
+			currentLine && surfaceEl && activeEl && surfaceEl.contains(activeEl)
+		);
+
 		merchCart.remove(variantId);
 		if (!currentLine) return;
+		const remainingItems = get(merchCart) ?? [];
 		announceCartStatus(
 			formatMerchCartStatus({
 				action: 'remove',
 				productName: currentLine.productName,
 				variantName: currentLine.variantName,
-				items: get(merchCart)
+				items: remainingItems
 			})
 		);
+
+		if (!shouldRestoreFocus || !surfaceEl) return;
+		await tick();
+		if (!surfaceEl.isConnected) return;
+		if (resolvedSurface === 'mobile' && !mobileCartDialog?.open) return;
+
+		const removeButtons = /** @type {HTMLButtonElement[]} */ (
+			Array.from(surfaceEl.querySelectorAll('button[data-cart-remove]:not(:disabled)'))
+		);
+		if (removeButtons.length > 0) {
+			const nextButton = removeButtons[Math.min(removedIndex, removeButtons.length - 1)];
+			if (nextButton?.isConnected) {
+				nextButton.focus();
+			}
+			return;
+		}
+
+		if (resolvedSurface === 'mobile') {
+			if (mobileCartCloseButton?.isConnected) {
+				mobileCartCloseButton.focus();
+			}
+		} else if (desktopCartHeading?.isConnected) {
+			desktopCartHeading.focus();
+		}
 	}
 
 	function incrementQty(productId, productName = 'item') {
@@ -900,6 +958,7 @@
 			<div class="sticky top-[var(--app-header-height)] flex flex-col">
 				<!-- Cart Block -->
 				<section
+					bind:this={desktopCartSection}
 					class="bg-surface-900 text-surface-50 border-surface-800 border-t-secondary-500 flex flex-col gap-5 border-t-4 border-b-2 p-7"
 				>
 					<div class="flex items-center justify-between gap-3">
@@ -911,7 +970,13 @@
 							>
 								<IconShoppingBag class="h-4 w-4" />
 							</span>
-							<h2 class="text-surface-50! m-0 text-xl font-black uppercase italic">Cart</h2>
+							<h2
+								bind:this={desktopCartHeading}
+								tabindex="-1"
+								class="text-surface-50! m-0 text-xl font-black uppercase italic"
+							>
+								Cart
+							</h2>
 						</div>
 						<span
 							class="bg-primary-500 text-surface-950 px-2.5 py-0.5 text-xs font-black tabular-nums"
@@ -988,8 +1053,9 @@
 										</div>
 										<button
 											type="button"
+											data-cart-remove
 											class="border-surface-400 text-surface-300 hover:border-primary-500 hover:text-primary-500 flex h-8 min-h-8 w-8 min-w-8 shrink-0 cursor-pointer items-center justify-center border-2 transition pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
-											onclick={() => removeCartLine(line.variantId)}
+											onclick={() => removeCartLine(line.variantId, 'desktop')}
 											aria-label={`Remove ${line.productName}`}
 										>
 											<IconX class="h-3.5 w-3.5" />
@@ -1179,6 +1245,7 @@
 			</div>
 			<button
 				type="button"
+				bind:this={mobileCartCloseButton}
 				class="border-surface-50 text-surface-50 hover:bg-surface-950 flex h-8 w-8 cursor-pointer items-center justify-center border-2 pointer-coarse:h-11 pointer-coarse:w-11"
 				onclick={closeMobileCart}
 				aria-label="Close cart"
@@ -1249,8 +1316,9 @@
 						</div>
 						<button
 							type="button"
+							data-cart-remove
 							class="border-surface-50 text-surface-50 hover:bg-surface-950 flex h-8 min-h-8 w-8 min-w-8 shrink-0 cursor-pointer items-center justify-center border-2 transition pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
-							onclick={() => removeCartLine(line.variantId)}
+							onclick={() => removeCartLine(line.variantId, 'mobile')}
 							aria-label={`Remove ${line.productName}`}
 						>
 							<IconX class="h-3.5 w-3.5" />

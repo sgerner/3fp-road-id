@@ -1216,7 +1216,10 @@
 		localError = 'One or more files were rejected. Ensure they are images under 10MB.';
 	}
 
-	function removeImage(which) {
+	/** @type {HTMLDivElement | null} */
+	let logoUploadContainerEl = $state(null);
+
+	async function removeImage(which) {
 		if (which === 'logo') {
 			if (logoPreview && logoPreview.startsWith('blob:')) URL.revokeObjectURL(logoPreview);
 			logoPreview = '';
@@ -1227,6 +1230,11 @@
 			profileDraft.clearLogo = true;
 			logoUploadKey += 1;
 			logoFileRevision += 1;
+			await tick();
+			const dropzone = logoUploadContainerEl?.querySelector('[data-part="dropzone"]');
+			if (dropzone instanceof HTMLElement) {
+				dropzone.focus();
+			}
 		} else if (which === 'cover') {
 			if (coverPreview && coverPreview.startsWith('blob:')) URL.revokeObjectURL(coverPreview);
 			coverPreview = '';
@@ -1620,12 +1628,31 @@
 		}
 	}
 
+	/** @type {HTMLElement | null} */
+	let faqSectionEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let addFaqBtnEl = $state(null);
+
 	// Custom Website layer handlers
 	function addFaq() {
 		if (faqItems.length < 2) faqItems = [...faqItems, { question: '', answer: '' }];
 	}
-	function removeFaq(index) {
-		faqItems = faqItems.filter((_, candidate) => candidate !== index);
+	async function removeFaq(index) {
+		const nextItems = faqItems.filter((_, candidate) => candidate !== index);
+		faqItems = nextItems;
+		await tick();
+		if (nextItems.length > 0) {
+			const remainingInputs = faqSectionEl
+				? Array.from(faqSectionEl.querySelectorAll('input[aria-label^="FAQ question "]'))
+				: [];
+			const targetIndex = Math.min(index, remainingInputs.length - 1);
+			const targetInput = remainingInputs[targetIndex];
+			if (targetInput instanceof HTMLElement) {
+				targetInput.focus();
+				return;
+			}
+		}
+		addFaqBtnEl?.focus();
 	}
 	function addSponsor() {
 		if (sponsorItems.length < 12) {
@@ -2782,7 +2809,7 @@
 					</div>
 
 					<div class="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
-						<div class="flex flex-col gap-2">
+						<div bind:this={logoUploadContainerEl} class="flex flex-col gap-2">
 							<span class="text-surface-100 text-sm font-semibold">
 								Logo <span class="text-surface-400 text-xs font-normal">(1:1 square)</span>
 							</span>
@@ -2863,7 +2890,7 @@
 
 				<!-- 3. Location & Map -->
 				<section
-					class="border-surface-700 bg-surface-900 border-t-secondary-500 grid gap-4 border border-t-4 p-5"
+					class="border-surface-700 bg-surface-900 border-t-secondary-500 grid gap-4 border border-t-4 p-5 [color-scheme:dark]"
 				>
 					<div>
 						<p class="text-secondary-400 text-xs font-bold tracking-[0.14em] uppercase">Location</p>
@@ -3784,7 +3811,10 @@
 					</section>
 				</div>
 
-				<section class="border-surface-700 bg-surface-900 grid gap-4 border p-4 sm:p-5">
+				<section
+					bind:this={faqSectionEl}
+					class="border-surface-700 bg-surface-900 grid gap-4 border p-4 sm:p-5"
+				>
 					<div class="flex items-center justify-between gap-3">
 						<div>
 							<h3 class="text-surface-50! text-base font-bold">Frequently Asked Questions</h3>
@@ -3793,6 +3823,7 @@
 							</p>
 						</div>
 						<button
+							bind:this={addFaqBtnEl}
 							class="btn btn-sm preset-outlined-primary-500 text-surface-50"
 							type="button"
 							onclick={addFaq}
@@ -3877,7 +3908,7 @@
 						{#each navigationItems as item, index (item.id)}
 							{@const meta = navigationItemMeta(item)}
 							<div
-								class="border-surface-700 bg-surface-950 grid gap-3 border p-3 lg:grid-cols-[auto_minmax(0,1fr)_minmax(10rem,0.55fr)] lg:items-end"
+								class="border-surface-700 bg-surface-950 grid gap-3 border p-3 [color-scheme:dark] lg:grid-cols-[auto_minmax(0,1fr)_minmax(10rem,0.55fr)] lg:items-end"
 							>
 								<div class="border-surface-700 bg-surface-900 border p-2.5">
 									<PositionAssignmentBar
@@ -4019,7 +4050,7 @@
 					</div>
 				</section>
 
-				<details class="border-surface-700 bg-surface-900 border">
+				<details class="border-surface-700 bg-surface-900 border [color-scheme:dark]">
 					<summary class="text-surface-50 cursor-pointer p-4 font-bold">
 						Fine-tune typography, panels, and custom hex colors
 					</summary>
@@ -4238,7 +4269,9 @@
 								</div>
 							{/if}
 
-							<div class="border-surface-700 bg-surface-950 grid gap-3 border p-4 sm:grid-cols-3">
+							<div
+								class="border-surface-700 bg-surface-950 grid gap-3 border p-4 [color-scheme:dark] sm:grid-cols-3"
+							>
 								<label class="label text-sm">
 									<span class="text-surface-200 font-semibold">Default view</span>
 									<select

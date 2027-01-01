@@ -1836,6 +1836,36 @@
 		updateSignupForm(opportunityId, { shiftIds: Array.from(next) });
 	}
 
+	async function restoreSelectedShiftsFallbackFocus() {
+		await tick();
+		const remainingShiftIds = new Set(
+			selectedOpportunities.flatMap((opp) => {
+				const form = signupForms[opp.id] ?? signupFormDefaults[opp.id];
+				return getSelectedShiftEntries(opp, form).map((entry) => String(entry.id));
+			})
+		);
+		if (completeSignupSectionEl?.isConnected && remainingShiftIds.size > 0) {
+			const buttons = completeSignupSectionEl.querySelectorAll(
+				'button[data-selected-shift-remove]'
+			);
+			for (const button of buttons) {
+				const shiftId = button.getAttribute('data-selected-shift-remove');
+				if (
+					shiftId &&
+					remainingShiftIds.has(shiftId) &&
+					button instanceof HTMLElement &&
+					button.isConnected
+				) {
+					button.focus({ preventScroll: true });
+					return;
+				}
+			}
+		}
+		if (completeSignupHeadingEl?.isConnected) {
+			completeSignupHeadingEl.focus({ preventScroll: true });
+		}
+	}
+
 	const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 	async function maybeUpdateProfile(details) {
@@ -3338,6 +3368,7 @@
 										{opportunity}
 										requiresSelection={false}
 										onRemoveShift={(shiftId) => toggleShiftSelection(opportunity.id, shiftId)}
+										onEmptyAfterRemove={restoreSelectedShiftsFallbackFocus}
 										optionalSelectionMessage="No shifts selected."
 									/>
 									{#if opportunityQuestions.length}

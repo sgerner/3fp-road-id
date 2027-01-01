@@ -1,5 +1,6 @@
 <script>
 	import IconTrash from '@lucide/svelte/icons/trash';
+	import { tick } from 'svelte';
 	import { slide } from 'svelte/transition';
 
 	/**
@@ -8,6 +9,7 @@
 	 *   opportunity?: Record<string, any>,
 	 *   requiresSelection?: boolean,
 	 *   onRemoveShift?: (id: any) => any,
+	 *   onEmptyAfterRemove?: (() => any) | undefined,
 	 *   requireSelectionMessage?: string,
 	 *   optionalSelectionMessage?: string
 	 * }}
@@ -17,9 +19,74 @@
 		opportunity = {},
 		requiresSelection = false,
 		onRemoveShift = () => {},
+		onEmptyAfterRemove = undefined,
 		requireSelectionMessage = 'Select at least one shift above to enable signup.',
 		optionalSelectionMessage = 'Organizers will confirm exact timing when they reach out.'
 	} = $props();
+
+	/** @type {Map<string, HTMLButtonElement>} */
+	const removeButtonEls = new Map();
+
+	/**
+	 * @param {HTMLButtonElement} node
+	 * @param {any} shiftId
+	 */
+	function registerRemoveButton(node, shiftId) {
+		let currentKey = String(shiftId);
+		removeButtonEls.set(currentKey, node);
+		return {
+			/** @param {any} nextShiftId */
+			update(nextShiftId) {
+				const nextKey = String(nextShiftId);
+				if (nextKey !== currentKey) {
+					if (removeButtonEls.get(currentKey) === node) {
+						removeButtonEls.delete(currentKey);
+					}
+					currentKey = nextKey;
+					removeButtonEls.set(currentKey, node);
+				}
+			},
+			destroy() {
+				if (removeButtonEls.get(currentKey) === node) {
+					removeButtonEls.delete(currentKey);
+				}
+			}
+		};
+	}
+
+	/**
+	 * @param {any} shiftId
+	 */
+	async function handleRemoveShift(shiftId) {
+		const previousIds = selectedShifts.map((entry) => String(entry.id));
+		const removedKey = String(shiftId);
+		const removedIndex = previousIds.indexOf(removedKey);
+		const expectedRemainingIds = previousIds.filter((id) => id !== removedKey);
+
+		await onRemoveShift(shiftId);
+		await tick();
+
+		if (expectedRemainingIds.length === 0) {
+			await onEmptyAfterRemove?.();
+			return;
+		}
+
+		const remainingIds = selectedShifts.map((entry) => String(entry.id));
+		if (remainingIds.includes(removedKey)) {
+			return;
+		}
+
+		if (remainingIds.length > 0) {
+			const nextIndex = removedIndex >= 0 ? Math.min(removedIndex, remainingIds.length - 1) : 0;
+			const targetBtn = removeButtonEls.get(remainingIds[nextIndex]);
+			if (targetBtn?.isConnected) {
+				targetBtn.focus({ preventScroll: true });
+				return;
+			}
+		}
+
+		await onEmptyAfterRemove?.();
+	}
 </script>
 
 {#if selectedShifts.length}
@@ -36,8 +103,10 @@
 				</div>
 				<button
 					type="button"
+					data-selected-shift-remove={String(item.id)}
+					use:registerRemoveButton={item.id}
 					class="bg-tertiary-500 text-surface-950 hover:bg-primary-500 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 px-3.5 py-2.5 text-xs font-black tracking-wide uppercase transition"
-					onclick={() => onRemoveShift(item.id)}
+					onclick={() => handleRemoveShift(item.id)}
 				>
 					<IconTrash class="h-3.5 w-3.5 shrink-0" />
 					<span>Remove</span>
