@@ -8,6 +8,8 @@ import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 import { chromium } from 'playwright';
 import { build as buildVite } from 'vite';
+import { syncSiteConfigWithCoreGroup } from '../groups/presenceStudio.js';
+import { buildDefaultGroupSiteConfig } from '../microsites/config.js';
 
 const ROOT_DIR = resolve(import.meta.dirname, '../../..');
 
@@ -103,6 +105,7 @@ before(async () => {
 			export const PUBLIC_TURNSTILE_SITE_KEY = '';
 			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
 			export const PUBLIC_URL_BASE = 'https://3fp.org';
+			export const PUBLIC_GOOGLE_MAPS_API_KEY = '';
 		`,
 		'$env/static/public': `
 			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
@@ -110,6 +113,7 @@ before(async () => {
 			export const PUBLIC_TURNSTILE_SITE_KEY = '';
 			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
 			export const PUBLIC_URL_BASE = 'https://3fp.org';
+			export const PUBLIC_GOOGLE_MAPS_API_KEY = '';
 		`,
 		'$env/dynamic/public': `
 			export const env = {};
@@ -145,6 +149,30 @@ before(async () => {
 					}
 				};
 			}
+			export async function applyAction() {}
+			export function deserialize() {
+				return {};
+			}
+		`,
+		'@stripe/stripe-js': `
+			export async function loadStripe() {
+				return {
+					elements() {
+						return {
+							create() {
+								return {
+									mount() {},
+									unmount() {},
+									destroy() {}
+								};
+							}
+						};
+					},
+					async confirmPayment() {
+						return { error: null };
+					}
+				};
+			}
 		`,
 		'virtual:clear-back-focus-entry': `
 			import { flushSync, mount, tick, unmount } from 'svelte';
@@ -152,17 +180,38 @@ before(async () => {
 			import AdminGroupsHealthPage from '/src/routes/admin/groups/health/+page.svelte';
 			import VolunteerEventsExplorer from '/src/lib/components/volunteer/VolunteerEventsExplorer.svelte';
 			import AdminWorkspacePage from '/src/routes/admin/workspace/+page.svelte';
+			import GroupsDirectoryPage from '/src/routes/groups/+page.svelte';
+			import NewGroupPage from '/src/routes/groups/new/+page.svelte';
+			import PresenceStudioPage from '/src/routes/groups/[slug]/manage/presence/+page.svelte';
+			import AccountingPage from '/src/routes/groups/[slug]/manage/accounting/+page.svelte';
+			import RidePage from '/src/routes/ride/+page.svelte';
+			import RideWidgetPage from '/src/routes/ride/widget/+page.svelte';
+			import RideWidgetFramePage from '/src/routes/ride/widget/frame/+page.svelte';
 
 			const ROUTES = {
 				'/admin/groups/health': AdminGroupsHealthPage,
 				'/volunteer': VolunteerEventsExplorer,
-				'/admin/workspace': AdminWorkspacePage
+				'/admin/workspace': AdminWorkspacePage,
+				'/groups': GroupsDirectoryPage,
+				'/groups/new': NewGroupPage,
+				'/groups/hidden-spokes/manage/presence': PresenceStudioPage,
+				'/groups/tempe-bicycle-action-group/manage/accounting': AccountingPage,
+				'/ride': RidePage,
+				'/ride/widget': RideWidgetPage,
+				'/ride/widget/frame': RideWidgetFramePage
 			};
 
 			let activeInstance = null;
 
-			globalThis.__mountRoute = async ({ pathname, data = null, form = null, componentProps = null }) => {
-				const Component = ROUTES[pathname];
+			globalThis.__mountRoute = async ({
+				pathname,
+				search = '',
+				data = null,
+				form = null,
+				componentProps = null
+			}) => {
+				const routePath = pathname.split('?')[0];
+				const Component = ROUTES[routePath];
 				if (!Component) throw new Error('Unknown route: ' + pathname);
 				const appTarget = document.getElementById('app');
 				if (activeInstance) {
@@ -171,8 +220,9 @@ before(async () => {
 				}
 				appTarget.innerHTML = '';
 				window.scrollTo(0, 0);
-				window.history.replaceState(null, '', pathname);
-				globalThis.__ROUTE_HREF = new URL(pathname, window.location.origin).href;
+				const nextPath = pathname + (search || '');
+				window.history.replaceState(null, '', nextPath);
+				globalThis.__ROUTE_HREF = new URL(nextPath, window.location.origin).href;
 				globalThis.__PAGE_DATA = data ?? {};
 
 				const resolvedProps = componentProps ?? { data, form };
@@ -261,6 +311,11 @@ before(async () => {
 		if (req.url === '/clear-back-focus-client.css') {
 			res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
 			res.end(typeof cssAsset.source === 'string' ? cssAsset.source : Buffer.from(cssAsset.source));
+			return;
+		}
+		if (req.url?.startsWith('/ride/widget/frame')) {
+			res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+			res.end('<!doctype html><html lang="en"><body></body></html>');
 			return;
 		}
 		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -470,7 +525,9 @@ async function readActiveElementSummary(page) {
 		const el = document.activeElement;
 		return {
 			tagName: el?.tagName ?? null,
+			id: el?.id || null,
 			ariaLabel: el?.getAttribute('aria-label') ?? null,
+			dataPart: el?.getAttribute('data-part') ?? null,
 			text: (el?.textContent ?? '').replace(/\s+/g, ' ').trim(),
 			isBody: el === document.body
 		};
@@ -721,5 +778,889 @@ test('admin workspace restores focus on Create User Back/Cancel and User Detail 
 		assert.equal(active.ariaLabel, 'Search users');
 	} finally {
 		await mobileContext.close();
+	}
+});
+
+const SVG_LOGO_DATA_URL =
+	'data:image/svg+xml;utf8,' +
+	encodeURIComponent(
+		'<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect width="128" height="128" fill="#d7ff1f"/><rect x="24" y="24" width="80" height="80" fill="#0d0d11"/></svg>'
+	);
+
+/**
+ * @param {{ empty?: boolean; q?: string }} [options]
+ */
+function buildGroupsDirectoryData(options = {}) {
+	const { empty = false, q = '' } = options;
+	const groups = empty
+		? []
+		: [
+				{
+					id: 'grp-1',
+					slug: 'tempe-bicycle-action-group',
+					name: 'Tempe Bicycle Action Group',
+					tagline: 'Advocacy and social rides across Tempe.',
+					city: 'Tempe',
+					state_region: 'AZ',
+					country: 'US',
+					cover_photo_url: '',
+					logo_url: '',
+					latitude: 33.4255,
+					longitude: -111.94
+				}
+			];
+	return {
+		groups,
+		totalGroups: groups.length,
+		directoryTotalGroups: 12,
+		regionCount: 2,
+		mapPoints: [],
+		group_types: [
+			{ id: 1, name: 'Cycling Club' },
+			{ id: 2, name: 'Advocacy Organization' }
+		],
+		skill_levels: [{ id: 1, name: 'Casual' }],
+		audience_focuses: [{ id: 1, name: 'Beginners' }],
+		riding_disciplines: [{ id: 1, name: 'Road' }],
+		group_types_map: {},
+		proximityActive: false,
+		proximityLabel: '',
+		filters: {
+			q,
+			country: '',
+			state_region: '',
+			group_type_ids: [],
+			skill_level_ids: [],
+			audience_focus_ids: [],
+			riding_discipline_ids: [],
+			sort: 'name',
+			view: 'list',
+			page: 1,
+			limit: 24
+		}
+	};
+}
+
+function buildNewGroupData() {
+	return {
+		groupsNavUser: { id: 'owner-1', email: 'owner@mesavelo.example.org' },
+		group_types: [{ id: 1, name: 'Riding Club' }],
+		audience_focuses: [{ id: 1, name: 'All Riders' }],
+		riding_disciplines: [{ id: 1, name: 'Road' }],
+		skill_levels: [{ id: 1, name: 'Intermediate' }]
+	};
+}
+
+/**
+ * @param {'profile' | 'quick'} initialView
+ */
+function buildPresenceStudioData(initialView) {
+	const group = {
+		id: 'group-hidden-spokes',
+		slug: 'hidden-spokes',
+		microsite_slug: 'hiddenspokes',
+		name: 'Hidden Spokes Collective',
+		tagline: 'Neighborhood night rides preparing for spring launch.',
+		description: 'Casual Tuesday evening loops through downtown Flagstaff.',
+		city: 'Flagstaff',
+		state_region: 'AZ',
+		country: 'US',
+		zip_code: '86001',
+		latitude: 35.1983,
+		longitude: -111.6513,
+		logo_url: SVG_LOGO_DATA_URL,
+		cover_photo_url: '',
+		website_url: '',
+		public_contact_email: 'hello@hiddenspokes.example.org',
+		public_phone_number: '',
+		preferred_contact_method_instructions: '',
+		how_to_join_instructions: 'Roll up 10 minutes before rollout.',
+		membership_info: '',
+		activity_frequency: 'Weekly on Tuesdays',
+		typical_activity_day_time: 'Tuesdays at 6:30 PM',
+		preferred_cta_kind: 'strava',
+		preferred_cta_label: '',
+		preferred_cta_url: '',
+		is_published: false,
+		social_links: {}
+	};
+	const defaultSiteConfig = buildDefaultGroupSiteConfig(group);
+	const siteConfig = syncSiteConfigWithCoreGroup(
+		{
+			...defaultSiteConfig,
+			sponsor_items: []
+		},
+		group
+	);
+	return {
+		group,
+		can_edit: true,
+		can_manage_group: true,
+		can_manage_social: true,
+		pending_sponsorship_count: 0,
+		is_admin: false,
+		sponsorship_requests: [],
+		group_types: [{ id: 1, name: 'Riding Club' }],
+		audience_focuses: [{ id: 1, name: 'All Riders' }],
+		riding_disciplines: [{ id: 1, name: 'Road' }],
+		skill_levels: [{ id: 1, name: 'Casual' }],
+		selected: {
+			group_type_ids: [1],
+			audience_focus_ids: [1],
+			riding_discipline_ids: [1],
+			skill_level_ids: [1]
+		},
+		owners: [{ user_id: 'owner-1', email: 'owner@hiddenspokes.example.org' }],
+		pending_invites: [],
+		owner_invite_ttl_minutes: 60,
+		currentUserId: 'owner-1',
+		saved: false,
+		republished: false,
+		initialView,
+		stripe_return: { status: '', reason: '' },
+		domain_return: null,
+		stripe_billing_guard: { canDeleteOrDisconnect: true, blockingReasons: [] },
+		siteConfig,
+		micrositeSlug: 'hiddenspokes',
+		micrositeUrl: 'https://3fp.org/hiddenspokes',
+		recommendedSiteTemplateId: 'community',
+		domains: [],
+		domainOrders: [],
+		customDomainIngressEnabled: false
+	};
+}
+
+function buildAccountingData() {
+	return {
+		group: {
+			id: 'group-1',
+			slug: 'tempe-bicycle-action-group',
+			name: 'Tempe Bicycle Action Group'
+		},
+		settings: {
+			currency: 'usd',
+			public_visibility: {}
+		},
+		accounts: [
+			{
+				id: 'acct-checking',
+				code: '1000',
+				name: 'Operating Checking',
+				kind: 'asset',
+				display_group: 'Operating Cash',
+				normal_side: 'debit',
+				is_archived: false
+			},
+			{
+				id: 'acct-donations',
+				code: '4000',
+				name: 'Member Donations',
+				kind: 'income',
+				display_group: 'Community Support',
+				normal_side: 'credit',
+				is_archived: false
+			}
+		],
+		entries: [],
+		feed_items: [],
+		provider_accounts: [],
+		connections: [],
+		receipts: [],
+		audit_events: [],
+		reconciliations: [],
+		budgets: [],
+		donations: [],
+		memberships: [],
+		posting_request_ids: { journal: 'req-journal-1' },
+		report_filter_active: false
+	};
+}
+
+test('groups directory restores focus on Clear search, active chips, and Clear filters while keeping facet toggles focused', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/groups',
+			data: buildGroupsDirectoryData()
+		});
+
+		const searchInput = page.getByLabel('Search groups');
+
+		// 1. Clear search button
+		await searchInput.fill('Tempe');
+		const clearSearchBtn = page.getByRole('button', { name: 'Clear search' });
+		await clearSearchBtn.focus();
+		await clearSearchBtn.click();
+
+		let active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false, 'Focus should not drop to document.body after Clear search');
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.ariaLabel, 'Search groups');
+		assert.equal(await searchInput.inputValue(), '');
+
+		// 2. Facet tab panel toggles stay focused in place
+		const facetPanel = page.locator('#groups-facet-panel-type');
+		const cyclingClubToggle = facetPanel.getByRole('button', { name: 'Cycling Club', exact: true });
+		const advocacyToggle = facetPanel.getByRole('button', {
+			name: 'Advocacy Organization',
+			exact: true
+		});
+		await cyclingClubToggle.focus();
+		await cyclingClubToggle.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.text, 'Cycling Club');
+
+		await advocacyToggle.click();
+
+		// 3. Active category chips move focus to adjacent surviving chip, then search input
+		const activeChipsGroup = page.locator('[aria-label="Active category filters"]');
+		const firstChip = activeChipsGroup.getByRole('button', { name: /Type: Cycling Club/i });
+		await firstChip.focus();
+		await firstChip.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing first active chip'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.match(active.text, /Type: Advocacy Organization/i);
+
+		const remainingChip = activeChipsGroup.getByRole('button', {
+			name: /Type: Advocacy Organization/i
+		});
+		await remainingChip.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing last active chip'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.ariaLabel, 'Search groups');
+
+		// 4. Toolbar Clear (N) button
+		await cyclingClubToggle.click();
+		const toolbarClearBtn = page.getByRole('button', { name: /^Clear \(1\)$/ });
+		await toolbarClearBtn.focus();
+		await toolbarClearBtn.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after toolbar Clear (1)'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.ariaLabel, 'Search groups');
+
+		// 5. Empty-state Clear filters button
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/groups',
+			data: buildGroupsDirectoryData({ empty: true, q: 'no-such-group' })
+		});
+		const emptyClearBtn = page.getByRole('button', { name: 'Clear filters', exact: true });
+		await emptyClearBtn.focus();
+		await emptyClearBtn.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after empty-state Clear filters'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.ariaLabel, 'Search groups');
+	} finally {
+		await context.close();
+	}
+});
+
+test('groups/new restores focus when removing social link rows', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/groups/new',
+			data: buildNewGroupData(),
+			form: null
+		});
+
+		// Default rows are Instagram and Facebook
+		const removeInstagramBtn = page.getByRole('button', { name: 'Remove Instagram link' });
+		await removeInstagramBtn.focus();
+		await removeInstagramBtn.click();
+
+		let active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing first social link row'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.ariaLabel, 'Facebook link');
+
+		// Remove the last remaining row -> focus moves to + Add Social Link
+		const removeFacebookBtn = page.getByRole('button', { name: 'Remove Facebook link' });
+		await removeFacebookBtn.focus();
+		await removeFacebookBtn.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing last social link row'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.match(active.text, /\+ Add Social Link/i);
+	} finally {
+		await context.close();
+	}
+});
+
+test('manage/presence restores focus when removing logo and FAQ questions', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+
+		// 1. Remove logo -> focuses remounted FileUpload.Dropzone
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/groups/hidden-spokes/manage/presence',
+			data: buildPresenceStudioData('profile'),
+			form: null
+		});
+
+		const removeLogoBtn = page.getByRole('button', { name: 'Remove logo', exact: true });
+		await removeLogoBtn.focus();
+		await removeLogoBtn.click();
+
+		let active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false, 'Focus should not drop to document.body after Remove logo');
+		assert.equal(active.dataPart, 'dropzone');
+		assert.equal(active.ariaLabel, 'Select logo file or drag here');
+
+		// 2. Remove FAQ questions -> focuses surviving FAQ input, then Add question button
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/groups/hidden-spokes/manage/presence',
+			data: buildPresenceStudioData('quick'),
+			form: null
+		});
+
+		const addQuestionBtn = page.getByRole('button', { name: /Add question/i });
+		await addQuestionBtn.click();
+		await addQuestionBtn.click();
+
+		const removeQuestion1Btn = page.getByRole('button', { name: 'Remove question 1', exact: true });
+		await removeQuestion1Btn.focus();
+		await removeQuestion1Btn.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing first FAQ question'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.ariaLabel, 'FAQ question 1');
+
+		const removeLastQuestionBtn = page.getByRole('button', {
+			name: 'Remove question 1',
+			exact: true
+		});
+		await removeLastQuestionBtn.focus();
+		await removeLastQuestionBtn.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing last FAQ question'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.match(active.text, /Add question/i);
+	} finally {
+		await context.close();
+	}
+});
+
+test('manage/accounting restores focus to surviving journal line account select when removing a journal line', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/groups/tempe-bicycle-action-group/manage/accounting',
+			search: '?tab=advanced',
+			data: buildAccountingData(),
+			form: null
+		});
+
+		const addLineBtn = page.getByRole('button', { name: '+ Add Line', exact: true });
+		await addLineBtn.click();
+
+		const removeLine3Btn = page.getByRole('button', {
+			name: 'Remove journal line 3',
+			exact: true
+		});
+		await removeLine3Btn.focus();
+		await removeLine3Btn.click();
+
+		const active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after Remove journal line'
+		);
+		assert.equal(active.tagName, 'SELECT');
+		assert.equal(active.id, 'journal-line-account-2');
+	} finally {
+		await context.close();
+	}
+});
+
+/**
+ * @param {Record<string, any>} [overrides]
+ */
+function buildRideDirectoryData(overrides = {}) {
+	const futureStart = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+	const futureEnd = new Date(Date.now() + (7 * 24 + 2) * 60 * 60 * 1000).toISOString();
+	const defaultRides = [
+		{
+			id: 'ride-1',
+			slug: 'tempe-sunrise-spin',
+			title: 'Tempe Sunrise Spin',
+			summary: 'Friendly morning group ride around Tempe Town Lake.',
+			nextOccurrenceStart: futureStart,
+			nextOccurrenceEnd: futureEnd,
+			timezone: 'America/Phoenix',
+			startLocationName: 'Tempe Town Lake',
+			startLocationAddress: 'Tempe, AZ',
+			difficultyLevels: ['Casual'],
+			group: {
+				id: 'grp-1',
+				slug: 'tempe-bicycle-action-group',
+				name: 'Tempe Bicycle Action Group',
+				city: 'Tempe',
+				state_region: 'AZ'
+			}
+		}
+	];
+	const rides = overrides.rides ?? defaultRides;
+	return {
+		difficultyOptions: ['Beginner', 'Casual', 'Challenging', 'Expert'],
+		defaultMonth: '2027-01',
+		activeMonth: '2027-01',
+		rides,
+		calendarEvents: overrides.calendarEvents ?? [],
+		mapPoints: [],
+		totalRides: overrides.totalRides ?? rides.length,
+		browsableRides: overrides.browsableRides ?? rides.length,
+		resultsTruncated: false,
+		totalRidesIsLowerBound: false,
+		safetyCeiling: 2000,
+		visitorHasLocalScope: false,
+		proximityActive: false,
+		proximityFallback: false,
+		activeHostGroup: overrides.activeHostGroup ?? null,
+		filters: {
+			q: '',
+			difficulty: 'all',
+			needsHost: false,
+			host_group_id: '',
+			country: '',
+			state_region: '',
+			city: '',
+			sort: '',
+			view: 'list',
+			page: 1,
+			limit: 24,
+			...(overrides.filters ?? {})
+		}
+	};
+}
+
+/**
+ * @param {Record<string, any>} [overrides]
+ */
+function buildRideWidgetData(overrides = {}) {
+	const organizations = overrides.organizations ?? [
+		{
+			slug: 'tempe-bicycle-action-group',
+			name: 'Tempe Bicycle Action Group',
+			city: 'Tempe',
+			state: 'AZ',
+			rideCount: 3
+		},
+		{
+			slug: 'phoenix-spokes-people',
+			name: 'Phoenix Spokes People',
+			city: 'Phoenix',
+			state: 'AZ',
+			rideCount: 1
+		}
+	];
+	return {
+		origin: 'https://3fp.org',
+		organizations,
+		activeOrganizations:
+			overrides.activeOrganizations ??
+			organizations.filter((org) => Number(org.rideCount ?? 0) > 0),
+		preselectedOrganization: overrides.preselectedOrganization ?? null,
+		legacyWidRetired: false
+	};
+}
+
+/**
+ * @param {Record<string, any>} [overrides]
+ */
+function buildRideWidgetFrameData(overrides = {}) {
+	const futureStart = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+	const futureEnd = new Date(Date.now() + (7 * 24 + 2) * 60 * 60 * 1000).toISOString();
+	return {
+		config: {
+			defaultTab: 'list',
+			theme: 'dark',
+			density: 'comfortable',
+			showUserFilters: true,
+			showAddButton: false,
+			prefixCity: false,
+			difficultyColors: true,
+			iframeHeight: 680,
+			organizationSlug: '',
+			location: '',
+			near: '',
+			radiusMiles: null,
+			latitude: null,
+			longitude: null,
+			excludeRideSlugs: [],
+			...(overrides.config ?? {})
+		},
+		rides: overrides.rides ?? [
+			{
+				id: 'ride-1',
+				slug: 'tempe-sunrise-spin',
+				title: 'Tempe Sunrise Spin',
+				summary: 'Friendly morning group ride.',
+				nextOccurrenceStart: futureStart,
+				nextOccurrenceEnd: futureEnd,
+				timezone: 'America/Phoenix',
+				startLocationName: 'Tempe Town Lake',
+				startLocationAddress: 'Tempe, AZ',
+				difficultyLevels: ['Casual'],
+				group: {
+					id: 'grp-1',
+					name: 'Tempe Bicycle Action Group',
+					city: 'Tempe',
+					state_region: 'AZ'
+				}
+			}
+		]
+	};
+}
+
+test('/ride restores focus to search input after every clear action', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const desktopContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await desktopContext.newPage();
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/ride',
+			data: buildRideDirectoryData({
+				filters: { host_group_id: 'grp-1' },
+				activeHostGroup: {
+					id: 'grp-1',
+					slug: 'tempe-bicycle-action-group',
+					name: 'Tempe Bicycle Action Group'
+				}
+			})
+		});
+
+		const searchInput = page.getByLabel('Search rides');
+
+		// 1. Inline Clear search button
+		await searchInput.fill('Tempe');
+		const clearSearchBtn = page.getByRole('button', { name: 'Clear search', exact: true });
+		await clearSearchBtn.focus();
+		await clearSearchBtn.click();
+
+		let active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false, 'Focus should not drop to document.body after Clear search');
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.ariaLabel, 'Search rides');
+		assert.equal(await searchInput.inputValue(), '');
+
+		// 2. Active club filter bar Remove club button
+		const removeClubBtn = page.getByRole('button', { name: /Remove club/i });
+		await removeClubBtn.focus();
+		await removeClubBtn.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false, 'Focus should not drop to document.body after Remove club');
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.ariaLabel, 'Search rides');
+
+		// 3. Discovery toolbar Clear filters button
+		await page.getByRole('button', { name: 'Beginner', exact: true }).click();
+		const toolbarClearBtn = page
+			.locator('section[aria-label="Search and filter rides"]')
+			.getByRole('button', { name: 'Clear filters' });
+		await toolbarClearBtn.focus();
+		await toolbarClearBtn.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after toolbar Clear filters'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.ariaLabel, 'Search rides');
+
+		// 4. List empty-state Clear filters button
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/ride',
+			data: buildRideDirectoryData({
+				rides: [],
+				totalRides: 0,
+				browsableRides: 0,
+				filters: { q: 'no-such-ride' }
+			})
+		});
+		const emptyListClearBtn = page
+			.locator('#ride-list')
+			.getByRole('button', { name: 'Clear filters' });
+		await emptyListClearBtn.focus();
+		await emptyListClearBtn.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after list empty-state Clear filters'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.ariaLabel, 'Search rides');
+	} finally {
+		await desktopContext.close();
+	}
+
+	// 5. Mobile calendar empty-state Clear filters button
+	const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+	const mobilePage = await mobileContext.newPage();
+	try {
+		await mobilePage.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await mobilePage.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await mobilePage.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/ride',
+			data: buildRideDirectoryData({
+				rides: [],
+				calendarEvents: [],
+				totalRides: 0,
+				browsableRides: 0,
+				filters: { q: 'no-such-ride', view: 'calendar' }
+			})
+		});
+		const mobileCalendarClearBtn = mobilePage
+			.locator('#ride-list')
+			.getByRole('button', { name: 'Clear filters' });
+		await mobileCalendarClearBtn.focus();
+		await mobileCalendarClearBtn.click();
+
+		const active = await readActiveElementSummary(mobilePage);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after mobile calendar empty-state Clear filters'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.ariaLabel, 'Search rides');
+	} finally {
+		await mobileContext.close();
+	}
+});
+
+test('/ride/widget restores focus to Organization combobox or fallback when clearing organization', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+
+		// 1. Standard clear restores focus to SearchableSelect combobox input
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/ride/widget?org=tempe-bicycle-action-group',
+			data: buildRideWidgetData()
+		});
+		const clearOrgBtn = page.getByRole('button', { name: 'Clear organization' });
+		await clearOrgBtn.focus();
+		await clearOrgBtn.click();
+
+		let active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after Clear organization'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.ariaLabel, 'Organization');
+
+		// 2. Fallback to All clubs button when SearchableSelect unmounts under Active hosts (0)
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/ride/widget?org=tempe-bicycle-action-group',
+			data: buildRideWidgetData({
+				organizations: [
+					{
+						slug: 'tempe-bicycle-action-group',
+						name: 'Tempe Bicycle Action Group',
+						city: 'Tempe',
+						state: 'AZ',
+						rideCount: 0
+					}
+				],
+				activeOrganizations: []
+			})
+		});
+		await page.getByRole('button', { name: /Active hosts \(0\)/ }).click();
+		const clearOrgActiveBtn = page.getByRole('button', { name: 'Clear organization' });
+		await clearOrgActiveBtn.focus();
+		await clearOrgActiveBtn.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should fall back to All clubs button when SearchableSelect unmounts'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.match(active.text, /All clubs/);
+
+		// 3. Fallback to #widget-location-input when organizations list is empty
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/ride/widget?org=tempe-bicycle-action-group',
+			data: buildRideWidgetData({
+				organizations: [],
+				activeOrganizations: [],
+				preselectedOrganization: {
+					slug: 'tempe-bicycle-action-group',
+					name: 'Tempe Bicycle Action Group',
+					city: 'Tempe',
+					state: 'AZ',
+					rideCount: 0
+				}
+			})
+		});
+		const clearOrgEmptyBtn = page.getByRole('button', { name: 'Clear organization' });
+		await clearOrgEmptyBtn.focus();
+		await clearOrgEmptyBtn.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should fall back to #widget-location-input when no club controls remain'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.id, 'widget-location-input');
+	} finally {
+		await context.close();
+	}
+});
+
+test('/ride/widget/frame restores focus to search input after Clear search and empty-state Clear filters', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/ride/widget/frame',
+			data: buildRideWidgetFrameData()
+		});
+
+		const searchInput = page.locator('#widget-ride-search');
+
+		// 1. Inline Clear search button
+		await searchInput.fill('Tempe');
+		const clearSearchBtn = page.getByRole('button', { name: 'Clear search', exact: true });
+		await clearSearchBtn.focus();
+		await clearSearchBtn.click();
+
+		let active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after widget Clear search'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.id, 'widget-ride-search');
+		assert.equal(await searchInput.inputValue(), '');
+
+		// 2. Empty-state Clear filters button
+		await searchInput.fill('zzzz-nonexistent-ride');
+		const emptyClearBtn = page.getByRole('button', { name: 'Clear filters', exact: true });
+		await emptyClearBtn.focus();
+		await emptyClearBtn.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after widget empty-state Clear filters'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.id, 'widget-ride-search');
+		assert.equal(await searchInput.inputValue(), '');
+	} finally {
+		await context.close();
 	}
 });

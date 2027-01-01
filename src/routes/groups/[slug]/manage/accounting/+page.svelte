@@ -932,14 +932,19 @@
 		return `${kind}::${displayGroup}`;
 	}
 
-	let voidConfirmOpen = $state(false);
-	let voidConfirmDescription = $state('');
+	let confirmDialogOpen = $state(false);
+	let confirmDialogTitle = $state('Confirm action');
+	let confirmDialogDescription = $state('');
+	/** @type {Array<{ label: string; value: string }>} */
+	let confirmDialogDetails = $state([]);
+	let confirmDialogWarning = $state('');
+	let confirmDialogConfirmLabel = $state('Confirm');
 	/** @type {HTMLElement | null} */
-	let voidConfirmReturnFocusEl = $state(null);
+	let confirmDialogReturnFocusEl = $state(null);
 	/** @type {HTMLFormElement | null} */
-	let pendingVoidForm = null;
+	let pendingConfirmForm = null;
 	/** @type {HTMLButtonElement | null} */
-	let pendingVoidSubmitter = null;
+	let pendingConfirmSubmitter = null;
 
 	/**
 	 * @param {string} fallbackId
@@ -948,7 +953,14 @@
 		await tick();
 		if (typeof document === 'undefined') return;
 		const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-		if (!activeEl || activeEl === document.body || !activeEl.isConnected) {
+		const isDisabled =
+			activeEl instanceof HTMLButtonElement ||
+			activeEl instanceof HTMLInputElement ||
+			activeEl instanceof HTMLSelectElement ||
+			activeEl instanceof HTMLTextAreaElement
+				? activeEl.disabled
+				: false;
+		if (!activeEl || activeEl === document.body || !activeEl.isConnected || isDisabled) {
 			const fallbackEl = document.getElementById(fallbackId);
 			if (fallbackEl instanceof HTMLElement) {
 				fallbackEl.focus({ preventScroll: true });
@@ -958,46 +970,125 @@
 
 	/**
 	 * @param {MouseEvent} event
-	 * @param {string} description
+	 * @param {{
+	 *   title: string;
+	 *   description: string;
+	 *   details?: Array<{ label: string; value: string }>;
+	 *   warning?: string;
+	 *   confirmLabel: string;
+	 * }} config
 	 */
-	function confirmVoid(event, description) {
+	function openFormConfirmDialog(event, config) {
 		event.preventDefault();
 		const submitter = event.currentTarget instanceof HTMLButtonElement ? event.currentTarget : null;
 		const formEl = submitter?.form instanceof HTMLFormElement ? submitter.form : null;
-		if (!formEl) return;
-		pendingVoidForm = formEl;
-		pendingVoidSubmitter = submitter;
-		voidConfirmDescription = description || 'this transaction';
-		voidConfirmReturnFocusEl = submitter;
-		voidConfirmOpen = true;
+		if (!formEl || !submitter || submitter.disabled) return;
+		pendingConfirmForm = formEl;
+		pendingConfirmSubmitter = submitter;
+		confirmDialogTitle = config.title;
+		confirmDialogDescription = config.description;
+		confirmDialogDetails = (config.details || []).filter((item) => item.value);
+		confirmDialogWarning = config.warning || '';
+		confirmDialogConfirmLabel = config.confirmLabel;
+		confirmDialogReturnFocusEl = submitter;
+		confirmDialogOpen = true;
 	}
 
-	function clearPendingVoid() {
-		voidConfirmOpen = false;
-		pendingVoidForm = null;
-		pendingVoidSubmitter = null;
+	/**
+	 * @param {MouseEvent} event
+	 * @param {string} description
+	 */
+	function confirmVoid(event, description) {
+		const txDescription = description || 'this transaction';
+		openFormConfirmDialog(event, {
+			title: 'Void transaction?',
+			description: `Void “${txDescription}”? This creates a reversal entry and preserves the audit trail.`,
+			details: [{ label: 'Transaction', value: txDescription }],
+			warning: 'This creates a reversal entry in the ledger and cannot be undone.',
+			confirmLabel: 'Void transaction'
+		});
 	}
 
-	function executeConfirmedVoid() {
-		const formEl = pendingVoidForm;
-		const submitter = pendingVoidSubmitter;
-		clearPendingVoid();
+	/**
+	 * @param {MouseEvent} event
+	 * @param {{ title?: string | null; report_period_start?: string | null; report_period_end?: string | null }} snapshot
+	 */
+	function confirmUnpublishSnapshot(event, snapshot) {
+		const snapshotTitle = snapshot?.title || 'this snapshot';
+		const periodStart = formatDate(snapshot?.report_period_start);
+		const periodEnd = formatDate(snapshot?.report_period_end);
+		const period =
+			periodStart && periodEnd ? `${periodStart} to ${periodEnd}` : periodStart || periodEnd || '';
+		openFormConfirmDialog(event, {
+			title: 'Unpublish snapshot?',
+			description: `Unpublish “${snapshotTitle}”? Anyone visiting its public link will immediately see “Report not found”.`,
+			details: [
+				{ label: 'Snapshot', value: snapshotTitle },
+				{ label: 'Period', value: period }
+			],
+			warning:
+				'Public links to this snapshot will stop working immediately, and there is no Republish button to restore it.',
+			confirmLabel: 'Unpublish snapshot'
+		});
+	}
+
+	/**
+	 * @param {MouseEvent} event
+	 * @param {{ description?: string | null; amount_cents?: number | null; transaction_date?: string | null }} item
+	 */
+	function confirmIgnoreFeedItem(event, item) {
+		const itemDescription = String(item?.description || 'Bank activity');
+		const numericCents = Number(item?.amount_cents ?? 0);
+		const formattedAmount = `${numericCents >= 0 ? '+' : ''}${formatCents(item?.amount_cents)}`;
+		const formattedDate = formatDate(item?.transaction_date);
+		openFormConfirmDialog(event, {
+			title: 'Ignore bank feed item?',
+			description: `Ignore “${itemDescription}”? It will be removed from the Bank Review queue.`,
+			details: [
+				{ label: 'Item', value: itemDescription },
+				{ label: 'Amount', value: formattedAmount },
+				{ label: 'Date', value: formattedDate }
+			],
+			warning:
+				'Ignored items are permanently hidden from the Bank Review queue and cannot be restored from the UI.',
+			confirmLabel: 'Ignore item'
+		});
+	}
+
+	function clearPendingConfirm() {
+		confirmDialogOpen = false;
+		pendingConfirmForm = null;
+		pendingConfirmSubmitter = null;
+	}
+
+	async function executeConfirmedAction() {
+		const formEl = pendingConfirmForm;
+		const submitter = pendingConfirmSubmitter;
+		clearPendingConfirm();
+		await tick();
 		if (!formEl || !formEl.isConnected) return;
-		if (submitter && submitter.isConnected) {
-			formEl.requestSubmit(submitter);
-		} else {
-			formEl.requestSubmit();
-		}
+		if (!submitter || !submitter.isConnected || submitter.disabled) return;
+		formEl.requestSubmit(submitter);
 	}
 
 	function enhanceDashboardVoid() {
 		return () => {
 			return async ({ result, update }) => {
-				await completeFormUpdate(update, result, {
-					onSuccess: async () => {
-						await restoreConnectedFocusIfDetached('accounting-recent-activity-card');
-					}
-				});
+				const didComplete = await completeFormUpdate(update, result);
+				if (didComplete) {
+					await restoreConnectedFocusIfDetached('accounting-recent-activity-card');
+				}
+			};
+		};
+	}
+
+	function enhanceUnpublishSnapshot() {
+		return () => {
+			return async ({ result, update }) => {
+				const didComplete = await completeFormUpdate(update, result);
+				if (didComplete) {
+					await restoreConnectedFocusIfDetached('accounting-published-snapshots-card');
+				}
 			};
 		};
 	}
@@ -1008,13 +1099,27 @@
 		editingGroupValue = '';
 	});
 
+	/** @type {HTMLButtonElement | null} */
+	let addJournalLineBtnEl = $state(null);
+
 	function addJournalLine() {
 		journalLines = [...journalLines, { account_id: '', debit: '', credit: '', description: '' }];
 	}
 
-	function removeJournalLine(index) {
+	async function removeJournalLine(index) {
 		if (journalLines.length <= 2) return;
-		journalLines = journalLines.filter((_, rowIndex) => rowIndex !== index);
+		const nextLines = journalLines.filter((_, rowIndex) => rowIndex !== index);
+		journalLines = nextLines;
+		await tick();
+		if (typeof document !== 'undefined' && nextLines.length > 0) {
+			const targetIndex = Math.min(index, nextLines.length - 1);
+			const targetSelect = document.getElementById(`journal-line-account-${targetIndex + 1}`);
+			if (targetSelect instanceof HTMLElement) {
+				targetSelect.focus();
+				return;
+			}
+		}
+		addJournalLineBtnEl?.focus();
 	}
 
 	function updateJournalLine(index, key, value) {
@@ -1302,7 +1407,7 @@
 			else setSavingTransaction(entryId, true);
 			return async ({ result, update, formElement }) => {
 				try {
-					await completeFormUpdate(update, result, {
+					const didComplete = await completeFormUpdate(update, result, {
 						onSuccess: async () => {
 							if (isReceiptUpload) {
 								clearReceiptInput(formElement);
@@ -1310,11 +1415,11 @@
 							} else {
 								stopTransactionEdit();
 							}
-							if (isVoidAction) {
-								await restoreConnectedFocusIfDetached('accounting-ledger-entries');
-							}
 						}
 					});
+					if (didComplete && isVoidAction) {
+						await restoreConnectedFocusIfDetached('accounting-ledger-entries');
+					}
 				} finally {
 					if (isReceiptUpload) uploadingReceiptTarget = '';
 					else setSavingTransaction(entryId, false);
@@ -1414,8 +1519,8 @@
 			else setPostingFeedItem(feedItemId, true);
 			return async ({ result, update, formElement }) => {
 				try {
-					await completeFormUpdate(update, result, {
-						onSuccess: () => {
+					const didComplete = await completeFormUpdate(update, result, {
+						onSuccess: async () => {
 							if (isReceiptUpload) {
 								clearReceiptInput(formElement);
 								receiptUploadFeedItemId = '';
@@ -1424,6 +1529,9 @@
 							}
 						}
 					});
+					if (didComplete && !isReceiptUpload) {
+						await restoreConnectedFocusIfDetached('accounting-bank-review-queue');
+					}
 				} finally {
 					if (isReceiptUpload) uploadingReceiptTarget = '';
 					else setPostingFeedItem(feedItemId, false);
@@ -4435,240 +4543,248 @@
 			{/if}
 
 			<!-- Transaction Review -->
-			{#if bankReviewGroups.length > 0}
-				<div class="space-y-3">
-					{#each bankReviewGroups as group (group.accountId)}
-						<div
-							class="card preset-tonal-surface transition-opacity duration-150 {group.items.some(
-								(item) => isPostingFeedItem(item.id)
-							)
-								? 'opacity-75'
-								: ''}"
-						>
-							<!-- Group header -->
-							<ManageCardHeader
-								as="h3"
-								icon={IconLandmark}
-								padded={true}
-								divider={true}
-								title={group.account ? accountLabel(group.account) : 'Unassigned'}
-								titleClass="text-sm font-bold"
+			<div id="accounting-bank-review-queue" tabindex="-1">
+				{#if bankReviewGroups.length > 0}
+					<div class="space-y-3">
+						{#each bankReviewGroups as group (group.accountId)}
+							<div
+								class="card preset-tonal-surface transition-opacity duration-150 {group.items.some(
+									(item) => isPostingFeedItem(item.id)
+								)
+									? 'opacity-75'
+									: ''}"
 							>
-								{#snippet badges()}
-									<span class="badge preset-tonal-surface px-2 py-0.5 text-[10px] font-semibold"
-										>{group.items.length}</span
-									>
-								{/snippet}
-							</ManageCardHeader>
+								<!-- Group header -->
+								<ManageCardHeader
+									as="h3"
+									icon={IconLandmark}
+									padded={true}
+									divider={true}
+									title={group.account ? accountLabel(group.account) : 'Unassigned'}
+									titleClass="text-sm font-bold"
+								>
+									{#snippet badges()}
+										<span class="badge preset-tonal-surface px-2 py-0.5 text-[10px] font-semibold"
+											>{group.items.length}</span
+										>
+									{/snippet}
+								</ManageCardHeader>
 
-							<!-- Transactions -->
-							<div class="divide-surface-500/10 divide-y">
-								{#each group.items as item (item.id)}
-									{@const selection = getReviewSelection(item)}
-									{@const categoryOptions = getReviewCategoryOptions(item, selection.categoryQuery)}
-									{@const selectedMatch = selectedMatchCandidate(item)}
-									{@const mercuryDetails = mercuryFeedDetails(item)}
-									{@const itemReceipts = receiptsForFeedItem(item)}
-									<form
-										method="POST"
-										use:enhance={enhancePostFeedItem(item.id)}
-										action="?/postFeedItem"
-										class="px-4 py-3 transition-opacity duration-100 {isPostingFeedItem(item.id)
-											? 'opacity-60'
-											: ''}"
-									>
-										<input type="hidden" name="feedItemId" value={item.id} />
-										<input
-											type="hidden"
-											name="accountId"
-											value={group.accountId || selection.accountId}
-										/>
-										<input
-											type="hidden"
-											name="categoryAccountId"
-											value={selection.categoryAccountId}
-										/>
+								<!-- Transactions -->
+								<div class="divide-surface-500/10 divide-y">
+									{#each group.items as item (item.id)}
+										{@const selection = getReviewSelection(item)}
+										{@const categoryOptions = getReviewCategoryOptions(
+											item,
+											selection.categoryQuery
+										)}
+										{@const selectedMatch = selectedMatchCandidate(item)}
+										{@const mercuryDetails = mercuryFeedDetails(item)}
+										{@const itemReceipts = receiptsForFeedItem(item)}
+										<form
+											method="POST"
+											use:enhance={enhancePostFeedItem(item.id)}
+											action="?/postFeedItem"
+											class="px-4 py-3 transition-opacity duration-100 {isPostingFeedItem(item.id)
+												? 'opacity-60'
+												: ''}"
+										>
+											<input type="hidden" name="feedItemId" value={item.id} />
+											<input
+												type="hidden"
+												name="accountId"
+												value={group.accountId || selection.accountId}
+											/>
+											<input
+												type="hidden"
+												name="categoryAccountId"
+												value={selection.categoryAccountId}
+											/>
 
-										<!-- Line 1: description + amount -->
-										<div class="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-											<p
-												class="min-w-[min(100%,10rem)] flex-1 truncate text-sm leading-snug font-semibold capitalize"
-											>
-												{String(item.description || 'Bank activity').toLowerCase()}
-											</p>
-											<div class="flex min-w-0 flex-wrap items-center gap-2">
-												<span
-													class="text-sm font-bold tabular-nums {item.amount_cents >= 0
-														? 'text-success-900 dark:text-success-400'
-														: 'text-error-800 dark:text-error-400'}"
-												>
-													{item.amount_cents >= 0 ? '+' : ''}{formatCents(item.amount_cents)}
-												</span>
-												<span class="text-surface-700-300 text-xs"
-													>{formatDate(item.transaction_date)} · {item.provider}</span
-												>
-												{#if item.status === 'matched'}
-													<span
-														class="badge preset-tonal-success px-1.5 py-0.5 text-[9px] font-bold uppercase"
-														>Match found</span
-													>
-												{/if}
-											</div>
-										</div>
-
-										{#if (item.match_candidates ?? []).length > 0}
+											<!-- Line 1: description + amount -->
 											<div
-												class="bg-surface-500/5 border-surface-500/10 mb-2 flex max-w-3xl flex-col gap-2 rounded-lg border p-2 sm:flex-row sm:items-center"
+												class="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"
 											>
-												<select
-													class="select preset-tonal-surface min-w-0 flex-1 py-1 text-xs pointer-coarse:min-h-11 pointer-coarse:py-2"
-													name="entryId"
-													value={selectedMatch?.id || ''}
-													aria-label="Existing transaction match"
+												<p
+													class="min-w-[min(100%,10rem)] flex-1 truncate text-sm leading-snug font-semibold capitalize"
 												>
-													{#each item.match_candidates as candidate}
-														<option value={candidate.id}>
-															{matchCandidateLabel(candidate)}
-															{candidate.reason ? ` (${candidate.reason})` : ''}
-														</option>
-													{/each}
-												</select>
-												<button
-													class="btn btn-sm preset-outlined-primary-500 shrink-0 font-bold"
-													formaction="?/matchFeedItem"
-													type="submit"
-													formnovalidate
-													disabled={isPostingFeedItem(item.id) ||
-														isReceiptUploading('feed', item.id)}
-												>
-													Match
-												</button>
-											</div>
-										{/if}
-
-										{#if mercuryDetails.length > 0}
-											<div class="mb-2 flex flex-wrap gap-1.5">
-												{#each mercuryDetails as detail}
+													{String(item.description || 'Bank activity').toLowerCase()}
+												</p>
+												<div class="flex min-w-0 flex-wrap items-center gap-2">
 													<span
-														class="badge preset-tonal-surface max-w-full px-2 py-1 text-[10px] font-semibold normal-case"
+														class="text-sm font-bold tabular-nums {item.amount_cents >= 0
+															? 'text-success-900 dark:text-success-400'
+															: 'text-error-800 dark:text-error-400'}"
 													>
-														<span class="text-surface-700-300">{detail.label}:</span>
-														<span class="ml-1 truncate">{detail.value}</span>
+														{item.amount_cents >= 0 ? '+' : ''}{formatCents(item.amount_cents)}
 													</span>
-												{/each}
-											</div>
-										{/if}
-
-										<div class="mb-2 flex flex-wrap items-center gap-2">
-											{@render receiptLinks(itemReceipts, 'rounded-md px-1.5 py-1')}
-											<button
-												class="btn btn-sm preset-outlined-surface-500 px-2 py-1 text-xs font-semibold"
-												type="button"
-												disabled={isReceiptUploading('feed', item.id)}
-												aria-expanded={receiptUploadFeedItemId === item.id}
-												aria-controls={receiptUploadFeedItemId === item.id
-													? `feed-receipt-uploader-${item.id}`
-													: undefined}
-												onclick={() =>
-													(receiptUploadFeedItemId =
-														receiptUploadFeedItemId === item.id ? '' : item.id)}
-											>
-												{receiptUploadFeedItemId === item.id ? 'Cancel receipt' : 'Add receipt'}
-											</button>
-										</div>
-
-										{#if receiptUploadFeedItemId === item.id}
-											{@render inlineReceiptUploader(
-												`feed-receipt-uploader-${item.id}`,
-												'bg-surface-500/5 border-surface-500/10 mb-3 flex flex-wrap items-end gap-2 rounded-lg border p-3',
-												isReceiptUploading('feed', item.id),
-												isReceiptUploading('feed', item.id) || isPostingFeedItem(item.id),
-												item.description
-											)}
-										{/if}
-
-										{#if !group.accountId}
-											<label class="label mb-2 max-w-xl">
-												<span class="text-surface-700-300 text-xs font-semibold"
-													>Bank or card account</span
-												>
-												<select
-													class="select preset-tonal-surface"
-													value={selection.accountId}
-													onchange={(event) =>
-														setReviewSelection(item.id, { accountId: event.currentTarget.value })}
-												>
-													<option value="">Select the account this activity came from…</option>
-													{#each cashAccounts as account}
-														<option value={account.id}>{accountLabel(account)}</option>
-													{/each}
-												</select>
-											</label>
-										{/if}
-
-										<!-- Line 2: category + actions -->
-										<div class="flex w-full max-w-xl flex-col gap-2 sm:flex-row sm:items-center">
-											<div class="w-full min-w-0 flex-1 sm:w-auto">
-												<SearchableSelect
-													items={categoryOptions}
-													query={selection.categoryQuery}
-													ariaLabel={`Category or transfer account for ${item.description || 'this transaction'}`}
-													placeholder="Category or transfer account…"
-													emptyMessage="No matches."
-													itemLabel={accountLabel}
-													itemMeta={(account) => reviewCategoryMeta(account)}
-													onQueryChange={(value) =>
-														updateReviewCategoryQuery(item.id, item.amount_cents, value)}
-													onSelect={(account) => selectReviewCategory(item.id, account)}
-												/>
-											</div>
-											<div class="flex shrink-0 gap-2">
-												<button
-													class="btn btn-sm preset-filled-primary-500 min-h-11 flex-1 font-bold sm:min-h-0 sm:flex-none"
-													type="submit"
-													formnovalidate
-													disabled={isPostingFeedItem(item.id) ||
-														isReceiptUploading('feed', item.id) ||
-														(!group.accountId && !selection.accountId)}
-												>
-													{#if isPostingFeedItem(item.id)}
-														<IconRefreshCw class="h-3.5 w-3.5 animate-spin" />
-													{:else}
-														Post
+													<span class="text-surface-700-300 text-xs"
+														>{formatDate(item.transaction_date)} · {item.provider}</span
+													>
+													{#if item.status === 'matched'}
+														<span
+															class="badge preset-tonal-success px-1.5 py-0.5 text-[9px] font-bold uppercase"
+															>Match found</span
+														>
 													{/if}
-												</button>
-												<button
-													class="btn btn-sm preset-tonal-error min-h-11 flex-1 font-medium sm:min-h-0 sm:flex-none"
-													formaction="?/ignoreFeedItem"
-													type="submit"
-													formnovalidate
-													disabled={isPostingFeedItem(item.id) ||
-														isReceiptUploading('feed', item.id)}
+												</div>
+											</div>
+
+											{#if (item.match_candidates ?? []).length > 0}
+												<div
+													class="bg-surface-500/5 border-surface-500/10 mb-2 flex max-w-3xl flex-col gap-2 rounded-lg border p-2 sm:flex-row sm:items-center"
 												>
-													Ignore
+													<select
+														class="select preset-tonal-surface min-w-0 flex-1 py-1 text-xs pointer-coarse:min-h-11 pointer-coarse:py-2"
+														name="entryId"
+														value={selectedMatch?.id || ''}
+														aria-label="Existing transaction match"
+													>
+														{#each item.match_candidates as candidate}
+															<option value={candidate.id}>
+																{matchCandidateLabel(candidate)}
+																{candidate.reason ? ` (${candidate.reason})` : ''}
+															</option>
+														{/each}
+													</select>
+													<button
+														class="btn btn-sm preset-outlined-primary-500 shrink-0 font-bold"
+														formaction="?/matchFeedItem"
+														type="submit"
+														formnovalidate
+														disabled={isPostingFeedItem(item.id) ||
+															isReceiptUploading('feed', item.id)}
+													>
+														Match
+													</button>
+												</div>
+											{/if}
+
+											{#if mercuryDetails.length > 0}
+												<div class="mb-2 flex flex-wrap gap-1.5">
+													{#each mercuryDetails as detail}
+														<span
+															class="badge preset-tonal-surface max-w-full px-2 py-1 text-[10px] font-semibold normal-case"
+														>
+															<span class="text-surface-700-300">{detail.label}:</span>
+															<span class="ml-1 truncate">{detail.value}</span>
+														</span>
+													{/each}
+												</div>
+											{/if}
+
+											<div class="mb-2 flex flex-wrap items-center gap-2">
+												{@render receiptLinks(itemReceipts, 'rounded-md px-1.5 py-1')}
+												<button
+													class="btn btn-sm preset-outlined-surface-500 px-2 py-1 text-xs font-semibold"
+													type="button"
+													disabled={isReceiptUploading('feed', item.id)}
+													aria-expanded={receiptUploadFeedItemId === item.id}
+													aria-controls={receiptUploadFeedItemId === item.id
+														? `feed-receipt-uploader-${item.id}`
+														: undefined}
+													onclick={() =>
+														(receiptUploadFeedItemId =
+															receiptUploadFeedItemId === item.id ? '' : item.id)}
+												>
+													{receiptUploadFeedItemId === item.id ? 'Cancel receipt' : 'Add receipt'}
 												</button>
 											</div>
-										</div>
-									</form>
-								{/each}
+
+											{#if receiptUploadFeedItemId === item.id}
+												{@render inlineReceiptUploader(
+													`feed-receipt-uploader-${item.id}`,
+													'bg-surface-500/5 border-surface-500/10 mb-3 flex flex-wrap items-end gap-2 rounded-lg border p-3',
+													isReceiptUploading('feed', item.id),
+													isReceiptUploading('feed', item.id) || isPostingFeedItem(item.id),
+													item.description
+												)}
+											{/if}
+
+											{#if !group.accountId}
+												<label class="label mb-2 max-w-xl">
+													<span class="text-surface-700-300 text-xs font-semibold"
+														>Bank or card account</span
+													>
+													<select
+														class="select preset-tonal-surface"
+														value={selection.accountId}
+														onchange={(event) =>
+															setReviewSelection(item.id, { accountId: event.currentTarget.value })}
+													>
+														<option value="">Select the account this activity came from…</option>
+														{#each cashAccounts as account}
+															<option value={account.id}>{accountLabel(account)}</option>
+														{/each}
+													</select>
+												</label>
+											{/if}
+
+											<!-- Line 2: category + actions -->
+											<div class="flex w-full max-w-xl flex-col gap-2 sm:flex-row sm:items-center">
+												<div class="w-full min-w-0 flex-1 sm:w-auto">
+													<SearchableSelect
+														items={categoryOptions}
+														query={selection.categoryQuery}
+														ariaLabel={`Category or transfer account for ${item.description || 'this transaction'}`}
+														placeholder="Category or transfer account…"
+														emptyMessage="No matches."
+														itemLabel={accountLabel}
+														itemMeta={(account) => reviewCategoryMeta(account)}
+														onQueryChange={(value) =>
+															updateReviewCategoryQuery(item.id, item.amount_cents, value)}
+														onSelect={(account) => selectReviewCategory(item.id, account)}
+													/>
+												</div>
+												<div class="flex shrink-0 gap-2">
+													<button
+														class="btn btn-sm preset-filled-primary-500 min-h-11 flex-1 font-bold sm:min-h-0 sm:flex-none"
+														type="submit"
+														formnovalidate
+														disabled={isPostingFeedItem(item.id) ||
+															isReceiptUploading('feed', item.id) ||
+															(!group.accountId && !selection.accountId)}
+													>
+														{#if isPostingFeedItem(item.id)}
+															<IconRefreshCw class="h-3.5 w-3.5 animate-spin" />
+														{:else}
+															Post
+														{/if}
+													</button>
+													<button
+														class="btn btn-sm preset-tonal-error min-h-11 flex-1 font-medium sm:min-h-0 sm:flex-none"
+														formaction="?/ignoreFeedItem"
+														type="submit"
+														formnovalidate
+														disabled={isPostingFeedItem(item.id) ||
+															isReceiptUploading('feed', item.id)}
+														onclick={(event) => confirmIgnoreFeedItem(event, item)}
+													>
+														Ignore
+													</button>
+												</div>
+											</div>
+										</form>
+									{/each}
+								</div>
 							</div>
-						</div>
-					{/each}
-				</div>
-			{:else}
-				<div
-					class="card preset-tonal-surface flex flex-col items-center justify-center p-16 text-center"
-				>
-					<div class="preset-tonal-success mb-4 rounded-full p-4">
-						<IconCheckCircle2 class="text-success-900 dark:text-success-400 h-10 w-10" />
+						{/each}
 					</div>
-					<h3 class="text-lg font-bold">All caught up!</h3>
-					<p class="text-surface-700-300 mt-1 max-w-xs text-sm">
-						No bank feeds need review. Open Connections to sync, connect an account, or import a
-						CSV.
-					</p>
-				</div>
-			{/if}
+				{:else}
+					<div
+						class="card preset-tonal-surface flex flex-col items-center justify-center p-16 text-center"
+					>
+						<div class="preset-tonal-success mb-4 rounded-full p-4">
+							<IconCheckCircle2 class="text-success-900 dark:text-success-400 h-10 w-10" />
+						</div>
+						<h3 class="text-lg font-bold">All caught up!</h3>
+						<p class="text-surface-700-300 mt-1 max-w-xs text-sm">
+							No bank feeds need review. Open Connections to sync, connect an account, or import a
+							CSV.
+						</p>
+					</div>
+				{/if}
+			</div>
 		</section>
 	{/if}
 
@@ -4833,6 +4949,7 @@
 					{/snippet}
 
 					<button
+						bind:this={addJournalLineBtnEl}
 						class="btn btn-sm preset-outlined-surface-500 font-semibold"
 						type="button"
 						onclick={addJournalLine}
@@ -4930,7 +5047,11 @@
 			</form>
 
 			<!-- Published Snapshots List -->
-			<div class="card preset-tonal-surface border-surface-500/10 space-y-5 border p-6 shadow-sm">
+			<div
+				id="accounting-published-snapshots-card"
+				tabindex="-1"
+				class="card preset-tonal-surface border-surface-500/10 space-y-5 border p-6 shadow-sm"
+			>
 				<ManageCardHeader
 					icon={IconFileText}
 					tone="secondary"
@@ -4942,7 +5063,7 @@
 					{#each data.public_reports as snapshot}
 						<form
 							method="POST"
-							use:enhance
+							use:enhance={enhanceUnpublishSnapshot()}
 							action="?/unpublishSnapshot"
 							class="bg-surface-500/5 hover:bg-surface-500/10 border-surface-500/5 flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-sm transition-all duration-150"
 						>
@@ -4972,6 +5093,7 @@
 									class="btn btn-sm preset-outlined-surface-500 font-medium"
 									type="submit"
 									disabled={!snapshot.published}
+									onclick={(event) => confirmUnpublishSnapshot(event, snapshot)}
 								>
 									Unpublish
 								</button>
@@ -5275,17 +5397,17 @@
 
 <!-- Pass `open` one-way (not `bind:open`) so Svelte 5 SSR does not wrap this page in `$$renderer.copy()`, which breaks `<svelte:head><title>` precedence over ManageLayout. -->
 <ConfirmDialog
-	open={voidConfirmOpen}
-	title="Void transaction?"
-	description={`Void “${voidConfirmDescription}”? This creates a reversal entry and preserves the audit trail.`}
-	details={voidConfirmDescription ? [{ label: 'Transaction', value: voidConfirmDescription }] : []}
-	warning="This creates a reversal entry in the ledger and cannot be undone."
-	confirmLabel="Void transaction"
+	open={confirmDialogOpen}
+	title={confirmDialogTitle}
+	description={confirmDialogDescription}
+	details={confirmDialogDetails}
+	warning={confirmDialogWarning}
+	confirmLabel={confirmDialogConfirmLabel}
 	cancelLabel="Cancel"
 	tone="danger"
-	returnFocusEl={voidConfirmReturnFocusEl}
-	onConfirm={executeConfirmedVoid}
-	onCancel={clearPendingVoid}
+	returnFocusEl={confirmDialogReturnFocusEl}
+	onConfirm={executeConfirmedAction}
+	onCancel={clearPendingConfirm}
 />
 
 <UnsavedNavigationDialog

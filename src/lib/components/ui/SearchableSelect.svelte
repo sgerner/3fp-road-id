@@ -42,6 +42,15 @@
 	/** @type {(() => void) | null} */
 	let stopViewportObserver = null;
 
+	/**
+	 * @param {FocusOptions} [options]
+	 */
+	export function focus(options) {
+		if (inputEl?.isConnected) {
+			inputEl.focus(options);
+		}
+	}
+
 	function ensureListboxId() {
 		if (listboxId) return;
 		idSequence += 1;

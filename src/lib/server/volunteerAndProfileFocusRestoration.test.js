@@ -1,0 +1,891 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
+import { chromium } from 'playwright';
+import { build as buildVite } from 'vite';
+
+const ROOT_DIR = resolve(import.meta.dirname, '../../..');
+
+/** @type {import('playwright').Browser | null} */
+let sharedBrowser = null;
+/** @type {{ origin: string, close: () => Promise<void> } | null} */
+let sharedHarness = null;
+
+function findCachedChromiumExecutables() {
+	/** @type {string[]} */
+	const paths = [];
+	const baseDirs = [
+		process.env.PLAYWRIGHT_BROWSERS_PATH || '',
+		join(homedir(), '.cache/ms-playwright'),
+		'/opt/ms-playwright'
+	].filter(Boolean);
+	for (const baseDir of baseDirs) {
+		if (!existsSync(baseDir)) continue;
+		for (const entry of readdirSync(baseDir).sort().reverse()) {
+			if (entry.startsWith('chromium_headless_shell-')) {
+				paths.push(join(baseDir, entry, 'chrome-headless-shell-linux64/chrome-headless-shell'));
+			} else if (entry.startsWith('chromium-')) {
+				paths.push(join(baseDir, entry, 'chrome-linux64/chrome'));
+				paths.push(join(baseDir, entry, 'chrome-linux/chrome'));
+			}
+		}
+	}
+	return paths;
+}
+
+/**
+ * @param {import('node:test').TestContext} t
+ */
+async function getBrowserOrSkip(t) {
+	if (sharedBrowser) return sharedBrowser;
+	const args = [
+		'--no-sandbox',
+		'--disable-setuid-sandbox',
+		'--disable-gpu',
+		'--disable-dev-shm-usage'
+	];
+	try {
+		sharedBrowser = await chromium.launch({ headless: true, args });
+		return sharedBrowser;
+	} catch {
+		const executablePath = [
+			...findCachedChromiumExecutables(),
+			'/usr/bin/google-chrome',
+			'/usr/bin/google-chrome-stable',
+			'/usr/bin/chromium',
+			'/usr/bin/chromium-browser'
+		].find((candidate) => existsSync(candidate));
+		if (!executablePath) {
+			t.skip('No Chromium executable available for Playwright test');
+			return null;
+		}
+		sharedBrowser = await chromium.launch({ headless: true, executablePath, args });
+		return sharedBrowser;
+	}
+}
+
+before(async () => {
+	const clientCacheDir = mkdtempSync(join(tmpdir(), 'volunteer-profile-focus-vite-'));
+
+	/** @type {Record<string, string>} */
+	const virtualModules = {
+		'$app/state': `
+			export const page = {
+				get url() {
+					return new URL(globalThis.__ROUTE_HREF || globalThis.location?.href || 'http://127.0.0.1/');
+				},
+				get data() {
+					return globalThis.__PAGE_DATA || {};
+				},
+				state: {},
+				error: null
+			};
+			export const navigating = { to: null };
+		`,
+		'$app/env': `
+			export const browser = true;
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/environment': `
+			export const browser = true;
+			export const dev = false;
+			export const building = false;
+		`,
+		'$app/env/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder-anon-key';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$env/static/public': `
+			export const PUBLIC_SUPABASE_URL = 'https://ci-placeholder.supabase.co';
+			export const PUBLIC_SUPABASE_ANON_KEY = 'ci-placeholder-anon-key';
+			export const PUBLIC_TURNSTILE_SITE_KEY = '';
+			export const PUBLIC_STRIPE_PUBLISHABLE_KEY = '';
+			export const PUBLIC_URL_BASE = 'https://3fp.org';
+		`,
+		'$env/dynamic/public': `
+			export const env = {};
+		`,
+		'$app/navigation': `
+			export async function goto(url) {
+				const next = url instanceof URL ? url.toString() : String(url);
+				window.history.replaceState(window.history.state, '', next);
+				globalThis.__ROUTE_HREF = window.location.href;
+			}
+			export function afterNavigate() {}
+			export function beforeNavigate() {}
+			export function onNavigate() {}
+			export function replaceState(url) {
+				const next = url instanceof URL ? url.toString() : String(url);
+				window.history.replaceState(window.history.state, '', next);
+				globalThis.__ROUTE_HREF = window.location.href;
+			}
+			export function pushState() {}
+			export async function invalidate() {}
+			export async function invalidateAll() {}
+			export async function refreshAll() {}
+			export async function preloadData() {}
+			export async function preloadCode() {}
+		`,
+		'$app/forms': `
+			export function enhance(form) {
+				const onSubmit = (event) => event.preventDefault();
+				form?.addEventListener('submit', onSubmit);
+				return {
+					destroy() {
+						form?.removeEventListener('submit', onSubmit);
+					}
+				};
+			}
+		`,
+		'virtual:signup-management-wrapper.svelte': `
+			<script>
+				import SignupManagement from '/src/lib/components/volunteer/manage/SignupManagement.svelte';
+
+				let { initialProps = {} } = $props();
+				let selectedStatus = $state(initialProps.selectedStatus ?? 'all');
+				let selectedActivity = $state(initialProps.selectedActivity ?? 'all');
+				let selectedShift = $state(initialProps.selectedShift ?? 'all');
+				let searchTerm = $state(initialProps.searchTerm ?? '');
+			</script>
+
+			<SignupManagement
+				{...initialProps}
+				{selectedStatus}
+				{selectedActivity}
+				{selectedShift}
+				{searchTerm}
+				onStatusChange={(value) => (selectedStatus = value)}
+				onActivityChange={(value) => (selectedActivity = value)}
+				onShiftChange={(value) => (selectedShift = value)}
+				onSearch={(value) => (searchTerm = value)}
+			/>
+		`,
+		'virtual:toolbar-select-only-wrapper.svelte': `
+			<script>
+				import ManageFilterToolbar from '/src/lib/components/volunteer/manage/ManageFilterToolbar.svelte';
+				import { tick } from 'svelte';
+
+				let toolbarRef = $state(null);
+				let selectedActivity = $state('opp-1');
+			</script>
+
+			<ManageFilterToolbar
+				bind:this={toolbarRef}
+				sticky={false}
+				filters={[
+					{
+						id: 'activity',
+						label: 'Activity',
+						value: selectedActivity,
+						options: [
+							{ value: 'all', label: 'All activities' },
+							{ value: 'opp-1', label: 'Check-In Crew' }
+						],
+						onChange: (value) => (selectedActivity = value)
+					}
+				]}
+			>
+				{#snippet summary()}
+					{#if selectedActivity !== 'all'}
+						<button
+							type="button"
+							onclick={async () => {
+								selectedActivity = 'all';
+								await tick();
+								toolbarRef?.focusPrimaryControl?.();
+							}}
+						>
+							Show All
+						</button>
+					{/if}
+				{/snippet}
+			</ManageFilterToolbar>
+		`,
+		'virtual:volunteer-profile-focus-entry': `
+			import { flushSync, mount, tick, unmount } from 'svelte';
+			import '/src/app.css';
+			import VolunteerGroupsPage from '/src/routes/volunteer/groups/+page.svelte';
+			import VolunteerEventDetailPage from '/src/routes/volunteer/[slug]/+page.svelte';
+			import ProfilePage from '/src/routes/profile/+page.svelte';
+			import SignupManagementWrapper from 'virtual:signup-management-wrapper.svelte';
+			import ToolbarSelectOnlyWrapper from 'virtual:toolbar-select-only-wrapper.svelte';
+
+			const ROUTES = {
+				'/volunteer/groups': VolunteerGroupsPage,
+				'/volunteer/spring-bike-valet': VolunteerEventDetailPage,
+				'/profile': ProfilePage,
+				'/__test/signup-management': SignupManagementWrapper,
+				'/__test/toolbar-select-only': ToolbarSelectOnlyWrapper
+			};
+
+			let activeInstance = null;
+
+			globalThis.__mountRoute = async ({ pathname, data = null, form = null, componentProps = null }) => {
+				const Component = ROUTES[pathname];
+				if (!Component) throw new Error('Unknown route: ' + pathname);
+				const appTarget = document.getElementById('app');
+				if (activeInstance) {
+					unmount(activeInstance);
+					activeInstance = null;
+				}
+				appTarget.innerHTML = '';
+				window.scrollTo(0, 0);
+				window.history.replaceState(null, '', pathname);
+				globalThis.__ROUTE_HREF = new URL(pathname, window.location.origin).href;
+				globalThis.__PAGE_DATA = data ?? {};
+
+				const resolvedProps = componentProps ?? { data, form };
+				activeInstance = mount(Component, {
+					target: appTarget,
+					props: resolvedProps
+				});
+				flushSync();
+				await tick();
+			};
+			globalThis.__ROUTE_HARNESS_READY = true;
+		`
+	};
+
+	const buildResult = await buildVite({
+		root: ROOT_DIR,
+		cacheDir: clientCacheDir,
+		publicDir: false,
+		configFile: false,
+		logLevel: 'error',
+		resolve: {
+			alias: { '#lib': resolve(ROOT_DIR, 'src/lib') }
+		},
+		plugins: [
+			{
+				name: 'volunteer-profile-focus-virtuals',
+				enforce: 'pre',
+				resolveId(id) {
+					return id in virtualModules ? `\0${id}` : null;
+				},
+				load(id) {
+					return id.startsWith('\0') && id.slice(1) in virtualModules
+						? virtualModules[id.slice(1)]
+						: null;
+				}
+			},
+			tailwindcss(),
+			svelte({ configFile: false, preprocess: vitePreprocess() })
+		],
+		build: {
+			write: false,
+			minify: false,
+			cssCodeSplit: false,
+			rollupOptions: {
+				input: 'virtual:volunteer-profile-focus-entry',
+				output: {
+					codeSplitting: false,
+					entryFileNames: 'volunteer-profile-focus-client.js',
+					assetFileNames: 'volunteer-profile-focus-client.[ext]'
+				}
+			}
+		}
+	});
+
+	const outputs = Array.isArray(buildResult)
+		? buildResult.flatMap((entry) => ('output' in entry ? entry.output : []))
+		: 'output' in buildResult
+			? buildResult.output
+			: [];
+	const jsChunk = outputs.find((item) => item.type === 'chunk');
+	const cssAsset = outputs.find(
+		(item) =>
+			item.type === 'asset' && typeof item.fileName === 'string' && item.fileName.endsWith('.css')
+	);
+	assert.ok(jsChunk, 'Expected compiled JS chunk');
+	assert.ok(cssAsset && cssAsset.type === 'asset', 'Expected compiled CSS asset');
+
+	const html = `<!doctype html>
+<html lang="en" data-theme="3fp" class="dark">
+	<head>
+		<meta charset="utf-8" />
+		<link rel="stylesheet" href="/volunteer-profile-focus-client.css" />
+	</head>
+	<body>
+		<div id="app" class="app-shell"></div>
+		<script type="module" src="/volunteer-profile-focus-client.js"></script>
+	</body>
+</html>`;
+
+	const server = createHttpServer((req, res) => {
+		if (req.url === '/volunteer-profile-focus-client.js') {
+			res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+			res.end(jsChunk.code);
+			return;
+		}
+		if (req.url === '/volunteer-profile-focus-client.css') {
+			res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
+			res.end(typeof cssAsset.source === 'string' ? cssAsset.source : Buffer.from(cssAsset.source));
+			return;
+		}
+		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+		res.end(html);
+	});
+
+	await new Promise((resolveListen) => {
+		server.listen(0, '127.0.0.1', () => resolveListen(undefined));
+	});
+	const address = server.address();
+	assert.ok(address && typeof address === 'object', 'Expected HTTP server address');
+
+	sharedHarness = {
+		origin: `http://127.0.0.1:${address.port}`,
+		close: async () => {
+			server.closeAllConnections?.();
+			await new Promise((resolveClose) => server.close(() => resolveClose(undefined)));
+			rmSync(clientCacheDir, { recursive: true, force: true });
+		}
+	};
+});
+
+after(async () => {
+	if (sharedBrowser) {
+		await sharedBrowser.close();
+		sharedBrowser = null;
+	}
+	if (sharedHarness) {
+		await sharedHarness.close();
+		sharedHarness = null;
+	}
+});
+
+/**
+ * @param {import('playwright').Page} page
+ */
+async function readActiveElementSummary(page) {
+	return page.evaluate(() => {
+		const el = document.activeElement;
+		return {
+			tagName: el?.tagName ?? null,
+			id: el?.id ?? '',
+			ariaLabel: el?.getAttribute('aria-label') ?? null,
+			shiftRemoveId: el?.getAttribute('data-selected-shift-remove') ?? null,
+			text: (el?.textContent ?? '').replace(/\s+/g, ' ').trim(),
+			isBody: el === document.body
+		};
+	});
+}
+
+function buildVolunteerGroupsData() {
+	const futureStart = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+	const futureEnd = new Date(Date.now() + (7 * 24 + 2) * 60 * 60 * 1000).toISOString();
+	return {
+		groups: [
+			{
+				id: 'grp-1',
+				slug: 'tempe-bicycle-action-group',
+				name: 'Tempe Bicycle Action Group',
+				tagline: 'Better biking in Tempe',
+				city: 'Tempe',
+				state_region: 'AZ',
+				country: 'US',
+				is_published: true,
+				total_event_count: 1,
+				events: [
+					{
+						id: 'evt-1',
+						slug: 'tempe-bike-valet',
+						title: 'Tempe Community Bike Valet',
+						event_start: futureStart,
+						event_end: futureEnd,
+						timezone: 'America/Phoenix',
+						location_name: 'Tempe Beach Park'
+					}
+				]
+			}
+		]
+	};
+}
+
+function buildVolunteerEventDetailData() {
+	const base = Date.now() + 7 * 24 * 60 * 60 * 1000;
+	const shiftWindow = (offsetHours) => ({
+		starts_at: new Date(base + offsetHours * 60 * 60 * 1000).toISOString(),
+		ends_at: new Date(base + (offsetHours + 2) * 60 * 60 * 1000).toISOString()
+	});
+
+	return {
+		user: {
+			id: 'vol-1',
+			email: 'rider@example.org',
+			user_metadata: { full_name: 'Alex Rider' }
+		},
+		eventFinished: false,
+		organizerEmail: 'organizer@example.org',
+		hostGroup: null,
+		event: {
+			id: 'ev-slug-1',
+			slug: 'spring-bike-valet',
+			title: 'Spring Bike Valet',
+			summary: 'Secure bike parking downtown.',
+			description: 'Help welcome riders and park bicycles safely.',
+			event_start: shiftWindow(0).starts_at,
+			event_end: shiftWindow(8).ends_at,
+			timezone: 'America/Phoenix',
+			location_name: 'Tempe Beach Park',
+			contact_email: 'organizer@example.org',
+			status: 'published'
+		},
+		opportunities: [
+			{
+				id: 'opp-1',
+				event_id: 'ev-slug-1',
+				title: 'Corral Greeter',
+				description: 'Check bikes in and out.',
+				opportunity_type: 'coordination',
+				shifts: [
+					{
+						id: 'shift-1',
+						opportunity_id: 'opp-1',
+						...shiftWindow(0),
+						timezone: 'America/Phoenix',
+						capacity: 6
+					},
+					{
+						id: 'shift-2',
+						opportunity_id: 'opp-1',
+						...shiftWindow(2),
+						timezone: 'America/Phoenix',
+						capacity: 6
+					},
+					{
+						id: 'shift-3',
+						opportunity_id: 'opp-1',
+						...shiftWindow(4),
+						timezone: 'America/Phoenix',
+						capacity: 6
+					}
+				]
+			},
+			{
+				id: 'opp-2',
+				event_id: 'ev-slug-1',
+				title: 'Route Marshal',
+				description: 'Guide riders along the entry lane.',
+				opportunity_type: 'coordination',
+				shifts: [
+					{
+						id: 'shift-4',
+						opportunity_id: 'opp-2',
+						...shiftWindow(6),
+						timezone: 'America/Phoenix',
+						capacity: 6
+					}
+				]
+			}
+		],
+		customQuestions: [],
+		eventSignups: [],
+		userSignups: []
+	};
+}
+
+function buildSignupManagementProps() {
+	const startsAt = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+	const volunteers = [
+		{
+			id: 'sig-1',
+			volunteer_name: 'Alex Rider',
+			volunteer_email: 'alex@example.org',
+			volunteer_phone: '480-555-0199',
+			assignments: [
+				{
+					id: 'assign-1',
+					status: 'approved',
+					shiftId: 'shift-1',
+					opportunityId: 'opp-1',
+					shift_id: 'shift-1',
+					opportunity_id: 'opp-1'
+				}
+			]
+		},
+		{
+			id: 'sig-2',
+			volunteer_name: 'Morgan Lee',
+			volunteer_email: 'morgan@example.org',
+			volunteer_phone: '480-555-0142',
+			assignments: [
+				{
+					id: 'assign-2',
+					status: 'approved',
+					shiftId: 'shift-2',
+					opportunityId: 'opp-2',
+					shift_id: 'shift-2',
+					opportunity_id: 'opp-2'
+				}
+			]
+		}
+	];
+	return {
+		checkInMode: true,
+		volunteers,
+		allVolunteers: volunteers,
+		customQuestions: [],
+		event: {
+			id: 'ev-manage-1',
+			title: 'Spring Bike Valet',
+			timezone: 'America/Phoenix'
+		},
+		statusFilters: [
+			{ value: 'all', label: 'All' },
+			{ value: 'approved', label: 'Approved' }
+		],
+		activityFilters: [
+			{ value: 'opp-1', label: 'Check-In Crew' },
+			{ value: 'opp-2', label: 'Route Marshals' }
+		],
+		shiftFilters: [
+			{ value: 'shift-1', label: 'Shift 1' },
+			{ value: 'shift-2', label: 'Shift 2' }
+		],
+		shifts: [
+			{
+				id: 'shift-1',
+				opportunityId: 'opp-1',
+				opportunityTitle: 'Check-In Crew',
+				optionLabel: '8:00 AM – 10:00 AM',
+				startsAt,
+				timezone: 'America/Phoenix'
+			},
+			{
+				id: 'shift-2',
+				opportunityId: 'opp-2',
+				opportunityTitle: 'Route Marshals',
+				optionLabel: '10:00 AM – 12:00 PM',
+				startsAt,
+				timezone: 'America/Phoenix'
+			}
+		]
+	};
+}
+
+function buildProfileData() {
+	return {
+		currentUser: { id: 'user-1', email: 'rider@example.com' },
+		profile: {
+			user_id: 'user-1',
+			full_name: 'Jordan Cyclist',
+			email: 'rider@example.com',
+			avatar_url: null
+		},
+		roadIdProfile: null,
+		context: {
+			location: 'Phoenix, AZ',
+			interests: ['Advocacy', 'Bikepacking', 'Cargo bikes', 'Tracklocross'],
+			recommendation_focus: ['volunteer']
+		},
+		emergencyContacts: [],
+		linkedCodes: [],
+		claimedCodes: [],
+		recommendationOptions: [
+			{ value: 'groups', label: 'Groups' },
+			{ value: 'rides', label: 'Rides' },
+			{ value: 'volunteer', label: 'Volunteer' }
+		],
+		interestSuggestions: ['Advocacy', 'Commuting'],
+		smsPreferences: { phone: '', enabled: false }
+	};
+}
+
+test('volunteer groups Clear search restores focus to #search-groups', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/volunteer/groups',
+			data: buildVolunteerGroupsData()
+		});
+
+		const searchInput = page.locator('#search-groups');
+		await searchInput.fill('zzzz-no-such-group');
+
+		const clearSearchBtn = page.getByRole('button', { name: 'Clear search', exact: true });
+		await clearSearchBtn.focus();
+		await clearSearchBtn.click();
+
+		const active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after Clear search on /volunteer/groups'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.id, 'search-groups');
+		assert.equal(await searchInput.inputValue(), '');
+	} finally {
+		await context.close();
+	}
+});
+
+test('VolunteerSelectedShifts restores focus to adjacent shift button, next opportunity button, and complete-signup heading', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/volunteer/spring-bike-valet',
+			data: buildVolunteerEventDetailData()
+		});
+
+		// Select all 4 shifts across the 2 opportunities
+		const unselectedShiftButtons = page.locator('button[aria-pressed="false"]');
+		assert.equal(await unselectedShiftButtons.count(), 4);
+		for (let i = 0; i < 4; i += 1) {
+			await unselectedShiftButtons.first().click();
+		}
+
+		// 1. Removing first shift (shift-1) focuses next surviving shift (shift-2)
+		const removeShift1 = page.locator('button[data-selected-shift-remove="shift-1"]');
+		await removeShift1.focus();
+		await removeShift1.click();
+
+		let active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing shift-1'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.shiftRemoveId, 'shift-2');
+
+		// 2. Removing last shift in opp-1 (shift-3) focuses previous surviving shift (shift-2)
+		const removeShift3 = page.locator('button[data-selected-shift-remove="shift-3"]');
+		await removeShift3.focus();
+		await removeShift3.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing shift-3'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.shiftRemoveId, 'shift-2');
+
+		// 3. Removing last remaining shift in opp-1 (shift-2) focuses remaining shift in opp-2 (shift-4)
+		const removeShift2 = page.locator('button[data-selected-shift-remove="shift-2"]');
+		await removeShift2.focus();
+		await removeShift2.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after emptying opp-1'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.shiftRemoveId, 'shift-4');
+
+		// 4. Removing final selected shift overall (shift-4) focuses #complete-signup-heading
+		const removeShift4 = page.locator('button[data-selected-shift-remove="shift-4"]');
+		await removeShift4.focus();
+		await removeShift4.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing final shift'
+		);
+		assert.equal(active.id, 'complete-signup-heading');
+	} finally {
+		await context.close();
+	}
+});
+
+test('ManageFilterToolbar and SignupManagement restore focus on mobile drawer close and desktop Show All', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	// Mobile drawer flows (filter change + Show All)
+	const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+	const mobilePage = await mobileContext.newPage();
+	try {
+		await mobilePage.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await mobilePage.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await mobilePage.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/__test/signup-management',
+			componentProps: { initialProps: buildSignupManagementProps() }
+		});
+
+		const filtersToggle = mobilePage.getByRole('button', { name: /Filters/i });
+		await filtersToggle.click();
+		assert.equal(await filtersToggle.getAttribute('aria-expanded'), 'true');
+
+		// 1. Selecting a filter inside the mobile drawer closes it and restores focus to Filters toggle
+		const mobileActivitySelect = mobilePage.locator('[id$="-mobile-activity"]');
+		await mobileActivitySelect.focus();
+		await mobileActivitySelect.selectOption('opp-1');
+
+		assert.equal(await filtersToggle.getAttribute('aria-expanded'), 'false');
+		let active = await readActiveElementSummary(mobilePage);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after mobile filter change'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.match(active.text, /Filters/);
+
+		// 2. Clicking mobile Show All inside the drawer clears filters and restores focus to Filters toggle
+		await filtersToggle.click();
+		assert.equal(await filtersToggle.getAttribute('aria-expanded'), 'true');
+		const mobileShowAll = mobilePage
+			.locator('[id$="-mobile-filters"]')
+			.getByRole('button', { name: /Show All/i });
+		await mobileShowAll.focus();
+		await mobileShowAll.click();
+
+		assert.equal(await filtersToggle.getAttribute('aria-expanded'), 'false');
+		active = await readActiveElementSummary(mobilePage);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after mobile Show All'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.match(active.text, /Filters/);
+	} finally {
+		await mobileContext.close();
+	}
+
+	// Desktop Show All flows (search input primary + select fallback when no search input)
+	const desktopContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const desktopPage = await desktopContext.newPage();
+	try {
+		await desktopPage.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await desktopPage.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await desktopPage.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/__test/signup-management',
+			componentProps: { initialProps: buildSignupManagementProps() }
+		});
+
+		const desktopSearch = desktopPage.locator('input[id$="-search"]:not([id$="-mobile-search"])');
+		await desktopSearch.fill('Alex');
+		const desktopShowAll = desktopPage.getByRole('button', { name: /Show All/i });
+		await desktopShowAll.focus();
+		await desktopShowAll.click();
+
+		let active = await readActiveElementSummary(desktopPage);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after desktop Show All'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.ariaLabel, 'Search Volunteers');
+		assert.equal(await desktopSearch.inputValue(), '');
+
+		// Fallback to first visible filter select when toolbar has no search input
+		await desktopPage.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/__test/toolbar-select-only',
+			componentProps: {}
+		});
+		const selectOnlyShowAll = desktopPage.getByRole('button', { name: 'Show All', exact: true });
+		await selectOnlyShowAll.focus();
+		await selectOnlyShowAll.click();
+
+		active = await readActiveElementSummary(desktopPage);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body when falling back to first visible select'
+		);
+		assert.equal(active.tagName, 'SELECT');
+		assert.equal(active.ariaLabel, 'Activity');
+	} finally {
+		await desktopContext.close();
+	}
+});
+
+test('profile custom interest chip removal restores focus to adjacent chip or custom interest input', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/profile',
+			data: buildProfileData()
+		});
+
+		// 1. Removing first custom chip ("Bikepacking") focuses next chip ("Cargo bikes")
+		const removeFirst = page.getByRole('button', { name: 'Remove custom interest Bikepacking' });
+		await removeFirst.focus();
+		await removeFirst.click();
+
+		let active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing first custom interest'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Remove custom interest Cargo bikes');
+
+		// 2. Removing last custom chip ("Tracklocross") focuses previous chip ("Cargo bikes")
+		const removeLast = page.getByRole('button', { name: 'Remove custom interest Tracklocross' });
+		await removeLast.focus();
+		await removeLast.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing last custom interest'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Remove custom interest Cargo bikes');
+
+		// 3. Removing final custom chip ("Cargo bikes") focuses the Custom interest input
+		const removeFinal = page.getByRole('button', { name: 'Remove custom interest Cargo bikes' });
+		await removeFinal.focus();
+		await removeFinal.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing final custom interest'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.ariaLabel, 'Custom interest');
+	} finally {
+		await context.close();
+	}
+});

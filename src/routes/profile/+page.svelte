@@ -797,11 +797,61 @@
 		customInterest = '';
 	}
 
-	function removeInterest(value) {
-		clearSaveConfirmation();
-		interests = interests.filter(
-			(item) => item.toLowerCase() !== String(value || '').toLowerCase()
+	/** @type {HTMLInputElement | null} */
+	let customInterestInputEl = $state(null);
+	/** @type {Map<string, HTMLButtonElement>} */
+	const customInterestRemoveButtons = new Map();
+
+	/**
+	 * @param {HTMLButtonElement} node
+	 * @param {string} interest
+	 */
+	function registerCustomInterestRemoveButton(node, interest) {
+		let currentKey = String(interest || '').toLowerCase();
+		customInterestRemoveButtons.set(currentKey, node);
+		return {
+			/** @param {string} nextInterest */
+			update(nextInterest) {
+				const nextKey = String(nextInterest || '').toLowerCase();
+				if (nextKey !== currentKey) {
+					if (customInterestRemoveButtons.get(currentKey) === node) {
+						customInterestRemoveButtons.delete(currentKey);
+					}
+					currentKey = nextKey;
+					customInterestRemoveButtons.set(currentKey, node);
+				}
+			},
+			destroy() {
+				if (customInterestRemoveButtons.get(currentKey) === node) {
+					customInterestRemoveButtons.delete(currentKey);
+				}
+			}
+		};
+	}
+
+	async function removeInterest(value) {
+		const normalizedTarget = String(value || '').toLowerCase();
+		const previousCustomItems = interestPartition.customItems;
+		const removedIndex = previousCustomItems.findIndex(
+			(item) => item.toLowerCase() === normalizedTarget
 		);
+		clearSaveConfirmation();
+		interests = interests.filter((item) => item.toLowerCase() !== normalizedTarget);
+		await tick();
+		const remainingCustomItems = interestPartition.customItems;
+		if (remainingCustomItems.length > 0) {
+			const nextIndex =
+				removedIndex >= 0 ? Math.min(removedIndex, remainingCustomItems.length - 1) : 0;
+			const nextKey = String(remainingCustomItems[nextIndex] || '').toLowerCase();
+			const targetBtn = customInterestRemoveButtons.get(nextKey);
+			if (targetBtn?.isConnected) {
+				targetBtn.focus({ preventScroll: true });
+				return;
+			}
+		}
+		if (customInterestInputEl?.isConnected) {
+			customInterestInputEl.focus({ preventScroll: true });
+		}
 	}
 
 	function toggleRecommendationFocus(value) {
@@ -1988,6 +2038,7 @@
 												<span>{interest}</span>
 												<button
 													type="button"
+													use:registerCustomInterestRemoveButton={interest}
 													class="hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center"
 													onclick={() => removeInterest(interest)}
 													aria-label={`Remove custom interest ${interest}`}
@@ -2002,6 +2053,7 @@
 
 							<div class="flex flex-wrap gap-2 sm:flex-nowrap">
 								<input
+									bind:this={customInterestInputEl}
 									class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 min-w-0 flex-1 border-2"
 									bind:value={customInterest}
 									oninput={clearSaveConfirmation}

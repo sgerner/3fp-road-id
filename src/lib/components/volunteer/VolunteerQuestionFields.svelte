@@ -105,7 +105,7 @@
 	}
 </script>
 
-<div class="flex flex-col gap-5">
+<div class="flex flex-col gap-5 [color-scheme:dark]">
 	{#each questions as question (question.id)}
 		{@const questionInputId = `question-input-${question.id}`}
 		{@const questionErrorId = `question-error-${question.id}`}

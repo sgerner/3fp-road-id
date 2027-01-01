@@ -131,13 +131,56 @@ before(async () => {
 			export function pushState() {}
 			export async function invalidate() {}
 			export async function invalidateAll() {}
-			export async function refreshAll() {}
+			export async function refreshAll() {
+				await globalThis.__REFRESH_ALL_HANDLER?.();
+			}
 			export async function preloadData() {}
 			export async function preloadCode() {}
 		`,
 		'$app/forms': `
-			export function enhance(form) {
-				const onSubmit = (event) => event.preventDefault();
+			export function enhance(form, submit) {
+				const onSubmit = async (event) => {
+					event.preventDefault();
+					const handler = globalThis.__ENHANCE_SUBMIT_HANDLER;
+					if (typeof handler !== 'function') return;
+					const action =
+						event.submitter?.getAttribute?.('formaction') || form.getAttribute('action') || '';
+					const formData = new FormData(form, event.submitter || undefined);
+					let cancelled = false;
+					const callback =
+						typeof submit === 'function'
+							? await submit({
+									formElement: form,
+									formData,
+									action: new URL(action, window.location.href),
+									cancel: () => {
+										cancelled = true;
+									},
+									submitter: event.submitter || null
+								})
+							: null;
+					if (cancelled) return;
+					const response = await handler({
+						action,
+						formData,
+						form,
+						submitter: event.submitter || null
+					});
+					const result = response?.result ?? response ?? { type: 'success', status: 200, data: {} };
+					if (typeof callback === 'function') {
+						await callback({
+							result,
+							update: async () => {
+								await response?.applyUpdate?.();
+							},
+							formElement: form,
+							formData,
+							action: new URL(action, window.location.href)
+						});
+					} else {
+						await response?.applyUpdate?.();
+					}
+				};
 				form?.addEventListener('submit', onSubmit);
 				return {
 					destroy() {
@@ -166,7 +209,7 @@ before(async () => {
 				};
 			}
 		`,
-		'virtual:accounting-a11y-entry': `
+		'virtual:accounting-a11y-entry.svelte.js': `
 			import { flushSync, mount, tick, unmount } from 'svelte';
 			import '/src/app.css';
 			import AccountingPage from '/src/routes/groups/[slug]/manage/accounting/+page.svelte';
@@ -178,6 +221,16 @@ before(async () => {
 			};
 
 			let activeInstance = null;
+			let activeProps = null;
+
+			globalThis.__updateMountedRouteData = async (updater) => {
+				if (!activeProps || !('data' in activeProps)) return;
+				const nextData = typeof updater === 'function' ? updater(activeProps.data) : updater;
+				activeProps.data = nextData;
+				globalThis.__PAGE_DATA = nextData ?? {};
+				flushSync();
+				await tick();
+			};
 
 			globalThis.__mountRoute = async ({ pathname, data, form = null, componentProps = null }) => {
 				const Component = ROUTES[pathname];
@@ -186,28 +239,32 @@ before(async () => {
 				if (activeInstance) {
 					unmount(activeInstance);
 					activeInstance = null;
+					activeProps = null;
 				}
 				appTarget.innerHTML = '';
 				window.scrollTo(0, 0);
 				window.history.replaceState(null, '', pathname);
-				globalThis.__ROUTE_HREF = new URL(pathname, window.location.origin).href;
+				globalThis.__ROUTE_HREF = new URL(pathname, window.location.href).href;
 				globalThis.__PAGE_DATA = data ?? {};
 
-				const resolvedProps = componentProps
-					? {
-							...componentProps,
-							...(pathname === '/__test/reconciliation-workspace'
-								? {
-										accountLabel: (id) => {
-											const match = (componentProps.cashAccounts || []).find((a) => a.id === id);
-											return match ? match.code + ' · ' + match.name : 'Account';
-										},
-										formatDate: (value) => String(value || ''),
-										formatCents: (cents) => '$' + (Number(cents || 0) / 100).toFixed(2)
-									}
-								: {})
-						}
-					: { data, form };
+				const resolvedProps = $state(
+					componentProps
+						? {
+								...componentProps,
+								...(pathname === '/__test/reconciliation-workspace'
+									? {
+											accountLabel: (id) => {
+												const match = (componentProps.cashAccounts || []).find((a) => a.id === id);
+												return match ? match.code + ' · ' + match.name : 'Account';
+											},
+											formatDate: (value) => String(value || ''),
+											formatCents: (cents) => '$' + (Number(cents || 0) / 100).toFixed(2)
+										}
+									: {})
+							}
+						: { data, form }
+				);
+				activeProps = resolvedProps;
 
 				activeInstance = mount(Component, {
 					target: appTarget,
@@ -250,7 +307,7 @@ before(async () => {
 			minify: false,
 			cssCodeSplit: false,
 			rollupOptions: {
-				input: 'virtual:accounting-a11y-entry',
+				input: 'virtual:accounting-a11y-entry.svelte.js',
 				output: {
 					codeSplitting: false,
 					entryFileNames: 'accounting-a11y-client.js',
@@ -1800,5 +1857,342 @@ test('accounting inputs meet 44px coarse-pointer targets, bank metadata uses tex
 		}
 	} finally {
 		await desktopContext.close();
+	}
+});
+
+test('void, snapshot unpublish, and bank feed ignore confirm before submit and restore focus after refresh', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+	const saveScreenshots = process.env.SAVE_SCREENSHOTS === '1';
+
+	const fixtureData = {
+		...buildAccountingFixtureData(),
+		entries: [
+			{
+				id: 'entry-void-1',
+				description: 'Emergency bike parts',
+				entry_date: '2026-04-01',
+				entry_type: 'expense',
+				status: 'posted',
+				source: 'manual',
+				amount_cents: -4800,
+				locked_at: null
+			}
+		],
+		public_reports: [
+			{
+				id: 'snapshot-q1-2026',
+				title: 'Q1 2026 Treasurer Summary',
+				slug: 'q1-2026-treasurer-summary',
+				report_period_start: '2026-01-01',
+				report_period_end: '2026-03-31',
+				published: true
+			}
+		],
+		feed_items: [
+			{
+				id: 'feed-ignore-1',
+				provider: 'mercury',
+				status: 'needs_review',
+				transaction_date: '2026-04-02',
+				description: 'Local Bike Shop tubes',
+				amount_cents: -3200,
+				account_id: 'acct-checking'
+			}
+		]
+	};
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+	const page = await context.newPage();
+
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+
+		await page.evaluate(
+			async ({ pathname, data }) => {
+				/** @type {any} */ (globalThis).__ACTION_SUBMISSIONS = [];
+				/** @type {any} */ (globalThis).__ACTION_PHASES = [];
+				/** @type {any} */ (globalThis).__REFRESH_ALL_HANDLER = null;
+				/** @type {any} */ (globalThis).__ENHANCE_SUBMIT_HANDLER = async ({
+					action,
+					formData,
+					submitter
+				}) => {
+					const record = {
+						action,
+						entryId: formData.get('entryId'),
+						reportId: formData.get('reportId'),
+						feedItemId: formData.get('feedItemId'),
+						formNoValidate: Boolean(submitter?.formNoValidate)
+					};
+					/** @type {any} */ (globalThis).__ACTION_SUBMISSIONS.push(record);
+					/** @type {any} */ (globalThis).__REFRESH_ALL_HANDLER = async () => {
+						/** @type {any} */ (globalThis).__ACTION_PHASES.push(`${action}:refresh`);
+						if (action === '?/unpublishSnapshot') {
+							await /** @type {any} */ (globalThis).__updateMountedRouteData((prev) => ({
+								...prev,
+								public_reports: (prev.public_reports || []).map((snapshot) =>
+									snapshot.id === record.reportId ? { ...snapshot, published: false } : snapshot
+								)
+							}));
+						} else if (action === '?/ignoreFeedItem') {
+							await /** @type {any} */ (globalThis).__updateMountedRouteData((prev) => ({
+								...prev,
+								feed_items: (prev.feed_items || []).filter((item) => item.id !== record.feedItemId)
+							}));
+						} else if (action === '?/voidEntry') {
+							await /** @type {any} */ (globalThis).__updateMountedRouteData((prev) => ({
+								...prev,
+								entries: (prev.entries || []).map((entry) =>
+									entry.id === record.entryId ? { ...entry, status: 'void' } : entry
+								)
+							}));
+						}
+					};
+					return {
+						result: { type: 'success', status: 200, data: { accounting_success: true } },
+						applyUpdate: async () => {
+							/** @type {any} */ (globalThis).__ACTION_PHASES.push(`${action}:update`);
+						}
+					};
+				};
+				await /** @type {any} */ (globalThis).__mountRoute({ pathname, data });
+			},
+			{
+				pathname: '/groups/tempe-bicycle-action-group/manage/accounting',
+				data: fixtureData
+			}
+		);
+
+		const confirmDialog = page.locator('dialog.confirm-dialog[open]');
+
+		// =========================================================================
+		// 1. UNPUBLISH SNAPSHOT (Settings tab)
+		// =========================================================================
+		await page.getByRole('button', { name: 'Settings', exact: true }).click();
+		const unpublishBtn = page
+			.locator('#accounting-published-snapshots-card button[type="submit"]', {
+				hasText: 'Unpublish'
+			})
+			.first();
+		await unpublishBtn.waitFor({ state: 'visible' });
+
+		// Initial click opens danger ConfirmDialog without submitting
+		await unpublishBtn.click();
+		await confirmDialog.waitFor({ state: 'visible' });
+		assert.equal(
+			await page.evaluate(() => /** @type {any} */ (globalThis).__ACTION_SUBMISSIONS.length),
+			0,
+			'Clicking Unpublish must not submit before confirmation'
+		);
+
+		await page.waitForFunction(
+			() => document.activeElement?.textContent?.trim() === 'Cancel',
+			null,
+			{ timeout: 5_000 }
+		);
+		const unpublishDialogText = (await confirmDialog.textContent()) || '';
+		assert.match(unpublishDialogText, /Unpublish snapshot\?/);
+		assert.match(unpublishDialogText, /Q1 2026 Treasurer Summary/);
+		assert.match(unpublishDialogText, /Jan 1, 2026 to Mar 31, 2026/);
+		assert.match(unpublishDialogText, /no Republish button/i);
+		assert.equal(
+			await confirmDialog.locator('.confirm-dialog__warning--danger').count(),
+			1,
+			'Unpublish dialog must use danger tone'
+		);
+
+		if (saveScreenshots) {
+			await page.screenshot({ path: '/tmp/confirm-unpublish-snapshot.png' });
+		}
+
+		// Cancel closes dialog, sends 0 POSTs, restores focus to Unpublish button
+		await confirmDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal(
+			await page.evaluate(() => /** @type {any} */ (globalThis).__ACTION_SUBMISSIONS.length),
+			0
+		);
+		await page.waitForFunction(
+			() => document.activeElement?.textContent?.trim() === 'Unpublish',
+			null,
+			{ timeout: 5_000 }
+		);
+
+		// Escape closes dialog, sends 0 POSTs, restores focus to Unpublish button
+		await unpublishBtn.click();
+		await confirmDialog.waitFor({ state: 'visible' });
+		await page.keyboard.press('Escape');
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal(
+			await page.evaluate(() => /** @type {any} */ (globalThis).__ACTION_SUBMISSIONS.length),
+			0
+		);
+		await page.waitForFunction(
+			() => document.activeElement?.textContent?.trim() === 'Unpublish',
+			null,
+			{ timeout: 5_000 }
+		);
+
+		// Confirm submits ?/unpublishSnapshot, disables Unpublish button, moves focus to fallback card
+		await unpublishBtn.click();
+		await confirmDialog.waitFor({ state: 'visible' });
+		await confirmDialog.getByRole('button', { name: 'Unpublish snapshot', exact: true }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+
+		const afterUnpublish = await page.evaluate(
+			() => /** @type {any} */ (globalThis).__ACTION_SUBMISSIONS
+		);
+		assert.equal(afterUnpublish.length, 1);
+		assert.equal(afterUnpublish[0].action, '?/unpublishSnapshot');
+		assert.equal(afterUnpublish[0].reportId, 'snapshot-q1-2026');
+		assert.deepEqual(await page.evaluate(() => /** @type {any} */ (globalThis).__ACTION_PHASES), [
+			'?/unpublishSnapshot:update',
+			'?/unpublishSnapshot:refresh'
+		]);
+		assert.equal(await unpublishBtn.isDisabled(), true);
+
+		await page.waitForFunction(
+			() => document.activeElement?.id === 'accounting-published-snapshots-card',
+			null,
+			{ timeout: 5_000 }
+		);
+
+		// =========================================================================
+		// 2. IGNORE BANK FEED ITEM (Bank Feeds tab)
+		// =========================================================================
+		await page.getByRole('button', { name: 'Bank Feeds', exact: true }).click();
+		const ignoreBtn = page
+			.locator('#accounting-bank-review-queue button[formaction="?/ignoreFeedItem"]')
+			.first();
+		await ignoreBtn.waitFor({ state: 'visible' });
+
+		// Verify Post remains the first submit button in the feed form (Enter triggers Post, not Ignore)
+		const firstSubmitText = await page.evaluate(() => {
+			const form = document.querySelector('#accounting-bank-review-queue form');
+			const firstSubmit = form?.querySelector('button[type="submit"]');
+			return firstSubmit?.textContent?.trim() || '';
+		});
+		assert.equal(firstSubmitText, 'Post', 'Post must remain the first submit button in feed form');
+
+		// Initial click opens danger ConfirmDialog without submitting
+		await ignoreBtn.click();
+		await confirmDialog.waitFor({ state: 'visible' });
+		assert.equal(
+			await page.evaluate(() => /** @type {any} */ (globalThis).__ACTION_SUBMISSIONS.length),
+			1,
+			'Clicking Ignore must not submit before confirmation'
+		);
+
+		await page.waitForFunction(
+			() => document.activeElement?.textContent?.trim() === 'Cancel',
+			null,
+			{ timeout: 5_000 }
+		);
+		const ignoreDialogText = (await confirmDialog.textContent()) || '';
+		assert.match(ignoreDialogText, /Ignore bank feed item\?/);
+		assert.match(ignoreDialogText, /Local Bike Shop tubes/);
+		assert.match(ignoreDialogText, /-\$32\.00/);
+		assert.match(ignoreDialogText, /Apr 2, 2026/);
+		assert.match(ignoreDialogText, /cannot be restored/i);
+		assert.equal(
+			await confirmDialog.locator('.confirm-dialog__warning--danger').count(),
+			1,
+			'Ignore dialog must use danger tone'
+		);
+
+		if (saveScreenshots) {
+			await page.screenshot({ path: '/tmp/confirm-ignore-feed-item.png' });
+		}
+
+		// Cancel closes dialog, sends 0 new POSTs, restores focus to Ignore button
+		await confirmDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal(
+			await page.evaluate(() => /** @type {any} */ (globalThis).__ACTION_SUBMISSIONS.length),
+			1
+		);
+		await page.waitForFunction(
+			() => document.activeElement?.textContent?.trim() === 'Ignore',
+			null,
+			{ timeout: 5_000 }
+		);
+
+		// Escape closes dialog, sends 0 new POSTs, restores focus to Ignore button
+		await ignoreBtn.click();
+		await confirmDialog.waitFor({ state: 'visible' });
+		await page.keyboard.press('Escape');
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal(
+			await page.evaluate(() => /** @type {any} */ (globalThis).__ACTION_SUBMISSIONS.length),
+			1
+		);
+		await page.waitForFunction(
+			() => document.activeElement?.textContent?.trim() === 'Ignore',
+			null,
+			{ timeout: 5_000 }
+		);
+
+		// Confirm submits ?/ignoreFeedItem with formnovalidate, unmounts row, moves focus to queue container
+		await ignoreBtn.click();
+		await confirmDialog.waitFor({ state: 'visible' });
+		await confirmDialog.getByRole('button', { name: 'Ignore item', exact: true }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+
+		const afterIgnore = await page.evaluate(
+			() => /** @type {any} */ (globalThis).__ACTION_SUBMISSIONS
+		);
+		assert.equal(afterIgnore.length, 2);
+		assert.equal(afterIgnore[1].action, '?/ignoreFeedItem');
+		assert.equal(afterIgnore[1].feedItemId, 'feed-ignore-1');
+		assert.equal(afterIgnore[1].formNoValidate, true);
+		assert.deepEqual(await page.evaluate(() => /** @type {any} */ (globalThis).__ACTION_PHASES), [
+			'?/unpublishSnapshot:update',
+			'?/unpublishSnapshot:refresh',
+			'?/ignoreFeedItem:update',
+			'?/ignoreFeedItem:refresh'
+		]);
+		assert.equal(await ignoreBtn.count(), 0, 'Ignored bank feed row should unmount');
+
+		await page.waitForFunction(
+			() => document.activeElement?.id === 'accounting-bank-review-queue',
+			null,
+			{ timeout: 5_000 }
+		);
+
+		// Confirm void updates the dashboard row during refresh, then moves focus to its card.
+		await page.getByRole('button', { name: 'Overview', exact: true }).click();
+		const voidBtn = page.getByRole('button', { name: /Void.*transaction Emergency bike parts/ });
+		await voidBtn.waitFor({ state: 'visible' });
+		await voidBtn.click();
+		await confirmDialog.waitFor({ state: 'visible' });
+		await confirmDialog.getByRole('button', { name: 'Void transaction', exact: true }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+
+		const afterVoid = await page.evaluate(
+			() => /** @type {any} */ (globalThis).__ACTION_SUBMISSIONS
+		);
+		assert.equal(afterVoid.length, 3);
+		assert.equal(afterVoid[2].action, '?/voidEntry');
+		assert.equal(afterVoid[2].entryId, 'entry-void-1');
+		assert.equal(await voidBtn.count(), 0, 'Voided dashboard action should be removed');
+		assert.deepEqual(await page.evaluate(() => /** @type {any} */ (globalThis).__ACTION_PHASES), [
+			'?/unpublishSnapshot:update',
+			'?/unpublishSnapshot:refresh',
+			'?/ignoreFeedItem:update',
+			'?/ignoreFeedItem:refresh',
+			'?/voidEntry:update',
+			'?/voidEntry:refresh'
+		]);
+		await page.waitForFunction(
+			() => document.activeElement?.id === 'accounting-recent-activity-card',
+			null,
+			{ timeout: 5_000 }
+		);
+	} finally {
+		await context.close();
 	}
 });

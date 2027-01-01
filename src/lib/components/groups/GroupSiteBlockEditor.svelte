@@ -729,7 +729,7 @@
 			</label>
 			<select
 				id={insertSelectId}
-				class="select border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 border-2 text-xs font-semibold tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2"
+				class="select border-surface-500 bg-surface-950 text-surface-50 focus:border-primary-500 focus-visible:outline-primary-500 border-2 text-xs font-semibold tabular-nums [color-scheme:dark] focus-visible:outline-2 focus-visible:outline-offset-2"
 				value={resolvedInsertIndex}
 				disabled={blocks.length >= GROUP_SITE_BLOCK_LIMIT}
 				onchange={(event) => {

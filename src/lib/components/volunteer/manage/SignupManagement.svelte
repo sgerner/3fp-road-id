@@ -11,6 +11,7 @@
 	import IconUserPlus from '@lucide/svelte/icons/user-plus';
 	import IconUsers from '@lucide/svelte/icons/users';
 	import IconX from '@lucide/svelte/icons/x';
+	import { tick } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { slide } from 'svelte/transition';
 	import {
@@ -279,6 +280,7 @@
 	let addSuccess = $state('');
 	let addLoading = $state(false);
 	let addVolunteer = $state(false);
+	let filterToolbarRef = $state<{ focusPrimaryControl?: () => boolean } | null>(null);
 	let profileLookupLoading = $state(false);
 	let profileLookupError = $state('');
 	let profileLookupTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -1368,6 +1370,7 @@
 	<!-- ── Shared Filter Toolbar ───────────────────────────────────────────── -->
 	{#if !checkInMode || allRosterGroups.length > 0}
 		<ManageFilterToolbar
+			bind:this={filterToolbarRef}
 			pills={checkInMode ? [] : statusPills}
 			selectedPill={selectedStatus}
 			pillGroupLabel="Filter volunteer signups by status"
@@ -1459,10 +1462,12 @@
 							ariaLabel="Show all roster shifts and clear search"
 							tone="surface"
 							variant="outlined"
-							onclick={() => {
+							onclick={async () => {
 								onActivityChange('all');
 								onShiftChange('all');
 								onSearch('');
+								await tick();
+								filterToolbarRef?.focusPrimaryControl?.();
 							}}
 						/>
 					{/if}

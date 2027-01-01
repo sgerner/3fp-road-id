@@ -1,6 +1,7 @@
 <script>
 	import { browser } from '$app/env';
 	import { page } from '$app/state';
+	import { tick } from 'svelte';
 	import CopyStatusButton from '#lib/components/ui/CopyStatusButton.svelte';
 	import SearchableSelect from '#lib/components/ui/SearchableSelect.svelte';
 	import IconAlertTriangle from '@lucide/svelte/icons/triangle-alert';
@@ -124,6 +125,12 @@
 
 	let debouncedPreviewPath = $state(initial.framePath);
 	let immediatePreviewFlush = false;
+	/** @type {{ focus?: (options?: FocusOptions) => void } | null} */
+	let organizationSelect = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let allClubsButtonEl = $state(null);
+	/** @type {HTMLInputElement | null} */
+	let locationInputEl = $state(null);
 
 	const organizations = $derived(Array.isArray(data?.organizations) ? data.organizations : []);
 	const activeOrganizations = $derived(
@@ -433,9 +440,17 @@
 		organizationQuery = org.name;
 	}
 
-	function clearOrganization() {
+	async function clearOrganization() {
 		organizationSlug = '';
 		organizationQuery = '';
+		await tick();
+		if (organizationSelect) {
+			organizationSelect.focus?.({ preventScroll: true });
+		} else if (allClubsButtonEl?.isConnected) {
+			allClubsButtonEl.focus({ preventScroll: true });
+		} else if (locationInputEl?.isConnected) {
+			locationInputEl.focus({ preventScroll: true });
+		}
 	}
 
 	function resetAll() {
@@ -552,6 +567,7 @@
 						<div class="flex flex-wrap items-center gap-1.5">
 							{#if organizations.length > 0}
 								<button
+									bind:this={allClubsButtonEl}
 									type="button"
 									class={`btn btn-sm min-h-11 border-2 px-2.5 text-xs ${organizationScope === 'all' ? 'preset-filled-primary-500 border-surface-950 dark:border-primary-500' : 'preset-tonal-surface border-surface-600 dark:border-surface-400'}`}
 									aria-pressed={organizationScope === 'all'}
@@ -591,6 +607,7 @@
 							</div>
 						{:else}
 							<SearchableSelect
+								bind:this={organizationSelect}
 								items={filteredOrganizations}
 								query={organizationQuery}
 								ariaLabel="Organization"
@@ -632,6 +649,7 @@
 						<span class="label">Location</span>
 						<input
 							id="widget-location-input"
+							bind:this={locationInputEl}
 							class="input min-h-11"
 							bind:value={geographyQuery}
 							oninput={() => {
