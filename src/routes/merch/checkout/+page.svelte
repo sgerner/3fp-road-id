@@ -1,5 +1,6 @@
 <script>
 	import { onDestroy, onMount, tick } from 'svelte';
+	import { get } from 'svelte/store';
 	import IconLoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import IconCreditCard from '@lucide/svelte/icons/credit-card';
 	import IconTruck from '@lucide/svelte/icons/truck';
@@ -102,6 +103,10 @@
 	let preparedSignature = $state('');
 	/** @type {any} */
 	let cartLoaded = $state(false);
+	/** @type {HTMLElement | null} */
+	let checkoutSummarySection = $state(null);
+	/** @type {HTMLAnchorElement | null} */
+	let emptyCartShopLink = $state(null);
 
 	/** @type {any} */
 	let line1 = $state('');
@@ -766,8 +771,52 @@
 		checkoutController.setCartLineQuantity(variantId, nextQuantity);
 	}
 
-	function removeCartLine(variantId) {
+	/**
+	 * @param {any} variantId
+	 */
+	async function removeCartLine(variantId) {
+		const previousItems = get(merchCart) ?? [];
+		const removedIndex = previousItems.findIndex((line) => line.variantId === variantId);
+		const activeEl =
+			typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
+		const shouldRestoreFocus = Boolean(
+			!cartControlsDisabled &&
+			removedIndex >= 0 &&
+			checkoutSummarySection &&
+			activeEl &&
+			checkoutSummarySection.contains(activeEl)
+		);
+
 		checkoutController.removeCartLine(variantId);
+
+		const remainingItems = get(merchCart) ?? [];
+		const cartChanged =
+			remainingItems.length !== previousItems.length ||
+			remainingItems.some((line, index) => line.variantId !== previousItems[index]?.variantId);
+		if (!shouldRestoreFocus || !cartChanged) return;
+
+		await tick();
+
+		if (checkoutSummarySection?.isConnected) {
+			const removeButtons = /** @type {HTMLButtonElement[]} */ (
+				Array.from(
+					checkoutSummarySection.querySelectorAll('button[data-cart-remove]:not(:disabled)')
+				)
+			);
+			if (removeButtons.length > 0) {
+				const nextButton = removeButtons[Math.min(removedIndex, removeButtons.length - 1)];
+				if (nextButton?.isConnected) {
+					nextButton.focus();
+				}
+				return;
+			}
+		}
+
+		if (emptyCartShopLink?.isConnected) {
+			emptyCartShopLink.focus();
+		}
 	}
 
 	async function startHostedCheckout() {
@@ -881,6 +930,7 @@
 			</p>
 			<a
 				href="/merch"
+				bind:this={emptyCartShopLink}
 				class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-black tracking-wide uppercase transition hover:no-underline"
 			>
 				<IconPackage class="h-4 w-4" /> Browse the shop
@@ -1617,6 +1667,7 @@
 			>
 				<section
 					id="checkout-summary"
+					bind:this={checkoutSummarySection}
 					class="sticky top-[var(--app-header-height)] flex scroll-mt-[var(--app-header-height)] flex-col gap-6 px-6 py-10 sm:px-10"
 					aria-labelledby="order-summary-heading"
 				>
@@ -1707,6 +1758,7 @@
 									</div>
 									<button
 										type="button"
+										data-cart-remove
 										class="border-surface-500 bg-surface-950 text-surface-300 enabled:hover:border-primary-500 enabled:hover:text-primary-500 flex h-8 min-h-8 w-8 min-w-8 shrink-0 items-center justify-center border-2 transition enabled:cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:min-w-11"
 										disabled={cartControlsDisabled}
 										onclick={() => removeCartLine(line.variantId)}
