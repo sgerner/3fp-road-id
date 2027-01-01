@@ -3,7 +3,7 @@
 	let { data, form } = $props();
 	import { Progress } from '@skeletonlabs/skeleton-svelte';
 	import CoverMediaField from '#lib/components/ai/CoverMediaField.svelte';
-	import { onMount, onDestroy, untrack } from 'svelte';
+	import { onMount, onDestroy, tick, untrack } from 'svelte';
 	import { beforeNavigate, goto } from '$app/navigation';
 	import * as env from '$app/env/public';
 	import { createUnsavedNavigationGuard } from '#lib/client/navigation';
@@ -297,11 +297,31 @@
 		];
 	}
 
+	/** @type {HTMLButtonElement | null} */
+	let addSocialLinkBtnEl = $state(null);
+
 	/**
 	 * @param {string} rowId
 	 */
-	function removeSocialLinkRow(rowId) {
-		socialLinkRows = socialLinkRows.filter((row) => row.id !== rowId);
+	async function removeSocialLinkRow(rowId) {
+		const removedIndex = socialLinkRows.findIndex((row) => row.id === rowId);
+		const nextRows = socialLinkRows.filter((row) => row.id !== rowId);
+		socialLinkRows = nextRows;
+		await tick();
+		if (nextRows.length > 0 && typeof document !== 'undefined') {
+			const targetIndex = removedIndex >= 0 ? Math.min(removedIndex, nextRows.length - 1) : 0;
+			const targetRow = nextRows[targetIndex];
+			const targetInput = targetRow ? document.getElementById(`social-link-${targetRow.id}`) : null;
+			if (targetInput instanceof HTMLElement) {
+				targetInput.focus();
+				return;
+			}
+		}
+		if (addSocialLinkBtnEl) {
+			addSocialLinkBtnEl.focus();
+			return;
+		}
+		websiteInputEl?.focus();
 	}
 
 	// Non-text values kept for geocoded coordinates and visible cover media
@@ -1728,6 +1748,7 @@
 
 						{#if availableExtraPlatforms.length > 0}
 							<button
+								bind:this={addSocialLinkBtnEl}
 								type="button"
 								class="border-surface-700 text-surface-50 hover:border-primary-500 hover:text-primary-500 inline-flex items-center justify-center self-stretch rounded-none border px-4 py-2 text-xs font-bold tracking-[0.18em] uppercase transition sm:self-start pointer-coarse:min-h-11 pointer-coarse:min-w-11"
 								onclick={addSocialLinkRow}

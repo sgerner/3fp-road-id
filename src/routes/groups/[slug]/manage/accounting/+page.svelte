@@ -1008,13 +1008,27 @@
 		editingGroupValue = '';
 	});
 
+	/** @type {HTMLButtonElement | null} */
+	let addJournalLineBtnEl = $state(null);
+
 	function addJournalLine() {
 		journalLines = [...journalLines, { account_id: '', debit: '', credit: '', description: '' }];
 	}
 
-	function removeJournalLine(index) {
+	async function removeJournalLine(index) {
 		if (journalLines.length <= 2) return;
-		journalLines = journalLines.filter((_, rowIndex) => rowIndex !== index);
+		const nextLines = journalLines.filter((_, rowIndex) => rowIndex !== index);
+		journalLines = nextLines;
+		await tick();
+		if (typeof document !== 'undefined' && nextLines.length > 0) {
+			const targetIndex = Math.min(index, nextLines.length - 1);
+			const targetSelect = document.getElementById(`journal-line-account-${targetIndex + 1}`);
+			if (targetSelect instanceof HTMLElement) {
+				targetSelect.focus();
+				return;
+			}
+		}
+		addJournalLineBtnEl?.focus();
 	}
 
 	function updateJournalLine(index, key, value) {
@@ -4833,6 +4847,7 @@
 					{/snippet}
 
 					<button
+						bind:this={addJournalLineBtnEl}
 						class="btn btn-sm preset-outlined-surface-500 font-semibold"
 						type="button"
 						onclick={addJournalLine}

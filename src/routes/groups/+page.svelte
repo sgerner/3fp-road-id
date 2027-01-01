@@ -28,7 +28,7 @@
 	import IconArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import IconLoader2 from '@lucide/svelte/icons/loader-circle';
 	import IconX from '@lucide/svelte/icons/x';
-	import { onDestroy } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import { navigating, page as appPage } from '$app/state';
 	import { optimizedImageUrl, watchImageError } from '#lib/media/optimized';
@@ -120,6 +120,8 @@
 	let searchInputEl = $state(null);
 	/** @type {HTMLInputElement | null} */
 	let stateRegionInputEl = $state(null);
+	/** @type {HTMLDivElement | null} */
+	let activeCategoryChipsEl = $state(null);
 	/** @type {HTMLElement | undefined} */
 	let groupCardsEl = $state();
 	/** @type {HTMLElement | undefined} */
@@ -286,10 +288,12 @@
 		applyFilters(true);
 	}
 
-	function clearSearch() {
+	async function clearSearch() {
 		urlSync.cancelPendingApply();
 		q = '';
 		applyFilters(true);
+		await tick();
+		searchInputEl?.focus();
 	}
 
 	function handleCountryChange() {
@@ -345,7 +349,7 @@
 		applyFilters(true, { sortOverride: 'name' });
 	}
 
-	function clearAll() {
+	async function clearAll() {
 		urlSync.cancelPendingApply();
 		const shouldDisableProximity = Boolean(data.proximityActive || country || state_region);
 		q = '';
@@ -357,6 +361,8 @@
 		audience_focus_ids = [];
 		riding_discipline_ids = [];
 		applyFilters(true, { sortOverride: shouldDisableProximity ? 'name' : '' });
+		await tick();
+		searchInputEl?.focus();
 	}
 
 	function toggleType(id) {
@@ -445,6 +451,25 @@
 		else if (tabKey === 'disciplines') toggleDiscipline(id);
 		else if (tabKey === 'audience') toggleAudience(id);
 		else if (tabKey === 'skills') toggleSkill(id);
+	}
+
+	/**
+	 * @param {'type' | 'disciplines' | 'audience' | 'skills'} tabKey
+	 * @param {number} id
+	 * @param {number} chipIndex
+	 */
+	async function removeActiveCategoryChip(tabKey, id, chipIndex) {
+		toggleFacetOption(tabKey, id);
+		await tick();
+		const remainingChips = activeCategoryChipsEl
+			? Array.from(activeCategoryChipsEl.querySelectorAll('button'))
+			: [];
+		if (remainingChips.length > 0) {
+			const targetIndex = Math.min(chipIndex, remainingChips.length - 1);
+			remainingChips[targetIndex]?.focus();
+			return;
+		}
+		searchInputEl?.focus();
 	}
 
 	const facetTabs = $derived.by(() => [
@@ -1013,6 +1038,7 @@
 
 					{#if activeCategoryChips.length > 0}
 						<div
+							bind:this={activeCategoryChipsEl}
 							class="border-surface-800 flex flex-wrap items-center gap-1.5 border-t pt-3"
 							role="group"
 							aria-label="Active category filters"
@@ -1020,12 +1046,12 @@
 							<span class="text-surface-400 mr-1 text-[11px] font-bold tracking-[0.18em] uppercase">
 								Active:
 							</span>
-							{#each activeCategoryChips as chip (chip.uid)}
+							{#each activeCategoryChips as chip, chipIndex (chip.uid)}
 								<button
 									type="button"
 									aria-pressed="true"
 									class="bg-primary-500 text-surface-950 hover:bg-tertiary-500 inline-flex cursor-pointer items-center gap-1.5 px-2.5 py-1 text-xs font-black tracking-[0.12em] uppercase transition pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-									onclick={() => toggleFacetOption(chip.tabKey, chip.id)}
+									onclick={() => removeActiveCategoryChip(chip.tabKey, chip.id, chipIndex)}
 								>
 									<span>{chip.facetLabel}: {chip.name}</span>
 									<IconX class="h-3.5 w-3.5 shrink-0" />
