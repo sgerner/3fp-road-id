@@ -39,7 +39,7 @@
 	import IconSearch from '@lucide/svelte/icons/search';
 	import IconSlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import IconX from '@lucide/svelte/icons/x';
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { slide } from 'svelte/transition';
 
 	let { data } = $props();
@@ -465,10 +465,18 @@
 		}
 	}
 
-	function clearSearch() {
+	async function focusSearchInput() {
+		await tick();
+		if (searchInputEl?.isConnected) {
+			searchInputEl.focus({ preventScroll: true });
+		}
+	}
+
+	async function clearSearch() {
 		urlSync.cancelPendingApply();
 		search = '';
 		applyFilters(true);
+		await focusSearchInput();
 	}
 
 	function handleCountryChange() {
@@ -482,10 +490,11 @@
 		applyFilters(true);
 	}
 
-	function clearHostGroup() {
+	async function clearHostGroup() {
 		urlSync.cancelPendingApply();
 		hostGroupId = '';
 		applyFilters(true);
+		await focusSearchInput();
 	}
 
 	/**
@@ -505,7 +514,7 @@
 		applyFilters(true, { sortOverride: nextMode });
 	}
 
-	function clearFilters() {
+	async function clearFilters() {
 		urlSync.cancelPendingApply();
 		const hadLocationOrProximity = Boolean(
 			data?.visitorHasLocalScope &&
@@ -523,6 +532,7 @@
 		calendarReference = defaultCalendarMonth;
 		sort = hadLocationOrProximity ? 'date' : '';
 		applyFilters(true, { sortOverride: hadLocationOrProximity ? 'date' : '' });
+		await focusSearchInput();
 	}
 
 	/**

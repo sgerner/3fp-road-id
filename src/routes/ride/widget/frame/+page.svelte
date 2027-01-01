@@ -30,7 +30,7 @@
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconSearch from '@lucide/svelte/icons/search';
 	import IconX from '@lucide/svelte/icons/x';
-	import { flushSync, onDestroy, onMount } from 'svelte';
+	import { flushSync, onDestroy, onMount, tick } from 'svelte';
 	import { slide } from 'svelte/transition';
 	import {
 		extractRideCity,
@@ -95,6 +95,8 @@
 	let dayModalCloseButton = $state(null);
 	/** @type {HTMLElement | null} */
 	let calendarViewEl = $state(null);
+	/** @type {HTMLInputElement | null} */
+	let searchInputEl = $state(null);
 
 	const PAGE_SIZE = 8;
 	/** @type {Record<string, any>} */
@@ -190,13 +192,28 @@
 		)
 	);
 
-	function clearUserFilters() {
+	async function focusSearchOrMain() {
+		await tick();
+		if (searchInputEl?.isConnected && isElementVisibleAndFocusable(searchInputEl)) {
+			searchInputEl.focus({ preventScroll: true });
+			return;
+		}
+		focusScrollTarget('main-content', { scroll: false });
+	}
+
+	async function clearSearch() {
+		search = '';
+		await focusSearchOrMain();
+	}
+
+	async function clearUserFilters() {
 		search = '';
 		selectedDifficulty = 'all';
 		locationFilter = '';
 		datePreset = 'anytime';
 		customStartDate = '';
 		customEndDate = '';
+		await focusSearchOrMain();
 	}
 
 	const totalPages = $derived(Math.max(1, Math.ceil(filteredRides.length / PAGE_SIZE)));
@@ -670,6 +687,7 @@
 						<IconSearch class="search-icon h-3.5 w-3.5" />
 						<input
 							id="widget-ride-search"
+							bind:this={searchInputEl}
 							bind:value={search}
 							placeholder="Title, location, host..."
 						/>
@@ -677,7 +695,7 @@
 							<button
 								class="search-clear"
 								aria-label="Clear search"
-								onclick={() => (search = '')}
+								onclick={clearSearch}
 								type="button"
 							>
 								<IconX class="h-3 w-3" />
