@@ -1470,7 +1470,9 @@
 			</section>
 
 			<!-- 03 · LOCATION & 04 · CONTACT -->
-			<div class="bg-surface-950 border-surface-800 grid border-t-2 lg:grid-cols-2">
+			<div
+				class="bg-surface-950 border-surface-800 grid border-t-2 [color-scheme:dark] lg:grid-cols-2"
+			>
 				<section
 					class="lg:border-surface-800 flex flex-col gap-8 px-6 py-12 sm:px-10 lg:border-r lg:px-14"
 					aria-labelledby="location-heading"

@@ -2863,7 +2863,7 @@
 
 				<!-- 3. Location & Map -->
 				<section
-					class="border-surface-700 bg-surface-900 border-t-secondary-500 grid gap-4 border border-t-4 p-5"
+					class="border-surface-700 bg-surface-900 border-t-secondary-500 grid gap-4 border border-t-4 p-5 [color-scheme:dark]"
 				>
 					<div>
 						<p class="text-secondary-400 text-xs font-bold tracking-[0.14em] uppercase">Location</p>
@@ -3877,7 +3877,7 @@
 						{#each navigationItems as item, index (item.id)}
 							{@const meta = navigationItemMeta(item)}
 							<div
-								class="border-surface-700 bg-surface-950 grid gap-3 border p-3 lg:grid-cols-[auto_minmax(0,1fr)_minmax(10rem,0.55fr)] lg:items-end"
+								class="border-surface-700 bg-surface-950 grid gap-3 border p-3 [color-scheme:dark] lg:grid-cols-[auto_minmax(0,1fr)_minmax(10rem,0.55fr)] lg:items-end"
 							>
 								<div class="border-surface-700 bg-surface-900 border p-2.5">
 									<PositionAssignmentBar
@@ -4019,7 +4019,7 @@
 					</div>
 				</section>
 
-				<details class="border-surface-700 bg-surface-900 border">
+				<details class="border-surface-700 bg-surface-900 border [color-scheme:dark]">
 					<summary class="text-surface-50 cursor-pointer p-4 font-bold">
 						Fine-tune typography, panels, and custom hex colors
 					</summary>
@@ -4238,7 +4238,9 @@
 								</div>
 							{/if}
 
-							<div class="border-surface-700 bg-surface-950 grid gap-3 border p-4 sm:grid-cols-3">
+							<div
+								class="border-surface-700 bg-surface-950 grid gap-3 border p-4 [color-scheme:dark] sm:grid-cols-3"
+							>
 								<label class="label text-sm">
 									<span class="text-surface-200 font-semibold">Default view</span>
 									<select

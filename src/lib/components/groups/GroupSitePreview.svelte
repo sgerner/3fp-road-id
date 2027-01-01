@@ -57,7 +57,7 @@
 	class="border-surface-700 bg-surface-900 border-t-primary-500 overflow-hidden border border-t-4"
 >
 	<div
-		class="border-surface-800 bg-surface-950 flex flex-wrap items-center justify-between gap-3 border-b p-3"
+		class="border-surface-800 bg-surface-950 flex flex-wrap items-center justify-between gap-3 border-b p-3 [color-scheme:dark]"
 	>
 		<div class="min-w-0">
 			<div class="flex flex-wrap items-center gap-2">

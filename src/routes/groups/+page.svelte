@@ -753,7 +753,7 @@
 
 	<!-- DIRECTORY FILTERS (compact dark toolbar) -->
 	<section
-		class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-4 py-2.5 sm:px-10 sm:py-5 lg:px-14 lg:py-6"
+		class="bg-surface-900 text-surface-50 border-surface-800 border-b-2 px-4 py-2.5 [color-scheme:dark] sm:px-10 sm:py-5 lg:px-14 lg:py-6"
 		aria-label="Directory filters"
 	>
 		<div

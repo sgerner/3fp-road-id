@@ -1748,7 +1748,7 @@
 				</ManageActionRow>
 			{/snippet}
 			<section
-				class="border-surface-700 bg-surface-900 border-t-primary-500 grid gap-4 border border-t-4 p-4 sm:p-5"
+				class="border-surface-700 bg-surface-900 border-t-primary-500 grid gap-4 border border-t-4 p-4 [color-scheme:dark] sm:p-5"
 			>
 				<div>
 					<h2
