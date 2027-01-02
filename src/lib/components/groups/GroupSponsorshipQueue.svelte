@@ -1,4 +1,5 @@
 <script>
+	import { tick } from 'svelte';
 	import IconCheck from '@lucide/svelte/icons/check';
 	import IconExternalLink from '@lucide/svelte/icons/external-link';
 	import IconHandshake from '@lucide/svelte/icons/handshake';
@@ -24,6 +25,10 @@
 	let busyDecision = $state('');
 	let actionError = $state('');
 	let actionNotice = $state('');
+	/** @type {HTMLElement | null} */
+	let queueSectionEl = $state(null);
+	/** @type {HTMLHeadingElement | null} */
+	let headingEl = $state(null);
 
 	const requests = $derived(
 		(Array.isArray(initialRequests) ? initialRequests : []).map(
@@ -73,10 +78,12 @@
 	 */
 	async function handleDecision(requestItem, action) {
 		if (!requestItem?.id || !groupSlug || busyRequestId) return;
+		const decidedIndex = pendingRequests.findIndex((item) => item?.id === requestItem.id);
 		busyRequestId = requestItem.id;
 		busyDecision = action;
 		actionError = '';
 		actionNotice = '';
+		let decisionSucceeded = false;
 
 		const decisionNote =
 			action === 'decline'
@@ -110,6 +117,7 @@
 				[requestItem.id]: updated
 			};
 			decliningRequestId = '';
+			decisionSucceeded = true;
 			onRequestsChange(requests.map((entry) => (entry.id === requestItem.id ? updated : entry)));
 
 			actionNotice =
@@ -129,11 +137,37 @@
 			busyRequestId = '';
 			busyDecision = '';
 		}
+
+		if (decisionSucceeded) {
+			await tick();
+			const activeEl =
+				typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
+			if (!activeEl || activeEl === document.body || !activeEl.isConnected) {
+				const approveButtons = Array.from(
+					queueSectionEl?.querySelectorAll('button[data-sponsorship-approve]:not(:disabled)') ?? []
+				);
+				if (approveButtons.length > 0) {
+					const nextIndex = Math.max(
+						0,
+						Math.min(decidedIndex < 0 ? 0 : decidedIndex, approveButtons.length - 1)
+					);
+					const target = approveButtons[nextIndex];
+					if (target instanceof HTMLElement) {
+						target.focus({ preventScroll: true });
+					}
+				} else if (headingEl instanceof HTMLElement && headingEl.isConnected) {
+					headingEl.focus({ preventScroll: true });
+				}
+			}
+		}
 	}
 </script>
 
 {#if pendingRequests.length > 0 || reviewedRequests.length > 0 || actionNotice || actionError}
 	<section
+		bind:this={queueSectionEl}
 		id="sponsorship-requests"
 		aria-labelledby="sponsorship-requests-heading"
 		class="bg-surface-900 border-y-2 {pendingRequests.length > 0
@@ -152,7 +186,9 @@
 				<div class="min-w-0 space-y-0.5">
 					<div class="flex flex-wrap items-center gap-2">
 						<h2
+							bind:this={headingEl}
 							id="sponsorship-requests-heading"
+							tabindex="-1"
 							class="text-surface-50! text-base font-black uppercase"
 						>
 							Event Sponsorship Requests
@@ -254,6 +290,7 @@
 							<div class="flex shrink-0 flex-wrap items-center gap-2">
 								<button
 									type="button"
+									data-sponsorship-approve={req.id}
 									class="bg-success-500 text-surface-950 hover:bg-primary-500 inline-flex min-h-11 items-center gap-1.5 rounded-none px-4 py-2 text-xs font-black tracking-wide uppercase transition-colors disabled:opacity-60"
 									disabled={Boolean(busyRequestId)}
 									onclick={() => handleDecision(req, 'approve')}
