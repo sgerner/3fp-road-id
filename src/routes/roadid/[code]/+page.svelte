@@ -47,8 +47,18 @@
 	let ownerLoginTurnstile = $state(null);
 	/** @type {HTMLInputElement | null} */
 	let ownerEmailInput = $state(null);
+	/** @type {HTMLDivElement | null} */
+	let crashResponsePanelEl = $state(null);
 
 	let emailIsValid = $derived(isValidRoadIdEmail(newProfile.email));
+
+	const handleOpenCrashResponse = async () => {
+		group = 'crash';
+		await tick();
+		if (group === 'crash') {
+			crashResponsePanelEl?.focus();
+		}
+	};
 
 	const handleToggleOwnerLogin = async () => {
 		const nextShowLogin = !showLogin;
@@ -415,7 +425,7 @@
 								<button
 									type="button"
 									class="border-surface-50 text-surface-50 hover:bg-surface-900 inline-flex min-h-11 w-full items-center justify-center border-2 px-6 py-4 text-sm font-black tracking-wide uppercase transition sm:w-auto"
-									onclick={() => (group = 'crash')}
+									onclick={handleOpenCrashResponse}
 								>
 									Open Crash Response
 								</button>
@@ -619,6 +629,8 @@
 			</Tabs.Content>
 			<Tabs.Content value="crash" class="bg-surface-50-950 text-surface-950-50 flex-1">
 				<div
+					bind:this={crashResponsePanelEl}
+					tabindex="-1"
 					class="bg-surface-50-950 text-surface-950-50 px-6 py-7 sm:px-10 sm:py-12 lg:px-14 lg:py-16"
 				>
 					<CrashResponse showHeader={false} />

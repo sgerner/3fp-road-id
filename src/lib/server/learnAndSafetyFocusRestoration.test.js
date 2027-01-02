@@ -136,8 +136,37 @@ before(async () => {
 			export async function preloadCode() {}
 		`,
 		'$app/forms': `
-			export function enhance(form) {
-				const onSubmit = (event) => event.preventDefault();
+			export function enhance(form, submit) {
+				const onSubmit = async (event) => {
+					event.preventDefault();
+					if (typeof submit !== 'function') return;
+					const formData = new FormData(form);
+					const action = new URL(form.getAttribute('action') || '', window.location.href);
+					let cancelled = false;
+					const callback = await submit({
+						action,
+						formData,
+						formElement: form,
+						controller: new AbortController(),
+						submitter: event.submitter ?? null,
+						cancel: () => {
+							cancelled = true;
+						}
+					});
+					if (cancelled || typeof callback !== 'function') return;
+					const handler = globalThis.__ENHANCE_HANDLER;
+					const response =
+						typeof handler === 'function'
+							? await handler({ form, formData, action: form.getAttribute('action') || '' })
+							: { result: { type: 'success', status: 200, data: {} } };
+					const result = response?.result ?? { type: 'success', status: 200, data: {} };
+					const update = async (options) => {
+						if (typeof response?.onUpdate === 'function') {
+							await response.onUpdate(options);
+						}
+					};
+					await callback({ result, update, formElement: form, formData, action });
+				};
 				form?.addEventListener('submit', onSubmit);
 				return {
 					destroy() {
@@ -149,9 +178,12 @@ before(async () => {
 		'virtual:learn-safety-focus-entry': `
 			import { flushSync, mount, tick, unmount } from 'svelte';
 			import '/src/app.css';
+			import safetyReport from '/src/lib/content/safetyReport.json';
 			import LearnPage from '/src/routes/learn/+page.svelte';
 			import LearnCategoryPage from '/src/routes/learn/category/[slug]/+page.svelte';
 			import SafePassingLawsPage from '/src/routes/learn/safe-passing-laws/+page.svelte';
+			import SaferCyclingReportPage from '/src/routes/learn/safer-cycling-better-messages/+page.svelte';
+			import RoadIdPage from '/src/routes/roadid/[code]/+page.svelte';
 			import DesignGallery from '/src/lib/components/safety-report/DesignGallery.svelte';
 			import EvidenceExplorer from '/src/lib/components/safety-report/EvidenceExplorer.svelte';
 
@@ -159,6 +191,8 @@ before(async () => {
 				'/learn': LearnPage,
 				'/learn/category/riding-basics': LearnCategoryPage,
 				'/learn/safe-passing-laws': SafePassingLawsPage,
+				'/learn/safer-cycling-better-messages': SaferCyclingReportPage,
+				'/roadid/TEST-01': RoadIdPage,
 				'/safety-report/design-gallery': DesignGallery,
 				'/safety-report/evidence-explorer': EvidenceExplorer
 			};
@@ -177,9 +211,13 @@ before(async () => {
 				window.scrollTo(0, 0);
 				window.history.replaceState(null, '', pathname);
 				globalThis.__ROUTE_HREF = new URL(pathname, window.location.origin).href;
-				globalThis.__PAGE_DATA = data ?? {};
+				const resolvedData =
+					pathname === '/learn/safer-cycling-better-messages' && !data
+						? { report: safetyReport }
+						: data;
+				globalThis.__PAGE_DATA = resolvedData ?? {};
 
-				const resolvedProps = componentProps ?? { data, form };
+				const resolvedProps = componentProps ?? { data: resolvedData, form };
 				activeInstance = mount(Component, {
 					target: appTarget,
 					props: resolvedProps
@@ -821,6 +859,249 @@ test('EvidenceExplorer restores focus to #evidence-outcome select when clicking 
 		assert.equal(active.id, 'evidence-outcome');
 		assert.equal(await outcomeSelect.inputValue(), 'All');
 	} finally {
+		await context.close();
+	}
+});
+
+test('Ride Tag Open Crash Response moves focus into the Crash Response panel while preserving tab-bar behavior', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/roadid/TEST-01',
+			data: {
+				code: 'TEST-01',
+				lookupStatus: 'unavailable',
+				user: null,
+				qrData: null,
+				turnstileEnabled: false
+			}
+		});
+
+		const openCrashBtn = page.getByRole('button', { name: 'Open Crash Response', exact: true });
+		await openCrashBtn.focus();
+		await openCrashBtn.click();
+
+		const active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after clicking Open Crash Response'
+		);
+		const insideCrashPanel = await page.evaluate(() => {
+			const el = document.activeElement;
+			if (!el) return false;
+			const tabpanel = el.closest('[role="tabpanel"]');
+			return Boolean(
+				tabpanel &&
+				!tabpanel.hasAttribute('hidden') &&
+				el.getAttribute('tabindex') === '-1' &&
+				(tabpanel.textContent || '').includes('Stay Safe Assess Injury')
+			);
+		});
+		assert.equal(
+			insideCrashPanel,
+			true,
+			'Focus should land on the tabindex="-1" container inside the visible Crash Response panel'
+		);
+
+		// Direct tab-bar click keeps focus on the clicked tab trigger
+		const responderTab = page.getByRole('tab', { name: 'Responder ID', exact: true });
+		await responderTab.click();
+		const activeAfterTabClick = await readActiveElementSummary(page);
+		assert.equal(activeAfterTabClick.isBody, false);
+		assert.equal(activeAfterTabClick.text, 'Responder ID');
+	} finally {
+		await context.close();
+	}
+});
+
+test('Safer Cycling report Open Campaign Kit and Templates focuses #panel-campaign while preserving tab navigation', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/learn/safer-cycling-better-messages'
+		});
+
+		const openKitBtn = page.locator('#panel-read button.secondary-mode-link', {
+			hasText: 'Open Campaign Kit and Templates'
+		});
+		await openKitBtn.focus();
+		await openKitBtn.click();
+
+		const active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after clicking Open Campaign Kit and Templates'
+		);
+		assert.equal(active.id, 'panel-campaign');
+
+		// Arrow-key tab navigation still focuses the destination tab button
+		const campaignTab = page.locator('#tab-campaign');
+		await campaignTab.focus();
+		await page.keyboard.press('ArrowRight');
+
+		const activeAfterArrow = await readActiveElementSummary(page);
+		assert.equal(activeAfterArrow.id, 'tab-evidence');
+
+		// Direct tab-bar click keeps focus on the clicked tab button
+		const readTab = page.locator('#tab-read');
+		await readTab.click();
+		const activeAfterClick = await readActiveElementSummary(page);
+		assert.equal(activeAfterClick.id, 'tab-read');
+	} finally {
+		await context.close();
+	}
+});
+
+test('Learn category subcategory delete restores focus on cancel, failure, success, and disabled toggle fallback', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/learn/category/riding-basics',
+			data: {
+				...buildLearnCategoryPageData(),
+				canEdit: true
+			}
+		});
+
+		const reorderBtn = page.getByRole('button', { name: 'Reorder content', exact: true });
+		await reorderBtn.click();
+
+		const deleteEmptyBtn = page.getByRole('button', {
+			name: 'Delete empty subcategory Group Etiquette',
+			exact: true
+		});
+		await deleteEmptyBtn.waitFor({ state: 'visible' });
+
+		// 1. Cancel / Escape restores focus to the original delete button
+		await deleteEmptyBtn.focus();
+		await deleteEmptyBtn.click();
+		const confirmDialog = page.locator('dialog.confirm-dialog[open]');
+		await confirmDialog.waitFor({ state: 'visible' });
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(
+			() => document.activeElement && !document.activeElement.closest('dialog')
+		);
+		let active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false, 'Focus should not drop to document.body on Escape');
+		assert.equal(active.ariaLabel, 'Delete empty subcategory Group Etiquette');
+
+		// 2. Failed deletion keeps reorder mode active and restores focus to the original delete button
+		await page.evaluate(() => {
+			/** @type {any} */ (globalThis).__ENHANCE_HANDLER = async () => ({
+				result: { type: 'failure', status: 400, data: { error: 'Subcategory is not empty.' } }
+			});
+		});
+		await deleteEmptyBtn.click();
+		await confirmDialog.waitFor({ state: 'visible' });
+		await confirmDialog.getByRole('button', { name: 'Delete subcategory', exact: true }).click();
+		await page.waitForFunction(
+			() =>
+				!document.querySelector('dialog.confirm-dialog[open]') &&
+				document.activeElement &&
+				!document.activeElement.closest('dialog')
+		);
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body when subcategory delete fails'
+		);
+		assert.equal(active.ariaLabel, 'Delete empty subcategory Group Etiquette');
+		assert.equal(
+			await deleteEmptyBtn.isVisible(),
+			true,
+			'Reorder mode should remain active when subcategory delete fails'
+		);
+
+		// 3. Successful deletion exits reorder mode and focuses the surviving Reorder content button
+		await page.evaluate(() => {
+			/** @type {any} */ (globalThis).__ENHANCE_HANDLER = async () => ({
+				result: { type: 'success', status: 200, data: { deleted: true } }
+			});
+		});
+		await deleteEmptyBtn.click();
+		await confirmDialog.waitFor({ state: 'visible' });
+		await confirmDialog.getByRole('button', { name: 'Delete subcategory', exact: true }).click();
+		await page.waitForFunction(
+			() =>
+				!document.querySelector('dialog.confirm-dialog[open]') &&
+				document.activeElement &&
+				!document.activeElement.closest('dialog')
+		);
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body when subcategory delete succeeds'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.text, 'Reorder content');
+
+		// 4. Successful deletion when Reorder content button is disabled falls back to category <h1>
+		await reorderBtn.click();
+		await deleteEmptyBtn.waitFor({ state: 'visible' });
+		await page.evaluate(() => {
+			/** @type {any} */ (globalThis).__ENHANCE_HANDLER = async () => ({
+				result: { type: 'success', status: 200, data: { deleted: true } },
+				onUpdate: async () => {
+					const searchEl = document.querySelector(
+						'input[aria-label="Search Riding Basics guides"]'
+					);
+					if (searchEl instanceof HTMLInputElement) {
+						searchEl.value = 'visibility';
+						searchEl.dispatchEvent(new Event('input', { bubbles: true }));
+					}
+				}
+			});
+		});
+		await deleteEmptyBtn.click();
+		await confirmDialog.waitFor({ state: 'visible' });
+		await confirmDialog.getByRole('button', { name: 'Delete subcategory', exact: true }).click();
+		await page.waitForFunction(
+			() =>
+				!document.querySelector('dialog.confirm-dialog[open]') &&
+				document.activeElement instanceof HTMLElement &&
+				!document.activeElement.closest('dialog') &&
+				document.activeElement !== document.body
+		);
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body when Reorder content button is disabled'
+		);
+		assert.equal(active.tagName, 'H1', `Expected H1 focus fallback, got ${JSON.stringify(active)}`);
+		assert.equal(active.text, 'Riding Basics');
+	} finally {
+		await page.evaluate(() => {
+			delete (/** @type {any} */ (globalThis).__ENHANCE_HANDLER);
+		});
 		await context.close();
 	}
 });
