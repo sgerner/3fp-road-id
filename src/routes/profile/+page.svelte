@@ -1621,6 +1621,7 @@
 		const isDigital = isDigitalRoadIdCode(code);
 		const removedIndex = linkedCodes.findIndex((item) => item.code === code);
 		let unlinked = false;
+		const entryFocusEl = document.activeElement;
 		unlinkingCode = code;
 		claimError = '';
 		claimSuccess = '';
@@ -1666,13 +1667,13 @@
 		}
 		await tick();
 		if (activeTab !== 'road-id') return;
+		// Leave focus alone if the user moved elsewhere while the request was pending.
+		if (document.activeElement !== document.body && document.activeElement !== entryFocusEl) return;
 		if (unlinked) {
 			if (linkedCodes.length > 0) {
 				const nextIndex = removedIndex >= 0 ? Math.min(removedIndex, linkedCodes.length - 1) : 0;
 				const nextCode = linkedCodes[nextIndex]?.code;
-				const targetBtn = nextCode
-					? (braceletUnlinkButtons.get(nextCode) ?? braceletCancelUnlinkButtons.get(nextCode))
-					: null;
+				const targetBtn = nextCode ? braceletUnlinkButtons.get(nextCode) : null;
 				if (targetBtn?.isConnected) {
 					targetBtn.focus({ preventScroll: true });
 					return;

@@ -359,13 +359,13 @@
 					candidate.getClientRects().length > 0
 			);
 			if (target instanceof HTMLElement) {
-				target.focus({ preventScroll: true });
+				target.focus();
 			} else if (
 				undoButtonEl instanceof HTMLElement &&
 				undoButtonEl.isConnected &&
 				!undoButtonEl.disabled
 			) {
-				undoButtonEl.focus({ preventScroll: true });
+				undoButtonEl.focus();
 			}
 		}
 	}

@@ -1696,7 +1696,36 @@ test('emergency ID inline bracelet unlink open, cancel, error, and confirm resto
 		assert.equal(active.tagName, 'BUTTON');
 		assert.equal(active.ariaLabel, 'Unlink digital QR code qr-abc123');
 
-		// 6. Confirm unlink final code (qr-abc123) -> focuses #claim-bracelet-code
+		// 6. A user who moves on while the DELETE is pending keeps their focus
+		serverCodes = [...serverCodes, { code: 'WRIST-303', created_at: '2026-01-04T00:00:00Z' }];
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/profile',
+			data: { ...buildProfileData(), linkedCodes: serverCodes }
+		});
+		await page.getByRole('tab', { name: /Emergency ID/i }).click();
+		let releaseDelete = () => {};
+		const deleteHeld = new Promise((resolveHeld) => {
+			releaseDelete = () => resolveHeld(undefined);
+		});
+		await page.route(
+			'**/api/v1/road-id-profile/codes/WRIST-303',
+			async (route) => {
+				await deleteHeld;
+				await route.fallback();
+			},
+			{ times: 1 }
+		);
+		await page.getByRole('button', { name: 'Unlink bracelet WRIST-303' }).click();
+		await page.getByRole('button', { name: 'Confirm Unlink', exact: true }).click();
+		await page.getByRole('tab', { name: /Emergency ID/i }).focus();
+		releaseDelete();
+		await page.getByRole('status').filter({ hasText: 'Bracelet WRIST-303 unlinked.' }).waitFor();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.match(active.text, /Emergency ID/i);
+
+		// 7. Confirm unlink final code (qr-abc123) -> focuses #claim-bracelet-code
 		const finalUnlink = page.getByRole('button', { name: 'Unlink digital QR code qr-abc123' });
 		await finalUnlink.click();
 		await page.getByRole('button', { name: 'Confirm Unlink', exact: true }).click();

@@ -1397,6 +1397,10 @@ test('Ride co-host removal, sponsorship cancellation, and profile photo removal 
 		assert.equal(scheduledLog[1].emailId, 'sched-1');
 		assert.equal(scheduledLog[1].subject, 'Bring gloves tomorrow');
 
+		// The sent card unmounts with its trigger, so focus moves to the surviving Add email button
+		await sendScheduledNowBtn.waitFor({ state: 'detached' });
+		await assertFocusedButtonText(page, 'Add email', 'scheduled broadcast success');
+
 		// =========================================================================
 		// 6. VOLUNTEER EVENT UNPUBLISH (src/routes/volunteer/[slug]/edit/+page.svelte)
 		// =========================================================================

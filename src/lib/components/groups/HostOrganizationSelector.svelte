@@ -251,6 +251,9 @@
 
 	async function restoreSearchInputFocus() {
 		await tick();
+		const active = document.activeElement;
+		// The user moved elsewhere while a slow claim was pending.
+		if (active && active !== document.body && !containerEl?.contains(active)) return;
 		if (
 			!searchInputEl ||
 			!searchInputEl.isConnected ||

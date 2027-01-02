@@ -325,7 +325,7 @@
 				removedIndex >= 0 ? Math.min(removedIndex, remainingRemovableIds.length - 1) : 0;
 			const targetBtn = emailRemoveButtonEls.get(remainingRemovableIds[nextIndex]);
 			if (targetBtn?.isConnected) {
-				targetBtn.focus({ preventScroll: true });
+				targetBtn.focus();
 				return;
 			}
 		}
@@ -334,7 +334,7 @@
 			? headerAddEmailButtonEl
 			: footerAddEmailButtonEl;
 		if (addEmailBtn?.isConnected) {
-			addEmailBtn.focus({ preventScroll: true });
+			addEmailBtn.focus();
 		}
 	}
 
@@ -573,6 +573,8 @@
 			return;
 		}
 		onCancelEmailComposition?.(key);
+		// The card and its send button unmount, so ConfirmDialog needs a surviving focus target.
+		broadcastConfirmReturnFocusEl = headerAddEmailButtonEl ?? footerAddEmailButtonEl;
 		onUpdateEmail(key, {
 			lastSentAt: sentAt || new Date().toISOString(),
 			aiPrompt: '',
@@ -666,11 +668,36 @@
 	}
 
 	const TARGET_STATUS_LABELS = [
-		{ value: 'approved', label: 'Approved' },
-		{ value: 'checked_in', label: 'Checked In' },
-		{ value: 'pending', label: 'Pending' },
-		{ value: 'waitlisted', label: 'Waitlisted' },
-		{ value: 'declined', label: 'Declined' }
+		{
+			value: 'approved',
+			label: 'Approved',
+			countKey: 'approved',
+			activeColor: 'bg-success-500 text-surface-950 border-success-500'
+		},
+		{
+			value: 'checked_in',
+			label: 'Checked In',
+			countKey: 'checkedIn',
+			activeColor: 'bg-primary-500 text-surface-950 border-primary-500'
+		},
+		{
+			value: 'pending',
+			label: 'Pending',
+			countKey: 'pending',
+			activeColor: 'bg-warning-500 text-surface-950 border-warning-500'
+		},
+		{
+			value: 'waitlisted',
+			label: 'Waitlisted',
+			countKey: 'waitlisted',
+			activeColor: 'bg-surface-300 text-surface-950 border-surface-300'
+		},
+		{
+			value: 'declined',
+			label: 'Declined',
+			countKey: 'declined',
+			activeColor: 'bg-error-500 text-surface-950 border-error-500'
+		}
 	];
 
 	/**
@@ -683,7 +710,6 @@
 	 *   audienceLabel: string;
 	 *   subject: string;
 	 *   overridesSchedule: boolean;
-	 *   thankYouCheckedInOnly: boolean;
 	 *   historyMsg: string;
 	 * }} PendingBroadcastSend
 	 */
@@ -878,7 +904,6 @@
 			audienceLabel,
 			subject: String(draft.subject || '').trim(),
 			overridesSchedule: !immediate && timingMode !== 'now',
-			thankYouCheckedInOnly,
 			historyMsg
 		};
 		broadcastConfirmOpen = true;
@@ -1458,7 +1483,7 @@
 						Target Statuses
 					</legend>
 					<div class="flex flex-wrap gap-2">
-						{#each [{ value: 'approved', label: 'Approved', count: volunteerCounts.approved || 0, activeColor: 'bg-success-500 text-surface-950 border-success-500' }, { value: 'checked_in', label: 'Checked In', count: volunteerCounts.checkedIn || 0, activeColor: 'bg-primary-500 text-surface-950 border-primary-500' }, { value: 'pending', label: 'Pending', count: volunteerCounts.pending || 0, activeColor: 'bg-warning-500 text-surface-950 border-warning-500' }, { value: 'waitlisted', label: 'Waitlisted', count: volunteerCounts.waitlisted || 0, activeColor: 'bg-surface-300 text-surface-950 border-surface-300' }, { value: 'declined', label: 'Declined', count: volunteerCounts.declined || 0, activeColor: 'bg-error-500 text-surface-950 border-error-500' }] as status (status.value)}
+						{#each TARGET_STATUS_LABELS as status (status.value)}
 							<label
 								class="has-[:focus-visible]:outline-surface-950 dark:has-[:focus-visible]:outline-primary-500 flex min-h-11 cursor-pointer items-center gap-1.5 border-2 px-3 py-1.5 text-xs font-black tracking-wide uppercase transition-colors select-none has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2
 								{targetStatuses.includes(status.value)
@@ -1478,7 +1503,7 @@
 										}
 									}}
 								/>
-								<span>{status.label} ({status.count})</span>
+								<span>{status.label} ({volunteerCounts[status.countKey] || 0})</span>
 							</label>
 						{/each}
 					</div>

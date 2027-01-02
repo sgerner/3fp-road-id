@@ -627,7 +627,9 @@ test('HostOrganizationSelector restores search input focus without opening the l
 		// 4. Claim & attach HTTP 200 success (volunteer editor inputId): focuses searchInputEl without opening listbox over banner
 		/** @type {{ status: number, body: Record<string, any> }} */
 		let nextClaimResponse = { status: 200, body: { ok: true } };
+		let claimHeld = Promise.resolve();
 		await page.route('**/api/groups/*/claim', async (route) => {
+			await claimHeld;
 			await route.fulfill({
 				status: nextClaimResponse.status,
 				contentType: 'application/json',
@@ -720,6 +722,18 @@ test('HostOrganizationSelector restores search input focus without opening the l
 			'volunteer-host-organization',
 			'Non-409 claim error must not shift focus away to the search input'
 		);
+
+		// A user who moves on during a slow claim keeps their focus
+		nextClaimResponse = { status: 200, body: { ok: true } };
+		let releaseClaim = () => {};
+		claimHeld = new Promise((resolveHeld) => {
+			releaseClaim = () => resolveHeld(undefined);
+		});
+		await claimBtn.click();
+		await page.locator('#before-selector-btn').focus();
+		releaseClaim();
+		await page.getByText(/You now manage Mesa Bike Collective/).waitFor({ state: 'visible' });
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'before-selector-btn');
 
 		// 7. Disabled / empty directory guardrail: no runtime error when searchInputEl cannot receive focus
 		await page.evaluate(

@@ -120,7 +120,7 @@
 			const nextIndex = removedIndex >= 0 ? Math.min(removedIndex, remainingIds.length - 1) : 0;
 			const targetBtn = questionRemoveButtonEls.get(remainingIds[nextIndex]);
 			if (targetBtn?.isConnected) {
-				targetBtn.focus({ preventScroll: true });
+				targetBtn.focus();
 				return;
 			}
 		}
@@ -129,7 +129,7 @@
 			? headerAddQuestionButtonEl
 			: footerAddQuestionButtonEl;
 		if (addQuestionBtn?.isConnected) {
-			addQuestionBtn.focus({ preventScroll: true });
+			addQuestionBtn.focus();
 		}
 	}
 
@@ -158,14 +158,14 @@
 			const nextIndex = removedIndex >= 0 ? Math.min(removedIndex, remainingOptions.length - 1) : 0;
 			const targetBtn = optionRemoveButtonEls.get(`${questionKey}:${remainingOptions[nextIndex]}`);
 			if (targetBtn?.isConnected) {
-				targetBtn.focus({ preventScroll: true });
+				targetBtn.focus();
 				return;
 			}
 		}
 
 		const draftInput = optionDraftInputEls.get(questionKey);
 		if (draftInput?.isConnected) {
-			draftInput.focus({ preventScroll: true });
+			draftInput.focus();
 		}
 	}
 </script>

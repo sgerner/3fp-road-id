@@ -103,13 +103,13 @@
 			const nextIndex = removedIndex >= 0 ? Math.min(removedIndex, remainingIds.length - 1) : 0;
 			const targetBtn = roleRemoveButtonEls.get(remainingIds[nextIndex]);
 			if (targetBtn?.isConnected) {
-				targetBtn.focus({ preventScroll: true });
+				targetBtn.focus();
 				return;
 			}
 		}
 
 		if (addRoleButtonEl?.isConnected) {
-			addRoleButtonEl.focus({ preventScroll: true });
+			addRoleButtonEl.focus();
 		}
 	}
 
@@ -148,14 +148,14 @@
 				`${opportunityKey}:${remainingShiftIds[nextIndex]}`
 			);
 			if (targetBtn?.isConnected) {
-				targetBtn.focus({ preventScroll: true });
+				targetBtn.focus();
 				return;
 			}
 		}
 
 		const addShiftBtn = addShiftButtonEls.get(opportunityKey);
 		if (addShiftBtn?.isConnected) {
-			addShiftBtn.focus({ preventScroll: true });
+			addShiftBtn.focus();
 		}
 	}
 </script>

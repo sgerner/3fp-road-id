@@ -1478,6 +1478,8 @@
 				await update();
 				await tick();
 				deleteTriggerEl = resolvePostDeleteFocusTarget();
+				// ConfirmDialog restores focus without scrolling, so bring the target into view here.
+				deleteTriggerEl?.scrollIntoView({ block: 'nearest' });
 			} finally {
 				resolvePending?.();
 			}

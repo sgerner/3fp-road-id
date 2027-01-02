@@ -153,7 +153,10 @@
 
 	const hasActiveQuery = $derived(Boolean(searchQuery.trim() || serverQuery));
 
-	async function clearSearch() {
+	/** @param {MouseEvent} event */
+	async function clearSearch(event) {
+		// Modified clicks open the reset link in a new tab; this page keeps its search.
+		if (event.ctrlKey || event.metaKey || event.shiftKey) return;
 		searchQuery = '';
 		await tick();
 		searchInputEl?.focus();
