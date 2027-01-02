@@ -210,6 +210,87 @@ before(async () => {
 				{/snippet}
 			</ManageFilterToolbar>
 		`,
+		'virtual:roles-step-wrapper.svelte': `
+			<script>
+				import RolesStep from '/src/lib/components/volunteer/RolesStep.svelte';
+
+				let { initialOpportunities = [], blockRemoveOpportunityId = null } = $props();
+				let opportunities = $state(structuredClone(initialOpportunities));
+
+				function onRemoveOpportunity(id) {
+					if (blockRemoveOpportunityId && String(id) === String(blockRemoveOpportunityId)) {
+						return;
+					}
+					opportunities = opportunities.filter((op) => op.id !== id);
+				}
+
+				function onRemoveShift(opportunityId, shiftId) {
+					opportunities = opportunities.map((op) =>
+						op.id === opportunityId
+							? { ...op, shifts: (op.shifts ?? []).filter((shift) => shift.id !== shiftId) }
+							: op
+					);
+				}
+			</script>
+
+			<RolesStep
+				{opportunities}
+				opportunityTypeOptions={[{ value: 'coordination', label: 'Coordination' }]}
+				{onRemoveOpportunity}
+				{onRemoveShift}
+			/>
+		`,
+		'virtual:signup-questions-wrapper.svelte': `
+			<script>
+				import SignupQuestionsSection from '/src/lib/components/volunteer/SignupQuestionsSection.svelte';
+
+				let { initialQuestions = [], showHeader = false } = $props();
+				let customQuestions = $state(structuredClone(initialQuestions));
+
+				function onRemoveQuestion(id) {
+					customQuestions = customQuestions.filter((q) => q.id !== id);
+				}
+
+				function onUpdateQuestion(id, patch) {
+					customQuestions = customQuestions.map((q) => (q.id === id ? { ...q, ...patch } : q));
+				}
+			</script>
+
+			<SignupQuestionsSection
+				{customQuestions}
+				{showHeader}
+				opportunities={[{ id: 'opp-1', title: 'Course Marshal' }]}
+				fieldTypeOptions={['text', 'select', 'multiselect', 'checkbox']}
+				{onRemoveQuestion}
+				{onUpdateQuestion}
+			/>
+		`,
+		'virtual:communications-step-wrapper.svelte': `
+			<script>
+				import CommunicationsStep from '/src/lib/components/volunteer/CommunicationsStep.svelte';
+
+				let { initialEmails = [], showSectionHeaders = true } = $props();
+				let eventEmails = $state(structuredClone(initialEmails));
+
+				function onRemoveEmail(id) {
+					eventEmails = eventEmails.filter((email) => email.id !== id);
+				}
+			</script>
+
+			<CommunicationsStep
+				{eventEmails}
+				{showSectionHeaders}
+				showCustomQuestionsSection={false}
+				showScheduledEmailsSection={true}
+				showImmediateEmailOption={false}
+				showHostNotifications={false}
+				showSentHistory={false}
+				manageBeforeUnload={false}
+				eventDetails={{ title: 'Spring Bike Valet' }}
+				emailTypeOptions={['reminder', 'thank_you', 'follow_up']}
+				{onRemoveEmail}
+			/>
+		`,
 		'virtual:volunteer-profile-focus-entry': `
 			import { flushSync, mount, tick, unmount } from 'svelte';
 			import '/src/app.css';
@@ -218,13 +299,19 @@ before(async () => {
 			import ProfilePage from '/src/routes/profile/+page.svelte';
 			import SignupManagementWrapper from 'virtual:signup-management-wrapper.svelte';
 			import ToolbarSelectOnlyWrapper from 'virtual:toolbar-select-only-wrapper.svelte';
+			import RolesStepWrapper from 'virtual:roles-step-wrapper.svelte';
+			import SignupQuestionsWrapper from 'virtual:signup-questions-wrapper.svelte';
+			import CommunicationsStepWrapper from 'virtual:communications-step-wrapper.svelte';
 
 			const ROUTES = {
 				'/volunteer/groups': VolunteerGroupsPage,
 				'/volunteer/spring-bike-valet': VolunteerEventDetailPage,
 				'/profile': ProfilePage,
 				'/__test/signup-management': SignupManagementWrapper,
-				'/__test/toolbar-select-only': ToolbarSelectOnlyWrapper
+				'/__test/toolbar-select-only': ToolbarSelectOnlyWrapper,
+				'/__test/roles-step': RolesStepWrapper,
+				'/__test/signup-questions': SignupQuestionsWrapper,
+				'/__test/communications-step': CommunicationsStepWrapper
 			};
 
 			let activeInstance = null;
@@ -373,6 +460,10 @@ async function readActiveElementSummary(page) {
 			id: el?.id ?? '',
 			ariaLabel: el?.getAttribute('aria-label') ?? null,
 			shiftRemoveId: el?.getAttribute('data-selected-shift-remove') ?? null,
+			closestEmailCardId: el?.closest?.('[id^="email-card-"]')?.id ?? '',
+			closestShiftStartId: el?.closest?.('.card')?.querySelector?.('input[id^="start-"]')?.id ?? '',
+			closestQuestionHeadingId:
+				el?.closest?.('.card')?.querySelector?.('h3[id^="question-heading-"]')?.id ?? '',
 			text: (el?.textContent ?? '').replace(/\s+/g, ' ').trim(),
 			isBody: el === document.body
 		};
@@ -885,6 +976,455 @@ test('profile custom interest chip removal restores focus to adjacent chip or cu
 		);
 		assert.equal(active.tagName, 'INPUT');
 		assert.equal(active.ariaLabel, 'Custom interest');
+	} finally {
+		await context.close();
+	}
+});
+
+test('RolesStep restores focus on shift and role removals across non-empty and empty states', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+
+		const initialOpportunities = [
+			{
+				id: 'opp-1',
+				title: 'Corral Greeter',
+				opportunityType: 'coordination',
+				description: '',
+				shifts: [
+					{ id: 'shift-1', startsAt: '', endsAt: '', capacity: '', notes: '' },
+					{ id: 'shift-2', startsAt: '', endsAt: '', capacity: '', notes: '' },
+					{ id: 'shift-3', startsAt: '', endsAt: '', capacity: '', notes: '' }
+				]
+			},
+			{
+				id: 'opp-2',
+				title: 'Route Marshal',
+				opportunityType: 'coordination',
+				description: '',
+				shifts: []
+			},
+			{
+				id: 'opp-3',
+				title: 'Sweep Rider',
+				opportunityType: 'coordination',
+				description: '',
+				shifts: []
+			}
+		];
+
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/__test/roles-step',
+			componentProps: { initialOpportunities }
+		});
+
+		// 1. Removing first shift (shift-1) focuses next surviving shift (shift-2)
+		const removeShift1 = page
+			.locator('.card', { has: page.locator('#start-shift-1') })
+			.getByRole('button', { name: 'Remove shift', exact: true });
+		await removeShift1.focus();
+		await removeShift1.click();
+
+		let active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing shift-1'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Remove shift');
+		assert.equal(active.closestShiftStartId, 'start-shift-2');
+
+		// 2. Removing last shift (shift-3) focuses previous surviving shift (shift-2)
+		const removeShift3 = page
+			.locator('.card', { has: page.locator('#start-shift-3') })
+			.getByRole('button', { name: 'Remove shift', exact: true });
+		await removeShift3.focus();
+		await removeShift3.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing shift-3'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Remove shift');
+		assert.equal(active.closestShiftStartId, 'start-shift-2');
+
+		// 3. Removing final shift (shift-2) focuses "Add another shift"
+		const removeShift2 = page
+			.locator('.card', { has: page.locator('#start-shift-2') })
+			.getByRole('button', { name: 'Remove shift', exact: true });
+		await removeShift2.focus();
+		await removeShift2.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing final shift'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.text, 'Add another shift');
+
+		// 4. Removing first role (Corral Greeter) focuses next surviving role (Route Marshal)
+		const removeRole1 = page.getByRole('button', {
+			name: 'Remove role Corral Greeter',
+			exact: true
+		});
+		await removeRole1.focus();
+		await removeRole1.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing role 1'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Remove role Route Marshal');
+
+		// 5. Removing last role (Sweep Rider) focuses previous surviving role (Route Marshal)
+		const removeRole3 = page.getByRole('button', { name: 'Remove role Sweep Rider', exact: true });
+		await removeRole3.focus();
+		await removeRole3.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing last role'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Remove role Route Marshal');
+
+		// 6. Removing final role (Route Marshal) focuses "Add role"
+		const removeRole2 = page.getByRole('button', {
+			name: 'Remove role Route Marshal',
+			exact: true
+		});
+		await removeRole2.focus();
+		await removeRole2.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing final role'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.text, 'Add role');
+
+		// 7. When parent does not remove the role, skip focus transfer
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/__test/roles-step',
+			componentProps: { initialOpportunities, blockRemoveOpportunityId: 'opp-1' }
+		});
+		const blockedRemoveRole1 = page.getByRole('button', {
+			name: 'Remove role Corral Greeter',
+			exact: true
+		});
+		await blockedRemoveRole1.focus();
+		await blockedRemoveRole1.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.ariaLabel, 'Remove role Corral Greeter');
+	} finally {
+		await context.close();
+	}
+});
+
+test('SignupQuestionsSection restores focus on option chip and question removals across header/footer modes', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+
+		const initialQuestions = [
+			{
+				id: 'q-1',
+				label: 'T-shirt size',
+				fieldType: 'select',
+				isRequired: false,
+				helpText: '',
+				optionsRaw: 'Small\nMedium\nLarge',
+				optionDraft: '',
+				opportunityId: ''
+			},
+			{
+				id: 'q-2',
+				label: 'Emergency contact',
+				fieldType: 'text',
+				isRequired: false,
+				helpText: '',
+				optionsRaw: '',
+				optionDraft: '',
+				opportunityId: ''
+			},
+			{
+				id: 'q-3',
+				label: 'Dietary notes',
+				fieldType: 'text',
+				isRequired: false,
+				helpText: '',
+				optionsRaw: '',
+				optionDraft: '',
+				opportunityId: ''
+			}
+		];
+
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/__test/signup-questions',
+			componentProps: { initialQuestions, showHeader: false }
+		});
+
+		// 1. Removing first option chip (Small) focuses next option chip (Medium)
+		const removeSmall = page.getByRole('button', { name: 'Remove option Small', exact: true });
+		await removeSmall.focus();
+		await removeSmall.click();
+
+		let active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing Small'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Remove option Medium');
+
+		// 2. Removing last option chip (Large) focuses previous option chip (Medium)
+		const removeLarge = page.getByRole('button', { name: 'Remove option Large', exact: true });
+		await removeLarge.focus();
+		await removeLarge.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing Large'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Remove option Medium');
+
+		// 3. Removing final option chip (Medium) focuses #question-option-draft-q-1
+		const removeMedium = page.getByRole('button', { name: 'Remove option Medium', exact: true });
+		await removeMedium.focus();
+		await removeMedium.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing final option'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.id, 'question-option-draft-q-1');
+
+		// 4. Removing first question (q-1) focuses next surviving question (q-2)
+		const removeQ1 = page
+			.locator('.card', { has: page.locator('#question-heading-q-1') })
+			.getByRole('button', { name: /Remove question/i });
+		await removeQ1.focus();
+		await removeQ1.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false, 'Focus should not drop to document.body after removing q-1');
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.closestQuestionHeadingId, 'question-heading-q-2');
+
+		// 5. Removing last question (q-3) focuses previous surviving question (q-2)
+		const removeQ3 = page
+			.locator('.card', { has: page.locator('#question-heading-q-3') })
+			.getByRole('button', { name: /Remove question/i });
+		await removeQ3.focus();
+		await removeQ3.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false, 'Focus should not drop to document.body after removing q-3');
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.closestQuestionHeadingId, 'question-heading-q-2');
+
+		// 6. Removing final question (q-2) with showHeader=false focuses footer "Add question"
+		const removeQ2 = page
+			.locator('.card', { has: page.locator('#question-heading-q-2') })
+			.getByRole('button', { name: /Remove question/i });
+		await removeQ2.focus();
+		await removeQ2.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing final question'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.text, 'Add question');
+
+		// 7. Removing final question with showHeader=true focuses header "Add question"
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/__test/signup-questions',
+			componentProps: { initialQuestions: [initialQuestions[1]], showHeader: true }
+		});
+		const removeOnlyQ = page
+			.locator('.card', { has: page.locator('#question-heading-q-2') })
+			.getByRole('button', { name: /Remove question/i });
+		await removeOnlyQ.focus();
+		await removeOnlyQ.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing final question with showHeader=true'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.text, 'Add question');
+	} finally {
+		await context.close();
+	}
+});
+
+test('CommunicationsStep restores focus on scheduled email removals including sent-card edge cases', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+
+		const initialEmails = [
+			{
+				id: 'email-1',
+				emailType: 'reminder',
+				sendOffsetMinutes: 1440,
+				subject: 'Day before reminder',
+				body: 'See you tomorrow.',
+				requireConfirmation: false,
+				lastSentAt: null
+			},
+			{
+				id: 'email-sent',
+				emailType: 'reminder',
+				sendOffsetMinutes: 720,
+				subject: 'Already sent reminder',
+				body: 'Already sent.',
+				requireConfirmation: false,
+				lastSentAt: '2026-01-01T12:00:00.000Z'
+			},
+			{
+				id: 'email-2',
+				emailType: 'reminder',
+				sendOffsetMinutes: 240,
+				subject: 'Morning reminder',
+				body: 'Doors open soon.',
+				requireConfirmation: false,
+				lastSentAt: null
+			},
+			{
+				id: 'email-3',
+				emailType: 'thank_you',
+				sendOffsetMinutes: -720,
+				subject: 'Thanks for volunteering',
+				body: 'Thank you!',
+				requireConfirmation: false,
+				lastSentAt: null
+			}
+		];
+
+		// With showSectionHeaders=true
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/__test/communications-step',
+			componentProps: { initialEmails, showSectionHeaders: true }
+		});
+
+		// 1. Removing email-1 skips email-sent (no Remove button) and focuses email-2 Remove button
+		const removeEmail1 = page
+			.locator('#email-card-email-1')
+			.getByRole('button', { name: 'Remove', exact: true });
+		await removeEmail1.focus();
+		await removeEmail1.click();
+
+		let active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing email-1'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.text, 'Remove');
+		assert.equal(active.closestEmailCardId, 'email-card-email-2');
+
+		// 2. Removing last unsent email (email-3) focuses previous removable email (email-2)
+		const removeEmail3 = page
+			.locator('#email-card-email-3')
+			.getByRole('button', { name: 'Remove', exact: true });
+		await removeEmail3.focus();
+		await removeEmail3.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing email-3'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.text, 'Remove');
+		assert.equal(active.closestEmailCardId, 'email-card-email-2');
+
+		// 3. Removing final removable email (email-2) while email-sent remains focuses header "Add email"
+		const removeEmail2 = page
+			.locator('#email-card-email-2')
+			.getByRole('button', { name: 'Remove', exact: true });
+		await removeEmail2.focus();
+		await removeEmail2.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing final removable email'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.text, 'Add email');
+
+		// 4. With showSectionHeaders=false, removing final email focuses footer "Add scheduled email"
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/__test/communications-step',
+			componentProps: { initialEmails: [initialEmails[0]], showSectionHeaders: false }
+		});
+		const removeOnlyEmail = page
+			.locator('#email-card-email-1')
+			.getByRole('button', { name: 'Remove', exact: true });
+		await removeOnlyEmail.focus();
+		await removeOnlyEmail.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after removing final email with showSectionHeaders=false'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.text, 'Add scheduled email');
 	} finally {
 		await context.close();
 	}
