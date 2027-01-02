@@ -155,6 +155,8 @@ before(async () => {
 			import RideEditor from '/src/lib/components/ride/RideEditor.svelte';
 			import HostOrganizationSelector from '/src/lib/components/groups/HostOrganizationSelector.svelte';
 			import ProfilePage from '/src/routes/profile/+page.svelte';
+			import CommunicationsStep from '/src/lib/components/volunteer/CommunicationsStep.svelte';
+			import VolunteerEditPage from '/src/routes/volunteer/[slug]/edit/+page.svelte';
 
 			let activeInstance = null;
 			let reactiveProps = null;
@@ -168,6 +170,15 @@ before(async () => {
 			globalThis.__RESOLVE_DEFERRED_POST = null;
 			globalThis.__NEXT_POST_ERROR = '';
 			globalThis.__NEXT_POST_DATA = null;
+			globalThis.__PUT_LOG = [];
+			globalThis.__DEFER_NEXT_PUT = false;
+			globalThis.__RESOLVE_DEFERRED_PUT = null;
+			globalThis.__NEXT_PUT_ERROR = '';
+			globalThis.__BROADCAST_LOG = [];
+			globalThis.__DEFER_NEXT_BROADCAST = false;
+			globalThis.__RESOLVE_DEFERRED_BROADCAST = null;
+			globalThis.__NEXT_BROADCAST_ERROR = '';
+			globalThis.__NEXT_BROADCAST_RESULT = null;
 
 			const originalFetch = window.fetch.bind(window);
 			window.fetch = async (input, init = {}) => {
@@ -233,6 +244,42 @@ before(async () => {
 						headers: { 'content-type': 'application/json' }
 					});
 				}
+				if (method === 'PUT') {
+					let parsedBody = null;
+					if (typeof init?.body === 'string' && init.body) {
+						try {
+							parsedBody = JSON.parse(init.body);
+						} catch {
+							parsedBody = init.body;
+						}
+					}
+					globalThis.__PUT_LOG.push({ url, method, body: parsedBody });
+					if (globalThis.__DEFER_NEXT_PUT) {
+						globalThis.__DEFER_NEXT_PUT = false;
+						await new Promise((resolve) => {
+							globalThis.__RESOLVE_DEFERRED_PUT = resolve;
+						});
+					}
+					if (globalThis.__NEXT_PUT_ERROR) {
+						const errMsg = globalThis.__NEXT_PUT_ERROR;
+						globalThis.__NEXT_PUT_ERROR = '';
+						return new Response(JSON.stringify({ error: errMsg }), {
+							status: 500,
+							headers: { 'content-type': 'application/json' }
+						});
+					}
+					const recordId = url.split('?')[0].split('/').filter(Boolean).pop() || 'record-1';
+					return new Response(
+						JSON.stringify({
+							id: recordId,
+							...(parsedBody && typeof parsedBody === 'object' ? parsedBody : {})
+						}),
+						{
+							status: 200,
+							headers: { 'content-type': 'application/json' }
+						}
+					);
+				}
 				if (url.startsWith('/api/')) {
 					return new Response(JSON.stringify({ ok: true, data: [] }), {
 						status: 200,
@@ -256,6 +303,15 @@ before(async () => {
 				globalThis.__RESOLVE_DEFERRED_POST = null;
 				globalThis.__NEXT_POST_ERROR = '';
 				globalThis.__NEXT_POST_DATA = null;
+				globalThis.__PUT_LOG = [];
+				globalThis.__DEFER_NEXT_PUT = false;
+				globalThis.__RESOLVE_DEFERRED_PUT = null;
+				globalThis.__NEXT_PUT_ERROR = '';
+				globalThis.__BROADCAST_LOG = [];
+				globalThis.__DEFER_NEXT_BROADCAST = false;
+				globalThis.__RESOLVE_DEFERRED_BROADCAST = null;
+				globalThis.__NEXT_BROADCAST_ERROR = '';
+				globalThis.__NEXT_BROADCAST_RESULT = null;
 				window.history.replaceState({}, '', pathname);
 				globalThis.__ROUTE_HREF = window.location.href;
 				globalThis.__notifyRouteChange?.();
@@ -310,6 +366,63 @@ before(async () => {
 				reactiveProps = nextProps;
 				flushSync(() => {
 					activeInstance = mount(ProfilePage, {
+						target: appTarget,
+						props: nextProps
+					});
+				});
+				await settle();
+			};
+
+			globalThis.__mountCommunicationsStep = async (props) => {
+				const appTarget = await resetTarget('/volunteer/canal-cleanup/manage');
+				const wrapper = document.createElement('div');
+				wrapper.className = 'mx-auto max-w-4xl p-6';
+				appTarget.appendChild(wrapper);
+				const nextProps = $state({
+					...props,
+					onUpdateEmail: (id, patch) => {
+						nextProps.eventEmails = (nextProps.eventEmails || []).map((item) =>
+							item.id === id ? { ...item, ...patch } : item
+						);
+					},
+					onSendImmediateEmail: async (payload) => {
+						globalThis.__BROADCAST_LOG.push(payload);
+						if (globalThis.__DEFER_NEXT_BROADCAST) {
+							globalThis.__DEFER_NEXT_BROADCAST = false;
+							await new Promise((resolve) => {
+								globalThis.__RESOLVE_DEFERRED_BROADCAST = resolve;
+							});
+						}
+						if (globalThis.__NEXT_BROADCAST_ERROR) {
+							const errMsg = globalThis.__NEXT_BROADCAST_ERROR;
+							globalThis.__NEXT_BROADCAST_ERROR = '';
+							throw new Error(errMsg);
+						}
+						const result = globalThis.__NEXT_BROADCAST_RESULT ?? {
+							sentCount: 2,
+							lastSentAt: '2026-12-28T16:00:00Z'
+						};
+						globalThis.__NEXT_BROADCAST_RESULT = null;
+						return result;
+					}
+				});
+				reactiveProps = nextProps;
+				flushSync(() => {
+					activeInstance = mount(CommunicationsStep, {
+						target: wrapper,
+						props: nextProps
+					});
+				});
+				await settle();
+			};
+
+			globalThis.__mountVolunteerEditPage = async (data) => {
+				const appTarget = await resetTarget('/volunteer/canal-cleanup/edit');
+				globalThis.__PAGE_DATA = data;
+				const nextProps = $state({ data });
+				reactiveProps = nextProps;
+				flushSync(() => {
+					activeInstance = mount(VolunteerEditPage, {
 						target: appTarget,
 						props: nextProps
 					});
@@ -459,6 +572,27 @@ async function getPostLog(page) {
 			/** @type {Array<{ url: string; method: string; body: any }>} */ (
 				Reflect.get(globalThis, '__POST_LOG')
 			)
+	);
+}
+
+/**
+ * @param {import('playwright').Page} page
+ */
+async function getPutLog(page) {
+	return page.evaluate(
+		() =>
+			/** @type {Array<{ url: string; method: string; body: any }>} */ (
+				Reflect.get(globalThis, '__PUT_LOG')
+			)
+	);
+}
+
+/**
+ * @param {import('playwright').Page} page
+ */
+async function getBroadcastLog(page) {
+	return page.evaluate(
+		() => /** @type {Array<Record<string, any>>} */ (Reflect.get(globalThis, '__BROADCAST_LOG'))
 	);
 }
 
@@ -1092,6 +1226,355 @@ test('Ride co-host removal, sponsorship cancellation, and profile photo removal 
 		assert.equal(await emailStatus.count(), 0, 'Previous success status should clear before retry');
 		assert.equal(await subjectInput.inputValue(), 'Weather alert');
 		assert.equal(await messageInput.inputValue(), 'Bring rain shells.');
+
+		// =========================================================================
+		// 5. VOLUNTEER BROADCAST EMAILS (CommunicationsStep.svelte)
+		// =========================================================================
+		await page.evaluate(async () => {
+			const mountCommunicationsStep = Reflect.get(globalThis, '__mountCommunicationsStep');
+			await mountCommunicationsStep({
+				showCustomQuestionsSection: false,
+				showScheduledEmailsSection: true,
+				showImmediateEmailOption: true,
+				showSectionHeaders: true,
+				manageBeforeUnload: false,
+				eventDetails: {
+					title: 'Canal Path Cleanup',
+					eventStart: '2026-12-30T15:00:00Z',
+					timezone: 'America/Phoenix'
+				},
+				volunteerCounts: {
+					total: 4,
+					approved: 2,
+					pending: 1,
+					waitlisted: 1,
+					checkedIn: 0,
+					declined: 0
+				},
+				emailTypeOptions: ['reminder', 'thankyou', 'custom'],
+				eventEmails: [
+					{
+						id: 'sched-1',
+						emailType: 'reminder',
+						sendOffsetMinutes: 1440,
+						subject: 'Bring gloves tomorrow',
+						body: 'Meet at the canal trailhead at 8am.',
+						requireConfirmation: false
+					}
+				]
+			});
+		});
+
+		const immediateSubjectInput = page.locator('#immediate-email-subject');
+		const immediateBodyInput = page.locator('#immediate-email-body');
+		const sendImmediateBtn = page.getByRole('button', { name: 'Send email now' });
+		await sendImmediateBtn.waitFor();
+
+		// Invalid draft (missing subject) -> inline error, no ConfirmDialog, no delivery
+		await sendImmediateBtn.click();
+		await page.locator('[role="alert"]').first().waitFor({ state: 'visible' });
+		assert.match(
+			(await page.locator('[role="alert"]').first().textContent()) || '',
+			/Subject is required/i
+		);
+		assert.equal(await confirmDialog.count(), 0, 'Missing subject must not open ConfirmDialog');
+		assert.equal((await getBroadcastLog(page)).length, 0);
+
+		// Invalid draft (missing body) -> inline error, no ConfirmDialog, no delivery
+		await immediateSubjectInput.fill('Parking lot update');
+		await sendImmediateBtn.click();
+		assert.match(
+			(await page.locator('[role="alert"]').first().textContent()) || '',
+			/Body is required/i
+		);
+		assert.equal(await confirmDialog.count(), 0, 'Missing body must not open ConfirmDialog');
+		assert.equal((await getBroadcastLog(page)).length, 0);
+
+		// Valid immediate broadcast (Approved + Pending = 3 volunteers) -> opens ConfirmDialog
+		await page.locator('label', { hasText: 'Pending (1)' }).click();
+		await immediateBodyInput.fill('Park in the west lot near the bridge.');
+		await sendImmediateBtn.click();
+		await confirmDialog.waitFor();
+		assert.equal(
+			(await getBroadcastLog(page)).length,
+			0,
+			'Opening broadcast ConfirmDialog must not send email'
+		);
+		await assertFocusedButtonText(page, 'Cancel', 'volunteer broadcast confirm');
+
+		const broadcastDialogText = (await confirmDialog.textContent()) || '';
+		assert.match(broadcastDialogText, /Send volunteer email now\?/);
+		assert.match(broadcastDialogText, /3 volunteers/);
+		assert.match(broadcastDialogText, /Approved, Pending/);
+		assert.match(broadcastDialogText, /Parking lot update/);
+		assert.match(broadcastDialogText, /cannot be unsent/i);
+
+		if (saveScreenshots) {
+			await page.screenshot({ path: '/tmp/confirm-volunteer-broadcast.png' });
+		}
+
+		// Dismiss via Cancel -> zero sends, focus restored to Send email now
+		await confirmDialog.locator('button', { hasText: 'Cancel' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal((await getBroadcastLog(page)).length, 0);
+		await assertFocusedButtonText(page, 'Send email now', 'volunteer broadcast cancel');
+
+		// Dismiss via Escape -> zero sends
+		await sendImmediateBtn.click();
+		await confirmDialog.waitFor();
+		await page.keyboard.press('Escape');
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal((await getBroadcastLog(page)).length, 0);
+
+		// Confirm with deferred send -> busy guards block Escape/backdrop, then delivers once
+		await page.evaluate(() => {
+			Reflect.set(globalThis, '__DEFER_NEXT_BROADCAST', true);
+			Reflect.set(globalThis, '__NEXT_BROADCAST_RESULT', {
+				sentCount: 3,
+				lastSentAt: '2026-12-28T16:15:00Z'
+			});
+		});
+		await sendImmediateBtn.click();
+		await confirmDialog.waitFor();
+		await confirmDialog.locator('button', { hasText: 'Send email' }).click();
+
+		const broadcastBusyBtn = confirmDialog.locator('button[aria-busy="true"]');
+		await broadcastBusyBtn.waitFor();
+		assert.equal(await broadcastBusyBtn.isDisabled(), true);
+		assert.match((await broadcastBusyBtn.textContent()) || '', /Sending…/);
+		assert.equal(await confirmDialog.locator('button', { hasText: 'Cancel' }).isDisabled(), true);
+
+		await page.keyboard.press('Escape');
+		await page.mouse.click(8, 8);
+		assert.equal(
+			await confirmDialog.count(),
+			1,
+			'Broadcast ConfirmDialog must stay open while send is in flight'
+		);
+
+		await page.evaluate(() => {
+			const resolveBroadcast = Reflect.get(globalThis, '__RESOLVE_DEFERRED_BROADCAST');
+			resolveBroadcast?.();
+		});
+		await confirmDialog.waitFor({ state: 'hidden' });
+
+		const immediateLog = await getBroadcastLog(page);
+		assert.equal(immediateLog.length, 1);
+		assert.equal(immediateLog[0].subject, 'Parking lot update');
+		assert.deepEqual(immediateLog[0].targetStatuses, ['approved', 'pending']);
+
+		// Scheduled email "Send immediately" -> opens ConfirmDialog noting schedule override
+		const sendScheduledNowBtn = page.getByRole('button', { name: 'Send immediately' });
+		await sendScheduledNowBtn.waitFor();
+		await sendScheduledNowBtn.click();
+		await confirmDialog.waitFor();
+		assert.equal(
+			(await getBroadcastLog(page)).length,
+			1,
+			'Clicking Send immediately must not send before confirm'
+		);
+
+		const scheduledDialogText = (await confirmDialog.textContent()) || '';
+		assert.match(scheduledDialogText, /Send scheduled email immediately\?/);
+		assert.match(scheduledDialogText, /2 approved volunteers/);
+		assert.match(scheduledDialogText, /Approved volunteers/);
+		assert.match(scheduledDialogText, /Bring gloves tomorrow/);
+		assert.match(scheduledDialogText, /overrides the scheduled send time/i);
+
+		// Cancel via Escape -> no additional send
+		await page.keyboard.press('Escape');
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal((await getBroadcastLog(page)).length, 1);
+
+		// Confirm -> delivers scheduled email once
+		await sendScheduledNowBtn.click();
+		await confirmDialog.waitFor();
+		await confirmDialog.locator('button', { hasText: 'Send immediately' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+
+		const scheduledLog = await getBroadcastLog(page);
+		assert.equal(scheduledLog.length, 2);
+		assert.equal(scheduledLog[1].emailId, 'sched-1');
+		assert.equal(scheduledLog[1].subject, 'Bring gloves tomorrow');
+
+		// =========================================================================
+		// 6. VOLUNTEER EVENT UNPUBLISH (src/routes/volunteer/[slug]/edit/+page.svelte)
+		// =========================================================================
+		const baseVolunteerEditData = {
+			currentUser: { id: 'host-1', email: 'host@example.com' },
+			eventTypes: [{ slug: 'cleanup', event_type: 'Cleanup', description: 'Trail cleanup' }],
+			hostGroups: [],
+			activeSponsorshipRequest: null,
+			event: {
+				id: 'evt-1',
+				slug: 'canal-cleanup',
+				title: 'Canal Path Cleanup',
+				status: 'published',
+				event_type_slug: 'cleanup',
+				event_start: '2026-12-30T15:00:00Z',
+				event_end: '2026-12-30T18:00:00Z',
+				timezone: 'America/Phoenix',
+				location_name: 'Tempe Canal',
+				contact_email: 'host@example.com'
+			},
+			opportunities: [
+				{
+					id: 'opp-1',
+					title: 'Course Marshal',
+					opportunity_type: 'coordination',
+					shifts: [
+						{
+							id: 'shift-1',
+							starts_at: '2026-12-30T15:00:00Z',
+							ends_at: '2026-12-30T17:00:00Z',
+							capacity: 4
+						}
+					]
+				}
+			],
+			customQuestions: [],
+			eventEmails: []
+		};
+
+		// 6a. Published event unpublish WITHOUT deleted roles/shifts
+		await page.evaluate(async (payload) => {
+			const mountVolunteerEditPage = Reflect.get(globalThis, '__mountVolunteerEditPage');
+			await mountVolunteerEditPage(payload);
+		}, baseVolunteerEditData);
+
+		const unpublishBtn = page.getByRole('button', { name: 'Unpublish to draft' });
+		await unpublishBtn.waitFor();
+		await unpublishBtn.click();
+		await confirmDialog.waitFor();
+		assert.equal(
+			(await getPutLog(page)).length,
+			0,
+			'Clicking Unpublish to draft must not save before confirm'
+		);
+		await assertFocusedButtonText(page, 'Keep published', 'volunteer unpublish confirm');
+
+		const unpublishDialogText = (await confirmDialog.textContent()) || '';
+		assert.match(unpublishDialogText, /Unpublish volunteer event\?/);
+		assert.match(unpublishDialogText, /Canal Path Cleanup/);
+		assert.match(unpublishDialogText, /Published → Draft/);
+		assert.match(unpublishDialogText, /offline/i);
+		assert.equal(
+			await confirmDialog.locator('.confirm-dialog__icon--warning').count(),
+			1,
+			'Unpublish without deletions should use warning tone'
+		);
+
+		if (saveScreenshots) {
+			await page.screenshot({ path: '/tmp/confirm-volunteer-unpublish.png' });
+		}
+
+		// Dismiss via Keep published -> zero PUT calls, focus returns to Unpublish to draft
+		await confirmDialog.locator('button', { hasText: 'Keep published' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal((await getPutLog(page)).length, 0);
+		await assertFocusedButtonText(page, 'Unpublish to draft', 'volunteer unpublish cancel');
+
+		// Dismiss via Escape -> zero PUT calls
+		await unpublishBtn.click();
+		await confirmDialog.waitFor();
+		await page.keyboard.press('Escape');
+		await confirmDialog.waitFor({ state: 'hidden' });
+		assert.equal((await getPutLog(page)).length, 0);
+
+		// Confirm with deferred PUT -> busy guard blocks Escape/backdrop, then saves draft status
+		await page.evaluate(() => {
+			Reflect.set(globalThis, '__DEFER_NEXT_PUT', true);
+		});
+		await unpublishBtn.click();
+		await confirmDialog.waitFor();
+		await confirmDialog.locator('button', { hasText: 'Unpublish to draft' }).click();
+
+		const unpublishBusyBtn = confirmDialog.locator('button[aria-busy="true"]');
+		await unpublishBusyBtn.waitFor();
+		assert.equal(await unpublishBusyBtn.isDisabled(), true);
+		assert.match((await unpublishBusyBtn.textContent()) || '', /Unpublishing…/);
+		assert.equal(
+			await confirmDialog.locator('button', { hasText: 'Keep published' }).isDisabled(),
+			true
+		);
+
+		await page.keyboard.press('Escape');
+		await page.mouse.click(8, 8);
+		assert.equal(
+			await confirmDialog.count(),
+			1,
+			'Unpublish ConfirmDialog must stay open while save is in flight'
+		);
+
+		await page.waitForFunction(
+			() => typeof Reflect.get(globalThis, '__RESOLVE_DEFERRED_PUT') === 'function',
+			null,
+			{ timeout: 10_000 }
+		);
+		await page.evaluate(() => {
+			const resolvePut = Reflect.get(globalThis, '__RESOLVE_DEFERRED_PUT');
+			resolvePut?.();
+		});
+		await confirmDialog.waitFor({ state: 'hidden' });
+
+		const unpublishPutLog = await getPutLog(page);
+		assert.ok(unpublishPutLog.length >= 1, 'Confirming unpublish should persist via PUT');
+		assert.equal(unpublishPutLog[0].url, '/api/v1/volunteer-events/evt-1');
+		assert.equal(unpublishPutLog[0].body.status, 'draft');
+		assert.equal(
+			await page.locator('dialog[open]').count(),
+			0,
+			'No second dialog should open after unpublish'
+		);
+
+		// 6b. Published event unpublish WITH deleted role and shift -> single danger ConfirmDialog
+		await page.evaluate(async (payload) => {
+			const mountVolunteerEditPage = Reflect.get(globalThis, '__mountVolunteerEditPage');
+			await mountVolunteerEditPage(payload);
+		}, baseVolunteerEditData);
+
+		const removeRoleBtn = page.getByRole('button', { name: 'Remove role' });
+		await removeRoleBtn.waitFor();
+		await removeRoleBtn.click();
+
+		const unpublishWithDeletesBtn = page.getByRole('button', { name: 'Unpublish to draft' });
+		await unpublishWithDeletesBtn.click();
+		await confirmDialog.waitFor();
+		assert.equal((await getPutLog(page)).length, 0);
+		assert.equal((await getDeleteLog(page)).length, 0);
+
+		const unpublishDangerText = (await confirmDialog.textContent()) || '';
+		assert.match(unpublishDangerText, /Unpublish event and delete removed roles or shifts\?/);
+		assert.match(unpublishDangerText, /Canal Path Cleanup/);
+		assert.match(unpublishDangerText, /Published → Draft/);
+		assert.match(unpublishDangerText, /1 role and 1 shift/);
+		assert.equal(
+			await confirmDialog.locator('.confirm-dialog__warning--danger').count(),
+			1,
+			'Unpublish with deletions should use danger tone'
+		);
+
+		if (saveScreenshots) {
+			await page.screenshot({ path: '/tmp/confirm-volunteer-unpublish-danger.png' });
+		}
+
+		// Confirm once -> persists draft + deletes role without opening second deletion modal
+		await confirmDialog.locator('button', { hasText: 'Unpublish & delete' }).click();
+		await confirmDialog.waitFor({ state: 'hidden' });
+
+		assert.equal(
+			await page.locator('dialog[open]').count(),
+			0,
+			'Unpublishing with deletions must not open a second modal'
+		);
+		const dangerPutLog = await getPutLog(page);
+		const dangerDeleteLog = await getDeleteLog(page);
+		assert.ok(dangerPutLog.length >= 1, 'Expected PUT to save draft status');
+		assert.equal(dangerPutLog[0].body.status, 'draft');
+		assert.ok(
+			dangerDeleteLog.some((entry) => entry.url.includes('/api/v1/volunteer-opportunities/opp-1')),
+			'Expected DELETE for removed opportunity'
+		);
 
 		assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
 	} finally {

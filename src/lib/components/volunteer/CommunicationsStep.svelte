@@ -9,6 +9,7 @@
 	import IconAlertCircle from '@lucide/svelte/icons/circle-alert';
 	import Toggle from '#lib/components/ui/Toggle.svelte';
 	import LiveStatusRegion from '#lib/components/ui/LiveStatusRegion.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import { tick, onMount, onDestroy, untrack } from 'svelte';
 	import HostNotificationSettings from './HostNotificationSettings.svelte';
 	import SignupQuestionsSection from './SignupQuestionsSection.svelte';
@@ -591,26 +592,133 @@
 		insertMergeTag(token);
 	}
 
-	/** @param {'immediate' | 'scheduled'} mode @param {any} email @param {boolean} hasRecipients */
-	async function sendComposerEmailNow(mode, email, hasRecipients) {
+	const TARGET_STATUS_LABELS = [
+		{ value: 'approved', label: 'Approved' },
+		{ value: 'checked_in', label: 'Checked In' },
+		{ value: 'pending', label: 'Pending' },
+		{ value: 'waitlisted', label: 'Waitlisted' },
+		{ value: 'declined', label: 'Declined' }
+	];
+
+	/**
+	 * @typedef {{
+	 *   immediate: boolean;
+	 *   key: string;
+	 *   payload: Record<string, any>;
+	 *   noun: string;
+	 *   recipientCount: number;
+	 *   audienceLabel: string;
+	 *   subject: string;
+	 *   overridesSchedule: boolean;
+	 *   thankYouCheckedInOnly: boolean;
+	 *   historyMsg: string;
+	 * }} PendingBroadcastSend
+	 */
+
+	let broadcastConfirmOpen = $state(false);
+	/** @type {PendingBroadcastSend | null} */
+	let pendingBroadcastSend = $state(null);
+	/** @type {HTMLElement | null} */
+	let broadcastConfirmReturnFocusEl = $state(null);
+
+	const broadcastConfirmBusy = $derived.by(() => {
+		if (!pendingBroadcastSend) return false;
+		if (pendingBroadcastSend.immediate) return immediateEmailSending;
+		return Boolean(sendNowFeedback[pendingBroadcastSend.key]?.sending);
+	});
+
+	const broadcastConfirmTitle = $derived(
+		pendingBroadcastSend?.overridesSchedule
+			? 'Send scheduled email immediately?'
+			: 'Send volunteer email now?'
+	);
+
+	const broadcastConfirmDescription = $derived.by(() => {
+		if (!pendingBroadcastSend) return '';
+		const { recipientCount, noun, overridesSchedule } = pendingBroadcastSend;
+		const recipientText = `${recipientCount.toLocaleString()} ${noun}${recipientCount === 1 ? '' : 's'}`;
+		return overridesSchedule
+			? `Send this scheduled email to ${recipientText} right now?`
+			: `Send this email to ${recipientText} now?`;
+	});
+
+	/** @type {Array<{ label: string; value: string }>} */
+	const broadcastConfirmDetails = $derived.by(() => {
+		if (!pendingBroadcastSend) return [];
+		const { recipientCount, noun, audienceLabel, subject, overridesSchedule } =
+			pendingBroadcastSend;
+		const items = [
+			{
+				label: 'Recipients',
+				value: `${recipientCount.toLocaleString()} ${noun}${recipientCount === 1 ? '' : 's'}`
+			},
+			{
+				label: 'Audience',
+				value: audienceLabel
+			},
+			{
+				label: 'Subject',
+				value: subject
+			}
+		];
+		if (overridesSchedule) {
+			items.push({
+				label: 'Schedule',
+				value: 'Immediate delivery overrides the scheduled send time'
+			});
+		}
+		return items;
+	});
+
+	const broadcastConfirmWarning = $derived(
+		pendingBroadcastSend?.overridesSchedule
+			? 'Immediate delivery overrides the scheduled send time and cannot be unsent once delivered.'
+			: 'This email will be delivered immediately and cannot be unsent.'
+	);
+
+	/**
+	 * @param {string[]} statuses
+	 */
+	function formatImmediateAudienceLabel(statuses) {
+		const selected = new Set(statuses);
+		const labels = TARGET_STATUS_LABELS.filter((item) => selected.has(item.value)).map(
+			(item) => item.label
+		);
+		return labels.length > 0 ? labels.join(', ') : 'Selected volunteers';
+	}
+
+	/**
+	 * @param {boolean} immediate
+	 * @param {string} key
+	 * @param {Record<string, any>} patch
+	 */
+	function applyBroadcastFeedback(immediate, key, patch) {
+		if ('success' in patch && patch.success) {
+			liveSuccessMessage = patch.success;
+			liveSuccessSeq += 1;
+		}
+		if (immediate) {
+			if ('sending' in patch) immediateEmailSending = Boolean(patch.sending);
+			if ('error' in patch) immediateEmailError = patch.error ?? '';
+			if ('success' in patch) immediateEmailSuccess = patch.success ?? '';
+			if ('warning' in patch) immediateEmailWarning = patch.warning ?? '';
+		} else {
+			setSendNowFeedback(key, patch);
+		}
+	}
+
+	/**
+	 * Validates broadcast fields and opens ConfirmDialog before sending.
+	 * @param {'immediate' | 'scheduled'} mode
+	 * @param {any} email
+	 * @param {boolean} hasRecipients
+	 * @param {string} [timingMode]
+	 * @param {Event | null} [event]
+	 */
+	function sendComposerEmailNow(mode, email, hasRecipients, timingMode = 'now', event = null) {
 		const immediate = mode === 'immediate';
 		const key = email?.id ?? '';
 		if (!immediate && !key) return;
-		/** @param {Record<string, any>} patch */
-		const applyFeedback = (patch) => {
-			if ('success' in patch && patch.success) {
-				liveSuccessMessage = patch.success;
-				liveSuccessSeq += 1;
-			}
-			if (immediate) {
-				if ('sending' in patch) immediateEmailSending = Boolean(patch.sending);
-				if ('error' in patch) immediateEmailError = patch.error ?? '';
-				if ('success' in patch) immediateEmailSuccess = patch.success ?? '';
-				if ('warning' in patch) immediateEmailWarning = patch.warning ?? '';
-			} else {
-				setSendNowFeedback(key, patch);
-			}
-		};
 		if (immediate) resetImmediateFeedback();
 		else setSendNowFeedback(key, { sending: false, error: '', success: '', warning: '' });
 
@@ -649,7 +757,7 @@
 				: 'Body is required before sending.';
 		}
 		if (validationError) {
-			applyFeedback({ error: validationError });
+			applyBroadcastFeedback(immediate, key, { error: validationError });
 			return;
 		}
 
@@ -658,29 +766,65 @@
 			: thankYouCheckedInOnly
 				? 'checked-in volunteer'
 				: 'approved volunteer';
+		const recipientCount = immediate
+			? targetVolunteerCount
+			: thankYouCheckedInOnly
+				? volunteerCounts.checkedIn || 0
+				: Math.max(volunteerCounts.approved || 0, volunteerCounts.checkedIn || 0);
+		const audienceLabel = immediate
+			? formatImmediateAudienceLabel(targetStatuses)
+			: thankYouCheckedInOnly
+				? 'Checked-in volunteers'
+				: 'Approved volunteers';
 		const historyMsg = `The email was delivered${immediate ? ' to recipients' : ''}, but ${HISTORY_WARNING_SUFFIX}`;
-		applyFeedback({ sending: true });
+
+		const triggerEl =
+			event?.currentTarget instanceof HTMLElement
+				? event.currentTarget
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
+
+		broadcastConfirmReturnFocusEl = triggerEl;
+		pendingBroadcastSend = {
+			immediate,
+			key,
+			payload: immediate
+				? { ...immediateEmail, targetStatuses: [...targetStatuses] }
+				: {
+						subject: email.subject,
+						body: bodyToSend,
+						requireConfirmation: email.requireConfirmation,
+						emailId: key,
+						emailType: scheduledEmailType,
+						sendOffsetMinutes: email.sendOffsetMinutes ?? email.send_offset_minutes ?? null,
+						targetStatuses: scheduledTargetStatuses
+					},
+			noun,
+			recipientCount,
+			audienceLabel,
+			subject: String(draft.subject || '').trim(),
+			overridesSchedule: !immediate && timingMode !== 'now',
+			thankYouCheckedInOnly,
+			historyMsg
+		};
+		broadcastConfirmOpen = true;
+	}
+
+	function cancelBroadcastEmailSend() {
+		if (broadcastConfirmBusy) return;
+		broadcastConfirmOpen = false;
+		pendingBroadcastSend = null;
+	}
+
+	async function confirmBroadcastEmailSend() {
+		const pending = pendingBroadcastSend;
+		if (!pending) return;
+		const { immediate, key, payload, noun, recipientCount, historyMsg } = pending;
+		applyBroadcastFeedback(immediate, key, { sending: true });
 		try {
-			const result = await onSendImmediateEmail(
-				immediate
-					? { ...immediateEmail, targetStatuses }
-					: {
-							subject: email.subject,
-							body: bodyToSend,
-							requireConfirmation: email.requireConfirmation,
-							emailId: key,
-							emailType: scheduledEmailType,
-							sendOffsetMinutes: email.sendOffsetMinutes ?? email.send_offset_minutes ?? null,
-							targetStatuses: scheduledTargetStatuses
-						}
-			);
-			const sentCount =
-				result?.sentCount ??
-				(immediate
-					? targetVolunteerCount
-					: thankYouCheckedInOnly
-						? volunteerCounts.checkedIn || 0
-						: Math.max(volunteerCounts.approved || 0, volunteerCounts.checkedIn || 0));
+			const result = await onSendImmediateEmail(payload);
+			const sentCount = result?.sentCount ?? recipientCount;
 			const skippedCount = toPositiveCount(result?.skippedAlreadyDeliveredCount);
 			reconcileSentDraft(immediate, key, result?.lastSentAt);
 			const warning =
@@ -691,7 +835,7 @@
 				result?.reconciledExistingDelivery && skippedCount > 0
 					? `Sent History updated without resending to ${skippedCount} ${noun}${skippedCount === 1 ? '' : 's'}.`
 					: `Email sent to ${sentCount} ${noun}${sentCount === 1 ? '' : 's'}.`;
-			applyFeedback({
+			applyBroadcastFeedback(immediate, key, {
 				success,
 				...(warning ? { warning } : {})
 			});
@@ -710,22 +854,23 @@
 					delivered > 0
 						? `Email sent to ${delivered} ${noun}${delivered === 1 ? '' : 's'}.`
 						: `Skipped ${skipped} ${noun}${skipped === 1 ? '' : 's'} who already received this email.`;
-				applyFeedback({
+				applyBroadcastFeedback(immediate, key, {
 					success,
 					error: message,
 					warning
 				});
 			} else if (errObj?.emailDelivered === true || /email was sent/i.test(message)) {
 				reconcileSentDraft(immediate, key, errObj?.lastSentAt);
-				applyFeedback({
+				applyBroadcastFeedback(immediate, key, {
 					success: 'Email sent to recipients.',
 					warning: errObj?.warning || errObj?.historyWarning || historyMsg
 				});
 			} else {
-				applyFeedback({ error: message });
+				applyBroadcastFeedback(immediate, key, { error: message });
 			}
 		} finally {
-			applyFeedback({ sending: false });
+			applyBroadcastFeedback(immediate, key, { sending: false });
+			pendingBroadcastSend = null;
 		}
 	}
 
@@ -1160,7 +1305,7 @@
 			<button
 				type="button"
 				class="btn preset-filled-primary-500 flex min-h-11 items-center gap-2"
-				onclick={() => sendComposerEmailNow(mode, email, hasRecipients)}
+				onclick={(event) => sendComposerEmailNow(mode, email, hasRecipients, timingMode, event)}
 				disabled={Boolean(feedback.sending || !hasRecipients)}
 			>
 				{#if feedback.sending}
@@ -1555,5 +1700,20 @@
 			{/if}
 		</section>
 	{/if}
+	<ConfirmDialog
+		bind:open={broadcastConfirmOpen}
+		title={broadcastConfirmTitle}
+		description={broadcastConfirmDescription}
+		details={broadcastConfirmDetails}
+		warning={broadcastConfirmWarning}
+		confirmLabel={pendingBroadcastSend?.overridesSchedule ? 'Send immediately' : 'Send email'}
+		busyLabel="Sending…"
+		cancelLabel="Cancel"
+		tone="primary"
+		busy={broadcastConfirmBusy}
+		returnFocusEl={broadcastConfirmReturnFocusEl}
+		onCancel={cancelBroadcastEmailSend}
+		onConfirm={confirmBroadcastEmailSend}
+	/>
 	<LiveStatusRegion message={liveSuccessMessage} announceKey={liveSuccessSeq} />
 </div>
