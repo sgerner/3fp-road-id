@@ -5371,7 +5371,7 @@ test('/groups/[slug]/manage/email renders 2px solid focus-visible outlines with 
 		});
 
 		await page.locator('#email-subject-input').waitFor({ state: 'visible' });
-		await page.locator('button[aria-controls="email-setup-panel-audience"]').click();
+		await page.getByRole('button', { name: /^Audience:/i }).click();
 		await page.locator('#email-setup-panel-audience').waitFor({ state: 'visible' });
 
 		const wrappedControls = [

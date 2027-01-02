@@ -172,11 +172,15 @@ before(async () => {
 			import HostOrganizationSelector from '/src/lib/components/groups/HostOrganizationSelector.svelte';
 			import EmailManagePage from '/src/routes/groups/[slug]/manage/email/+page.svelte';
 			import AccountingPage from '/src/routes/groups/[slug]/manage/accounting/+page.svelte';
+			import LearnArticlePage from '/src/routes/learn/[slug]/+page.svelte';
+			import MerchManagePage from '/src/routes/merch/manage/+page.svelte';
 
 			const ROUTES = {
 				'/__test/host-organization-selector': HostOrganizationSelector,
 				'/groups/tempe-bicycle-action-group/manage/email': EmailManagePage,
-				'/groups/tempe-bicycle-action-group/manage/accounting': AccountingPage
+				'/groups/tempe-bicycle-action-group/manage/accounting': AccountingPage,
+				'/learn/policy-audit-template': LearnArticlePage,
+				'/merch/manage': MerchManagePage
 			};
 
 			let activeInstance = null;
@@ -607,6 +611,294 @@ test('Group Accounting Mercury edit toggle exposes aria-expanded, transfers focu
 			false,
 			'Unconnected Mercury API key input must not steal initial focus on load'
 		);
+	} finally {
+		await page.close();
+	}
+});
+
+test('Email Studio setup toggles expose conditional aria-controls only for the active mounted panel', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	const emailRouteData = {
+		group: {
+			id: 'group-tbag',
+			slug: 'tempe-bicycle-action-group',
+			name: 'Tempe Bicycle Action Group',
+			city: 'Tempe',
+			state_region: 'AZ',
+			tagline: 'Safer streets and better bicycling.',
+			website_url: 'https://tbag.example.org'
+		},
+		canManageSiteDomains: true,
+		defaultActionUrl: 'https://3fp.org/groups/tempe-bicycle-action-group',
+		senderDomains: [
+			{
+				id: 'sender-1',
+				domain: 'tbag.example.org',
+				from_name: 'Tempe Bicycle Action Group',
+				from_email_address: 'rides@tbag.example.org',
+				formatted_from_address: 'Tempe Bicycle Action Group <rides@tbag.example.org>',
+				ses_verified_for_sending: true,
+				is_default: true,
+				verification_status: 'verified',
+				dns_records: []
+			}
+		],
+		emailHistory: [],
+		audienceSummary: {
+			active: 12,
+			past_due: 0,
+			cancelled: 0,
+			newsletter: 5,
+			total: 17
+		},
+		siteDomains: [],
+		welcomeFailures: [],
+		initialView: 'compose'
+	};
+
+	const setupDisclosures = [
+		{ name: /^Template:/i, panelId: 'email-setup-panel-template' },
+		{ name: /^Audience:/i, panelId: 'email-setup-panel-audience' },
+		{ name: /^From:/i, panelId: 'email-setup-panel-sender' },
+		{ name: /^Colors:/i, panelId: 'email-setup-panel-colors' }
+	];
+
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (globalThis).__mountRoute({
+					pathname: '/groups/tempe-bicycle-action-group/manage/email',
+					data
+				});
+			},
+			{ data: emailRouteData }
+		);
+
+		await page.locator('#email-subject-input').waitFor({ state: 'visible' });
+
+		for (const item of setupDisclosures) {
+			const button = page.getByRole('button', { name: item.name });
+			assert.equal(await button.getAttribute('aria-expanded'), 'false');
+			assert.equal(
+				await button.getAttribute('aria-controls'),
+				null,
+				`Collapsed ${item.panelId} toggle must omit aria-controls`
+			);
+			assert.equal(await page.locator(`#${item.panelId}`).count(), 0);
+		}
+
+		for (const active of setupDisclosures) {
+			const activeButton = page.getByRole('button', { name: active.name });
+			await activeButton.click();
+			await page.locator(`#${active.panelId}`).waitFor({ state: 'visible' });
+
+			for (const item of setupDisclosures) {
+				const button = page.getByRole('button', { name: item.name });
+				if (item.panelId === active.panelId) {
+					assert.equal(await button.getAttribute('aria-expanded'), 'true');
+					assert.equal(await button.getAttribute('aria-controls'), item.panelId);
+					assert.equal(await page.locator(`#${item.panelId}`).count(), 1);
+				} else {
+					assert.equal(await button.getAttribute('aria-expanded'), 'false');
+					assert.equal(
+						await button.getAttribute('aria-controls'),
+						null,
+						`Inactive ${item.panelId} toggle must omit aria-controls while ${active.panelId} is open`
+					);
+					assert.equal(await page.locator(`#${item.panelId}`).count(), 0);
+				}
+			}
+		}
+
+		const lastButton = page.getByRole('button', { name: setupDisclosures.at(-1).name });
+		await lastButton.click();
+		for (const item of setupDisclosures) {
+			const button = page.getByRole('button', { name: item.name });
+			assert.equal(await button.getAttribute('aria-expanded'), 'false');
+			assert.equal(await button.getAttribute('aria-controls'), null);
+			assert.equal(await page.locator(`#${item.panelId}`).count(), 0);
+		}
+	} finally {
+		await page.close();
+	}
+});
+
+test('Learn article Version history toggle binds conditional aria-controls with and without revisions', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const buildLearnFixture = (revisions) => ({
+		currentUser: null,
+		canEdit: false,
+		siteOrigin: 'https://3fp.org',
+		article: {
+			id: 'article-policy-audit-template',
+			slug: 'policy-audit-template',
+			title: 'Policy Audit Template',
+			summary: 'Complete Streets policy audit scoring template.',
+			category_name: 'Advocacy & Policy',
+			category_slug: 'advocacy-policy',
+			cover_image_url: null,
+			last_revision_number: revisions.length,
+			updated_at: '2026-03-15T12:00:00Z',
+			estimatedReadMinutes: 5,
+			authorProfile: { full_name: '3 Feet Please' },
+			keyTakeaways: [],
+			headings: [],
+			bodyHtml: '<p>Audit notes.</p>',
+			assets: [],
+			comments: [],
+			revisions
+		},
+		relatedArticles: []
+	});
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+
+		for (const revisions of [
+			[
+				{
+					id: 'rev-1',
+					revision_number: 1,
+					created_at: '2026-03-15T12:00:00Z',
+					authorProfile: { full_name: '3 Feet Please' }
+				}
+			],
+			[]
+		]) {
+			await page.evaluate(
+				async ({ data }) => {
+					await /** @type {any} */ (globalThis).__mountRoute({
+						pathname: '/learn/policy-audit-template',
+						data
+					});
+				},
+				{ data: buildLearnFixture(revisions) }
+			);
+
+			const toggleBtn = page.getByRole('button', { name: /Version history/i });
+			await toggleBtn.waitFor({ state: 'visible' });
+
+			assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false');
+			assert.equal(
+				await toggleBtn.getAttribute('aria-controls'),
+				null,
+				'Collapsed Version history button must omit aria-controls'
+			);
+			assert.equal(await page.locator('#learn-version-history').count(), 0);
+
+			await toggleBtn.click();
+			assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'true');
+			assert.equal(await toggleBtn.getAttribute('aria-controls'), 'learn-version-history');
+			assert.equal(await page.locator('#learn-version-history').count(), 1);
+
+			await toggleBtn.click();
+			assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false');
+			assert.equal(await toggleBtn.getAttribute('aria-controls'), null);
+			assert.equal(await page.locator('#learn-version-history').count(), 0);
+		}
+	} finally {
+		await page.close();
+	}
+});
+
+test('Merch settings accordions expose conditional aria-controls only while mounted', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const merchRouteData = {
+		isAdmin: true,
+		tab: 'settings',
+		section: '',
+		status: 'paid',
+		updated: '',
+		printfulStatus: '',
+		printfulReason: '',
+		store: {
+			id: 'store-main',
+			slug: 'main',
+			name: '3 Feet Please Merch',
+			printful_store_id: '101',
+			printful_sync_enabled: true,
+			printful_last_synced_at: '2026-12-07T18:00:00Z',
+			printful_last_sync_error: ''
+		},
+		taxSettings: { mode: 'none', flat_rate_bps: 0, notes: '' },
+		fulfillmentMethods: [],
+		products: [],
+		orders: [],
+		orderItemsByOrderId: new Map(),
+		recoveredRefunds: {},
+		refundIdempotencyKeys: {},
+		printfulAccount: null,
+		printfulStores: []
+	};
+
+	const accordions = [
+		{ name: /01 Printful/i, panelId: 'settings-printful-panel' },
+		{ name: /02 Sales Tax Settings/i, panelId: 'settings-tax-panel' },
+		{ name: /03 Fulfillment Methods/i, panelId: 'settings-fulfillment-panel' }
+	];
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (globalThis).__mountRoute({
+					pathname: '/merch/manage',
+					data: { ...data, orderItemsByOrderId: new Map() }
+				});
+			},
+			{ data: { ...merchRouteData, orderItemsByOrderId: undefined } }
+		);
+
+		for (const { name, panelId } of accordions) {
+			const toggleBtn = page.getByRole('button', { name });
+			await toggleBtn.waitFor({ state: 'visible' });
+
+			if ((await toggleBtn.getAttribute('aria-expanded')) === 'true') {
+				assert.equal(await toggleBtn.getAttribute('aria-controls'), panelId);
+				assert.equal(await page.locator(`#${panelId}`).count(), 1);
+				await toggleBtn.click();
+			}
+
+			assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false');
+			assert.equal(
+				await toggleBtn.getAttribute('aria-controls'),
+				null,
+				`Collapsed ${panelId} accordion must omit aria-controls`
+			);
+			assert.equal(await page.locator(`#${panelId}`).count(), 0);
+
+			await toggleBtn.click();
+			await page.locator(`#${panelId}`).waitFor({ state: 'visible' });
+			assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'true');
+			assert.equal(await toggleBtn.getAttribute('aria-controls'), panelId);
+			assert.equal(await page.locator(`#${panelId}`).count(), 1);
+
+			await toggleBtn.click();
+			assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false');
+			assert.equal(await toggleBtn.getAttribute('aria-controls'), null);
+			assert.equal(await page.locator(`#${panelId}`).count(), 0);
+		}
 	} finally {
 		await page.close();
 	}
