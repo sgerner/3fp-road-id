@@ -889,3 +889,287 @@ test('profile custom interest chip removal restores focus to adjacent chip or cu
 		await context.close();
 	}
 });
+
+test('emergency ID custom allergy, custom medication, and emergency contact removal restore focus', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/profile',
+			data: {
+				...buildProfileData(),
+				roadIdProfile: {
+					full_name: 'Jordan Cyclist',
+					phone: '480-555-0199',
+					blood_type: 'O+',
+					allergies: 'Bee stings, Ragweed, Strawberries',
+					medication: 'Eliquis 5mg, Metformin, Lisinopril'
+				},
+				emergencyContacts: [
+					{
+						id: 'contact-1',
+						contact_name: 'Alex Rivera',
+						contact_phone: '480-555-0101',
+						contact_relationship: 'Partner'
+					},
+					{
+						id: 'contact-2',
+						contact_name: 'Sam Patel',
+						contact_phone: '480-555-0102',
+						contact_relationship: 'Sibling'
+					},
+					{
+						id: null,
+						contact_name: 'Taylor Brooks',
+						contact_phone: '480-555-0103',
+						contact_relationship: 'Friend'
+					}
+				]
+			}
+		});
+
+		await page.getByRole('tab', { name: /Emergency ID/i }).click();
+
+		// 1. Custom allergies: first -> next, last -> previous, final -> input
+		const removeFirstAllergy = page.getByRole('button', {
+			name: 'Remove custom allergy Bee stings'
+		});
+		await removeFirstAllergy.focus();
+		await removeFirstAllergy.click();
+
+		let active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Remove custom allergy Ragweed');
+
+		const removeLastAllergy = page.getByRole('button', {
+			name: 'Remove custom allergy Strawberries'
+		});
+		await removeLastAllergy.focus();
+		await removeLastAllergy.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Remove custom allergy Ragweed');
+
+		const removeFinalAllergy = page.getByRole('button', {
+			name: 'Remove custom allergy Ragweed'
+		});
+		await removeFinalAllergy.focus();
+		await removeFinalAllergy.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.ariaLabel, 'Custom allergy');
+
+		// 2. Custom medications: first -> next, last -> previous, final -> input
+		const removeFirstMed = page.getByRole('button', {
+			name: 'Remove custom medication Eliquis 5mg'
+		});
+		await removeFirstMed.focus();
+		await removeFirstMed.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Remove custom medication Metformin');
+
+		const removeLastMed = page.getByRole('button', {
+			name: 'Remove custom medication Lisinopril'
+		});
+		await removeLastMed.focus();
+		await removeLastMed.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Remove custom medication Metformin');
+
+		const removeFinalMed = page.getByRole('button', {
+			name: 'Remove custom medication Metformin'
+		});
+		await removeFinalMed.focus();
+		await removeFinalMed.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.ariaLabel, 'Custom medication');
+
+		// 3. Emergency contacts: first -> next, last -> previous, final -> #new-emergency-contact-name
+		const removeFirstContact = page.getByRole('button', {
+			name: 'Remove emergency contact Alex Rivera'
+		});
+		await removeFirstContact.focus();
+		await removeFirstContact.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Remove emergency contact Sam Patel');
+
+		const removeLastContact = page.getByRole('button', {
+			name: 'Remove emergency contact Taylor Brooks'
+		});
+		await removeLastContact.focus();
+		await removeLastContact.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Remove emergency contact Sam Patel');
+
+		const removeFinalContact = page.getByRole('button', {
+			name: 'Remove emergency contact Sam Patel'
+		});
+		await removeFinalContact.focus();
+		await removeFinalContact.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.id, 'new-emergency-contact-name');
+	} finally {
+		await context.close();
+	}
+});
+
+test('emergency ID inline bracelet unlink open, cancel, error, and confirm restore focus', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	try {
+		/** @type {Array<{ code: string, created_at: string }>} */
+		let serverCodes = [
+			{ code: 'WRIST-101', created_at: '2026-01-01T00:00:00Z' },
+			{ code: 'qr-abc123', created_at: '2026-01-02T00:00:00Z' },
+			{ code: 'WRIST-202', created_at: '2026-01-03T00:00:00Z' }
+		];
+		let failNextDelete = true;
+
+		await page.route('**/api/v1/road-id-profile/codes/*', async (route) => {
+			if (route.request().method() !== 'DELETE') {
+				await route.continue();
+				return;
+			}
+			const url = new URL(route.request().url());
+			const code = decodeURIComponent(url.pathname.split('/').pop() || '');
+			if (failNextDelete) {
+				failNextDelete = false;
+				await route.fulfill({
+					status: 500,
+					contentType: 'application/json',
+					body: JSON.stringify({ error: 'Unable to unlink right now.' })
+				});
+				return;
+			}
+			serverCodes = serverCodes.filter((item) => item.code !== code);
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					deleted: code.startsWith('qr-'),
+					codes: serverCodes
+				})
+			});
+		});
+
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/profile',
+			data: {
+				...buildProfileData(),
+				linkedCodes: serverCodes
+			}
+		});
+
+		await page.getByRole('tab', { name: /Emergency ID/i }).click();
+
+		// 1. Opening inline confirmation focuses Cancel
+		const firstUnlink = page.getByRole('button', { name: 'Unlink bracelet WRIST-101' });
+		await firstUnlink.focus();
+		await firstUnlink.click();
+
+		let active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.text, 'Cancel');
+
+		// 2. Canceling inline confirmation restores focus to Unlink
+		const cancelBtn = page.getByRole('button', { name: 'Cancel', exact: true });
+		await cancelBtn.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Unlink bracelet WRIST-101');
+
+		// 3. Re-open confirmation and trigger failed DELETE -> restores focus to Cancel
+		await firstUnlink.click();
+		const confirmBtn = page.getByRole('button', { name: 'Confirm Unlink', exact: true });
+		await confirmBtn.focus();
+		await confirmBtn.click();
+		await page.getByRole('alert').filter({ hasText: 'Unable to unlink right now.' }).waitFor();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to document.body after failed bracelet unlink'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.text, 'Cancel');
+
+		// 4. Confirm unlink first bracelet (WRIST-101) -> focuses next row's Unlink (qr-abc123)
+		await confirmBtn.focus();
+		await confirmBtn.click();
+		await page.getByRole('status').filter({ hasText: 'Bracelet WRIST-101 unlinked.' }).waitFor();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Unlink digital QR code qr-abc123');
+
+		// 5. Confirm unlink last bracelet (WRIST-202) -> focuses previous row's Unlink (qr-abc123)
+		const lastUnlink = page.getByRole('button', { name: 'Unlink bracelet WRIST-202' });
+		await lastUnlink.focus();
+		await lastUnlink.click();
+		await page.getByRole('button', { name: 'Confirm Unlink', exact: true }).click();
+		await page.getByRole('status').filter({ hasText: 'Bracelet WRIST-202 unlinked.' }).waitFor();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Unlink digital QR code qr-abc123');
+
+		// 6. Confirm unlink final code (qr-abc123) -> focuses #claim-bracelet-code
+		const finalUnlink = page.getByRole('button', { name: 'Unlink digital QR code qr-abc123' });
+		await finalUnlink.click();
+		await page.getByRole('button', { name: 'Confirm Unlink', exact: true }).click();
+		await page
+			.getByRole('status')
+			.filter({ hasText: 'Digital QR code qr-abc123 permanently deleted.' })
+			.waitFor();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.id, 'claim-bracelet-code');
+	} finally {
+		await context.close();
+	}
+});
