@@ -797,6 +797,37 @@
 		customInterest = '';
 	}
 
+	/**
+	 * @template T, K
+	 * @param {Map<K, HTMLButtonElement>} registry
+	 * @param {HTMLButtonElement} node
+	 * @param {T} initialValue
+	 * @param {(value: T) => K} [normalizeKey]
+	 */
+	function registerButtonInMap(registry, node, initialValue, normalizeKey) {
+		const toKey = normalizeKey ?? /** @type {(value: T) => K} */ ((value) => value);
+		let currentKey = toKey(initialValue);
+		registry.set(currentKey, node);
+		return {
+			/** @param {T} nextValue */
+			update(nextValue) {
+				const nextKey = toKey(nextValue);
+				if (nextKey !== currentKey) {
+					if (registry.get(currentKey) === node) {
+						registry.delete(currentKey);
+					}
+					currentKey = nextKey;
+					registry.set(currentKey, node);
+				}
+			},
+			destroy() {
+				if (registry.get(currentKey) === node) {
+					registry.delete(currentKey);
+				}
+			}
+		};
+	}
+
 	/** @type {HTMLInputElement | null} */
 	let customInterestInputEl = $state(null);
 	/** @type {Map<string, HTMLButtonElement>} */
@@ -807,26 +838,9 @@
 	 * @param {string} interest
 	 */
 	function registerCustomInterestRemoveButton(node, interest) {
-		let currentKey = String(interest || '').toLowerCase();
-		customInterestRemoveButtons.set(currentKey, node);
-		return {
-			/** @param {string} nextInterest */
-			update(nextInterest) {
-				const nextKey = String(nextInterest || '').toLowerCase();
-				if (nextKey !== currentKey) {
-					if (customInterestRemoveButtons.get(currentKey) === node) {
-						customInterestRemoveButtons.delete(currentKey);
-					}
-					currentKey = nextKey;
-					customInterestRemoveButtons.set(currentKey, node);
-				}
-			},
-			destroy() {
-				if (customInterestRemoveButtons.get(currentKey) === node) {
-					customInterestRemoveButtons.delete(currentKey);
-				}
-			}
-		};
+		return registerButtonInMap(customInterestRemoveButtons, node, interest, (value) =>
+			String(value || '').toLowerCase()
+		);
 	}
 
 	async function removeInterest(value) {
@@ -913,6 +927,71 @@
 		}
 	}
 
+	/** @type {HTMLInputElement | null} */
+	let customAllergyInputEl = $state(null);
+	/** @type {Map<string, HTMLButtonElement>} */
+	const customAllergyRemoveButtons = new Map();
+	/** @type {HTMLInputElement | null} */
+	let customMedicationInputEl = $state(null);
+	/** @type {Map<string, HTMLButtonElement>} */
+	const customMedicationRemoveButtons = new Map();
+	/** @type {HTMLInputElement | null} */
+	let newEmergencyContactNameInputEl = $state(null);
+	/** @type {Map<number, HTMLButtonElement>} */
+	const emergencyContactRemoveButtons = new Map();
+	/** @type {HTMLInputElement | null} */
+	let claimBraceletCodeInputEl = $state(null);
+	/** @type {Map<string, HTMLButtonElement>} */
+	const braceletUnlinkButtons = new Map();
+	/** @type {Map<string, HTMLButtonElement>} */
+	const braceletCancelUnlinkButtons = new Map();
+
+	/**
+	 * @param {HTMLButtonElement} node
+	 * @param {string} item
+	 */
+	function registerCustomAllergyRemoveButton(node, item) {
+		return registerButtonInMap(customAllergyRemoveButtons, node, item, (value) =>
+			String(value || '').toLowerCase()
+		);
+	}
+
+	/**
+	 * @param {HTMLButtonElement} node
+	 * @param {string} item
+	 */
+	function registerCustomMedicationRemoveButton(node, item) {
+		return registerButtonInMap(customMedicationRemoveButtons, node, item, (value) =>
+			String(value || '').toLowerCase()
+		);
+	}
+
+	/**
+	 * @param {HTMLButtonElement} node
+	 * @param {number} idx
+	 */
+	function registerEmergencyContactRemoveButton(node, idx) {
+		return registerButtonInMap(emergencyContactRemoveButtons, node, idx);
+	}
+
+	/**
+	 * @param {HTMLButtonElement} node
+	 * @param {string} code
+	 */
+	function registerBraceletUnlinkButton(node, code) {
+		return registerButtonInMap(braceletUnlinkButtons, node, code, (value) => String(value || ''));
+	}
+
+	/**
+	 * @param {HTMLButtonElement} node
+	 * @param {string} code
+	 */
+	function registerBraceletCancelUnlinkButton(node, code) {
+		return registerButtonInMap(braceletCancelUnlinkButtons, node, code, (value) =>
+			String(value || '')
+		);
+	}
+
 	// Allergy & Medication unified chip helpers
 	function handleToggleAllergyPreset(option) {
 		clearSaveConfirmation();
@@ -934,9 +1013,30 @@
 		customAllergyInput = '';
 	}
 
-	function handleRemoveCustomAllergy(item) {
+	async function handleRemoveCustomAllergy(item) {
+		const normalizedTarget = String(item || '').toLowerCase();
+		const previousCustomItems = allergyPartition.customItems;
+		const removedIndex = previousCustomItems.findIndex(
+			(entry) => entry.toLowerCase() === normalizedTarget
+		);
 		clearSaveConfirmation();
 		emergencyAllergies = removeMedicalItem(emergencyAllergies, item);
+		await tick();
+		if (activeTab !== 'road-id') return;
+		const remainingCustomItems = allergyPartition.customItems;
+		if (remainingCustomItems.length > 0) {
+			const nextIndex =
+				removedIndex >= 0 ? Math.min(removedIndex, remainingCustomItems.length - 1) : 0;
+			const nextKey = String(remainingCustomItems[nextIndex] || '').toLowerCase();
+			const targetBtn = customAllergyRemoveButtons.get(nextKey);
+			if (targetBtn?.isConnected) {
+				targetBtn.focus({ preventScroll: true });
+				return;
+			}
+		}
+		if (customAllergyInputEl?.isConnected) {
+			customAllergyInputEl.focus({ preventScroll: true });
+		}
 	}
 
 	function handleToggleMedicationPreset(option) {
@@ -964,11 +1064,32 @@
 		customMedicationInput = '';
 	}
 
-	function handleRemoveCustomMedication(item) {
+	async function handleRemoveCustomMedication(item) {
+		const normalizedTarget = String(item || '').toLowerCase();
+		const previousCustomItems = medicationPartition.customItems;
+		const removedIndex = previousCustomItems.findIndex(
+			(entry) => entry.toLowerCase() === normalizedTarget
+		);
 		clearSaveConfirmation();
 		emergencyMedication = removeMedicalItem(emergencyMedication, item, {
 			normalizer: normalizeMedicationItem
 		});
+		await tick();
+		if (activeTab !== 'road-id') return;
+		const remainingCustomItems = medicationPartition.customItems;
+		if (remainingCustomItems.length > 0) {
+			const nextIndex =
+				removedIndex >= 0 ? Math.min(removedIndex, remainingCustomItems.length - 1) : 0;
+			const nextKey = String(remainingCustomItems[nextIndex] || '').toLowerCase();
+			const targetBtn = customMedicationRemoveButtons.get(nextKey);
+			if (targetBtn?.isConnected) {
+				targetBtn.focus({ preventScroll: true });
+				return;
+			}
+		}
+		if (customMedicationInputEl?.isConnected) {
+			customMedicationInputEl.focus({ preventScroll: true });
+		}
 	}
 
 	// Emergency contact list staging helpers (persisted via sticky primary Save)
@@ -1003,10 +1124,23 @@
 		newContact = { contact_name: '', contact_phone: '', contact_relationship: '' };
 	}
 
-	function handleRemoveStagedContact(index) {
+	async function handleRemoveStagedContact(index) {
 		contactError = '';
 		clearSaveConfirmation();
 		emergencyContacts = emergencyContacts.filter((_, idx) => idx !== index);
+		await tick();
+		if (activeTab !== 'road-id') return;
+		if (emergencyContacts.length > 0) {
+			const nextIndex = index >= 0 ? Math.min(index, emergencyContacts.length - 1) : 0;
+			const targetBtn = emergencyContactRemoveButtons.get(nextIndex);
+			if (targetBtn?.isConnected) {
+				targetBtn.focus({ preventScroll: true });
+				return;
+			}
+		}
+		if (newEmergencyContactNameInputEl?.isConnected) {
+			newEmergencyContactNameInputEl.focus({ preventScroll: true });
+		}
 	}
 
 	// Immediate photo upload & removal
@@ -1461,9 +1595,32 @@
 		}
 	}
 
+	async function handleOpenUnlinkConfirm(code) {
+		if (!code) return;
+		confirmUnlinkCode = code;
+		await tick();
+		if (activeTab !== 'road-id') return;
+		const cancelBtn = braceletCancelUnlinkButtons.get(code);
+		if (cancelBtn?.isConnected) {
+			cancelBtn.focus({ preventScroll: true });
+		}
+	}
+
+	async function handleCancelUnlinkConfirm(code) {
+		confirmUnlinkCode = '';
+		await tick();
+		if (activeTab !== 'road-id') return;
+		const unlinkBtn = braceletUnlinkButtons.get(code);
+		if (unlinkBtn?.isConnected) {
+			unlinkBtn.focus({ preventScroll: true });
+		}
+	}
+
 	async function handleUnlinkBracelet(code) {
 		if (!code || unlinkingCode) return;
 		const isDigital = isDigitalRoadIdCode(code);
+		const removedIndex = linkedCodes.findIndex((item) => item.code === code);
+		let unlinked = false;
 		unlinkingCode = code;
 		claimError = '';
 		claimSuccess = '';
@@ -1494,6 +1651,7 @@
 				claimedNoticeCode === null ? { claimedNoticeCode: null } : undefined
 			);
 			confirmUnlinkCode = '';
+			unlinked = true;
 			claimSuccess =
 				payload?.deleted || isDigital
 					? `Digital QR code ${code} permanently deleted.`
@@ -1505,6 +1663,29 @@
 				(isDigital ? 'Unable to delete digital QR code.' : 'Unable to unlink bracelet code.');
 		} finally {
 			unlinkingCode = '';
+		}
+		await tick();
+		if (activeTab !== 'road-id') return;
+		if (unlinked) {
+			if (linkedCodes.length > 0) {
+				const nextIndex = removedIndex >= 0 ? Math.min(removedIndex, linkedCodes.length - 1) : 0;
+				const nextCode = linkedCodes[nextIndex]?.code;
+				const targetBtn = nextCode
+					? (braceletUnlinkButtons.get(nextCode) ?? braceletCancelUnlinkButtons.get(nextCode))
+					: null;
+				if (targetBtn?.isConnected) {
+					targetBtn.focus({ preventScroll: true });
+					return;
+				}
+			}
+			if (claimBraceletCodeInputEl?.isConnected) {
+				claimBraceletCodeInputEl.focus({ preventScroll: true });
+			}
+		} else if (confirmUnlinkCode === code) {
+			const cancelBtn = braceletCancelUnlinkButtons.get(code);
+			if (cancelBtn?.isConnected) {
+				cancelBtn.focus({ preventScroll: true });
+			}
 		}
 	}
 
@@ -2593,6 +2774,7 @@
 												<span>{item}</span>
 												<button
 													type="button"
+													use:registerCustomAllergyRemoveButton={item}
 													class="hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center"
 													onclick={() => handleRemoveCustomAllergy(item)}
 													aria-label={`Remove custom allergy ${item}`}
@@ -2606,6 +2788,7 @@
 
 								<div class="flex flex-wrap gap-2 sm:flex-nowrap">
 									<input
+										bind:this={customAllergyInputEl}
 										type="text"
 										class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 min-w-0 flex-1 border-2"
 										bind:value={customAllergyInput}
@@ -2684,6 +2867,7 @@
 												<span>{item}</span>
 												<button
 													type="button"
+													use:registerCustomMedicationRemoveButton={item}
 													class="hover:text-primary-500 inline-flex min-h-11 min-w-11 items-center justify-center"
 													onclick={() => handleRemoveCustomMedication(item)}
 													aria-label={`Remove custom medication ${item}`}
@@ -2697,6 +2881,7 @@
 
 								<div class="flex flex-wrap gap-2 sm:flex-nowrap">
 									<input
+										bind:this={customMedicationInputEl}
 										type="text"
 										class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 min-w-0 flex-1 border-2"
 										bind:value={customMedicationInput}
@@ -2770,6 +2955,7 @@
 												</span>
 												<button
 													type="button"
+													use:registerEmergencyContactRemoveButton={idx}
 													class="border-tertiary-500 text-tertiary-500 hover:bg-tertiary-500 hover:text-surface-950 inline-flex min-h-11 items-center gap-2 border-2 px-3.5 py-2 text-xs font-black uppercase transition"
 													aria-label={`Remove emergency contact ${contact.contact_name || `#${idx + 1}`}`}
 													onclick={() => handleRemoveStagedContact(idx)}
@@ -2862,6 +3048,7 @@
 											Name
 										</span>
 										<input
+											bind:this={newEmergencyContactNameInputEl}
 											id="new-emergency-contact-name"
 											type="text"
 											class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 border-2"
@@ -2950,6 +3137,7 @@
 							<form class="flex flex-wrap gap-2.5" onsubmit={handleClaimBracelet}>
 								<label class="sr-only" for="claim-bracelet-code">Bracelet code</label>
 								<input
+									bind:this={claimBraceletCodeInputEl}
 									id="claim-bracelet-code"
 									type="text"
 									class="input bg-surface-950 border-surface-500 text-surface-50 focus:border-primary-500 min-h-11 min-w-0 flex-1 border-2"
@@ -3077,19 +3265,21 @@
 														</button>
 														<button
 															type="button"
+															use:registerBraceletCancelUnlinkButton={item.code}
 															class="border-surface-500 text-surface-200 hover:border-surface-50 inline-flex min-h-11 items-center border-2 px-3.5 py-2 text-xs font-black uppercase transition"
-															onclick={() => (confirmUnlinkCode = '')}
+															onclick={() => handleCancelUnlinkConfirm(item.code)}
 														>
 															Cancel
 														</button>
 													{:else}
 														<button
 															type="button"
+															use:registerBraceletUnlinkButton={item.code}
 															class="border-tertiary-500 text-tertiary-500 hover:bg-tertiary-500 hover:text-surface-950 inline-flex min-h-11 items-center border-2 px-3.5 py-2 text-xs font-black uppercase transition"
 															aria-label={digitalCode
 																? `Unlink digital QR code ${item.code}`
 																: `Unlink bracelet ${item.code}`}
-															onclick={() => (confirmUnlinkCode = item.code)}
+															onclick={() => handleOpenUnlinkConfirm(item.code)}
 														>
 															Unlink
 														</button>
