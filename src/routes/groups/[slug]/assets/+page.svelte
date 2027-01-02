@@ -66,6 +66,8 @@
 
 	/** @type {HTMLElement | null} */
 	let assetsRootEl = $state(null);
+	/** @type {HTMLInputElement | null} */
+	let searchInputEl = $state(null);
 	/** @type {HTMLDialogElement | null} */
 	let lightboxDialog = $state(null);
 	/** @type {HTMLElement | null} */
@@ -150,6 +152,15 @@
 	);
 
 	const hasActiveQuery = $derived(Boolean(searchQuery.trim() || serverQuery));
+
+	/** @param {MouseEvent} event */
+	async function clearSearch(event) {
+		// Modified clicks open the reset link in a new tab; this page keeps its search.
+		if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+		searchQuery = '';
+		await tick();
+		searchInputEl?.focus();
+	}
 
 	async function openLightbox(items, index) {
 		if (!items?.length) return;
@@ -374,6 +385,21 @@
 	</div>
 {/snippet}
 
+{#snippet emptySearchReset()}
+	{#if hasActiveQuery}
+		<div class="mt-5">
+			<a
+				href={clearSearchHref}
+				data-sveltekit-reset="false"
+				onclick={clearSearch}
+				class="btn preset-filled-primary-500 inline-flex min-h-11 items-center px-5 py-2.5 text-xs font-black uppercase"
+			>
+				Clear search
+			</a>
+		</div>
+	{/if}
+{/snippet}
+
 <PageTitle
 	title="Shared Assets"
 	context={data.group?.name || ''}
@@ -523,6 +549,7 @@
 						aria-hidden="true"
 					/>
 					<input
+						bind:this={searchInputEl}
 						id="group-asset-search"
 						name="q"
 						type="search"
@@ -543,9 +570,8 @@
 					{#if hasActiveQuery}
 						<a
 							href={clearSearchHref}
-							onclick={() => {
-								searchQuery = '';
-							}}
+							data-sveltekit-reset="false"
+							onclick={clearSearch}
 							class="btn border-surface-500 bg-surface-950 text-surface-50 hover:border-primary-500 inline-flex min-h-11 items-center justify-center border-2 px-4 py-2.5 text-xs font-black uppercase"
 						>
 							Clear
@@ -608,8 +634,9 @@
 				</div>
 				<h2 class="text-surface-50! m-0 text-lg font-black uppercase">No matching assets found</h2>
 				<p class="text-surface-300 m-0 mt-1 text-sm">
-					{searchQuery ? 'Try a different search term.' : 'Assets will appear here when added.'}
+					{hasActiveQuery ? 'Try a different search term.' : 'Assets will appear here when added.'}
 				</p>
+				{@render emptySearchReset()}
 			</section>
 		{/if}
 	{:else if activeBucket}
@@ -632,8 +659,11 @@
 						</div>
 						<h2 class="text-surface-50! m-0 text-lg font-black uppercase">No photos found</h2>
 						<p class="text-surface-300 m-0 mt-1 text-sm">
-							{searchQuery ? 'Try a different search term.' : 'Photos will appear here when added.'}
+							{hasActiveQuery
+								? 'Try a different search term.'
+								: 'Photos will appear here when added.'}
 						</p>
+						{@render emptySearchReset()}
 					</div>
 				{/if}
 			{:else if activeAssets.length > 0}
@@ -655,10 +685,11 @@
 						No {activeBucket.label.toLowerCase()} found
 					</h2>
 					<p class="text-surface-300 m-0 mt-1 text-sm">
-						{searchQuery
+						{hasActiveQuery
 							? 'Try a different search term.'
 							: `${activeBucket.label} will appear here when added.`}
 					</p>
+					{@render emptySearchReset()}
 				</div>
 			{/if}
 		</section>

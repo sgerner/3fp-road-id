@@ -70,6 +70,8 @@
 	/** @type {HTMLButtonElement | null} */
 	let mobileInspectorCloseButton = $state(null);
 	/** @type {HTMLElement | null} */
+	let desktopInspectorAsideEl = $state(null);
+	/** @type {HTMLElement | null} */
 	let mobileInspectorReturnFocus = null;
 	let suppressMobileInspectorFocusRestore = false;
 	/** @type {(() => void) | null} */
@@ -572,13 +574,39 @@
 		}
 	}
 
-	function removeSelected() {
+	async function removeSelected() {
 		if (!selectedBlock || selectedBlock.type === 'hero') return;
 		const label = GROUP_SITE_BLOCK_TYPES[selectedBlock.type]?.label || 'Section';
 		const next = blocks.filter((block) => block.id !== selectedBlock.id);
 		const nextSelection = next[Math.max(0, Math.min(selectedIndex - 1, next.length - 1))];
 		selectedId = nextSelection?.id || next[0]?.id || 'site-hero';
 		commit(next, `${label} section removed.`);
+		await tick();
+		const activeEl =
+			typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
+		if (!activeEl || activeEl === document.body || !activeEl.isConnected) {
+			const isMobileActive = Boolean(mobileInspectorOpen && mobileInspectorDialog?.open);
+			const activeContainer = isMobileActive ? mobileInspectorDialog : desktopInspectorAsideEl;
+			const editCoreButton = activeContainer?.querySelector(
+				'button[data-site-edit-core-profile]:not(:disabled)'
+			);
+			const headingEl = activeContainer?.querySelector('[data-site-inspector-heading]');
+			const fallbackCandidates = isMobileActive
+				? [mobileInspectorCloseButton, editCoreButton, headingEl]
+				: [editCoreButton, headingEl];
+			const target = fallbackCandidates.find(
+				(candidate) =>
+					candidate instanceof HTMLElement &&
+					candidate.isConnected &&
+					!candidate.hasAttribute('disabled') &&
+					candidate.getClientRects().length > 0
+			);
+			if (target instanceof HTMLElement) {
+				target.focus({ preventScroll: true });
+			}
+		}
 	}
 
 	function moveBlock(id, insertionIndex) {
@@ -791,7 +819,12 @@
 		<div class="flex items-start gap-3">
 			<span class="card preset-tonal-primary p-2"><IconGrip class="h-4 w-4" /></span>
 			<div class="min-w-0 grow">
-				<p id={isMobile ? 'site-section-settings-title' : undefined} class="font-semibold">
+				<p
+					id={isMobile ? 'site-section-settings-title' : undefined}
+					tabindex="-1"
+					data-site-inspector-heading
+					class="font-semibold"
+				>
 					{GROUP_SITE_BLOCK_TYPES[selectedBlock.type]?.label}
 				</p>
 				<p class="text-xs opacity-55">Section {selectedIndex + 1} of {blocks.length}</p>
@@ -838,6 +871,7 @@
 						</p>
 						{#if oneditcore}
 							<button
+								data-site-edit-core-profile
 								class="btn btn-sm preset-outlined-primary-500 text-surface-50 mt-1 w-fit"
 								type="button"
 								onclick={() => oneditcore()}
@@ -1655,6 +1689,7 @@
 	</section>
 
 	<aside
+		bind:this={desktopInspectorAsideEl}
 		class="card preset-tonal-surface order-3 hidden content-start gap-4 p-4 2xl:sticky 2xl:top-3 2xl:grid 2xl:max-h-none 2xl:overflow-visible"
 		aria-label="Section settings"
 	>

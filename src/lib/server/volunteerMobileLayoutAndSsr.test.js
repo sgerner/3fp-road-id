@@ -1554,8 +1554,22 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, ab
 		await page.locator('#immediate-email-subject').fill('Hydration tent moved north');
 		await page.locator('#immediate-email-body').fill('Meet at the North Promenade canopy.');
 
+		/**
+		 * @param {import('playwright').Page} targetPage
+		 * @param {string} confirmLabel
+		 */
+		const confirmBroadcastDialog = async (targetPage, confirmLabel) => {
+			await targetPage.waitForFunction(() =>
+				Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+			);
+			await targetPage
+				.locator('dialog.confirm-dialog[open] button', { hasText: confirmLabel })
+				.click();
+		};
+
 		const immediateSendButton = page.getByRole('button', { name: 'Send email now' }).first();
 		await immediateSendButton.click();
+		await confirmBroadcastDialog(page, 'Send email');
 
 		await page
 			.locator('p:not(.sr-only)', { hasText: 'Email sent to 1 volunteer.' })
@@ -1630,6 +1644,7 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, ab
 			.locator('#email-card-email-reminder-1')
 			.getByRole('button', { name: 'Send immediately' })
 			.click();
+		await confirmBroadcastDialog(page, 'Send immediately');
 
 		await page
 			.locator('p:not(.sr-only)', { hasText: 'Email sent to 1 approved volunteer.' })
@@ -1655,6 +1670,7 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, ab
 			.locator(`#email-card-${reloadReminderId}`)
 			.getByRole('button', { name: 'Send immediately' })
 			.click();
+		await confirmBroadcastDialog(page, 'Send immediately');
 
 		await page
 			.locator('p:not(.sr-only)', { hasText: 'Email sent to 2 approved volunteers.' })
@@ -1700,6 +1716,7 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, ab
 			.locator(`#email-card-${reloadReminderId}`)
 			.getByRole('button', { name: 'Send immediately' })
 			.click();
+		await confirmBroadcastDialog(page, 'Send immediately');
 
 		await page
 			.locator('p:not(.sr-only)', {
@@ -1740,6 +1757,7 @@ test('Volunteer manage Communications tab preserves inactive-email filtering, ab
 			.locator(`#email-card-${ambiguousReminderId}`)
 			.getByRole('button', { name: 'Send immediately' })
 			.click();
+		await confirmBroadcastDialog(secondTab, 'Send immediately');
 		await secondTab
 			.getByText(/Prior email delivery outcome for this recipient could not be confirmed/)
 			.waitFor({ state: 'visible' });

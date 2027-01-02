@@ -531,8 +531,15 @@
 		await reveal(id, { scroll: true, focus: true, updateUrl: true, pushHistory: true });
 	}
 
-	async function selectMode(modeId, focusTab = false) {
+	/**
+	 * @param {string} modeId
+	 * @param {boolean | { focusTab?: boolean; focusPanel?: boolean }} [focusOption]
+	 */
+	async function selectMode(modeId, focusOption = false) {
 		if (!modeId) return;
+		const focusTab =
+			typeof focusOption === 'boolean' ? focusOption : Boolean(focusOption?.focusTab);
+		const focusPanel = typeof focusOption === 'object' && Boolean(focusOption?.focusPanel);
 		searchOpen = false;
 		const barRect = modeBarEl?.getBoundingClientRect();
 		const stickyTop = modeBarEl ? parseFloat(getComputedStyle(modeBarEl).top) || 0 : 73;
@@ -541,11 +548,14 @@
 		syncUrl(modeId, '', { push: true });
 		await tick();
 		scrollActiveTabIntoView(modeId);
+		const targetPanel = document.getElementById(`panel-${modeId}`);
 		if (focusTab) {
 			tabButtons[modeId]?.focus({ preventScroll: wasScrolledPastHeader });
+		} else if (focusPanel) {
+			targetPanel?.focus({ preventScroll: wasScrolledPastHeader });
 		}
 		if (wasScrolledPastHeader) {
-			document.getElementById(`panel-${modeId}`)?.scrollIntoView({
+			targetPanel?.scrollIntoView({
 				behavior: 'instant',
 				block: 'start'
 			});
@@ -1017,7 +1027,7 @@
 						<button
 							type="button"
 							class="secondary-mode-link"
-							onclick={() => selectMode('campaign')}
+							onclick={() => selectMode('campaign', { focusPanel: true })}
 						>
 							Open Campaign Kit and Templates →
 						</button>

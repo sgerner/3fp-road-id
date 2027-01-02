@@ -166,20 +166,25 @@ before(async () => {
 				};
 			}
 		`,
-		'virtual:disclosure-aria-entry': `
+		'virtual:disclosure-aria-entry.svelte.js': `
 			import { flushSync, mount, tick, unmount } from 'svelte';
 			import '/src/app.css';
 			import HostOrganizationSelector from '/src/lib/components/groups/HostOrganizationSelector.svelte';
 			import EmailManagePage from '/src/routes/groups/[slug]/manage/email/+page.svelte';
 			import AccountingPage from '/src/routes/groups/[slug]/manage/accounting/+page.svelte';
+			import LearnArticlePage from '/src/routes/learn/[slug]/+page.svelte';
+			import MerchManagePage from '/src/routes/merch/manage/+page.svelte';
 
 			const ROUTES = {
 				'/__test/host-organization-selector': HostOrganizationSelector,
 				'/groups/tempe-bicycle-action-group/manage/email': EmailManagePage,
-				'/groups/tempe-bicycle-action-group/manage/accounting': AccountingPage
+				'/groups/tempe-bicycle-action-group/manage/accounting': AccountingPage,
+				'/learn/policy-audit-template': LearnArticlePage,
+				'/merch/manage': MerchManagePage
 			};
 
 			let activeInstance = null;
+			let reactiveProps = null;
 
 			globalThis.__mountRoute = async ({ pathname, data, form = null, componentProps = null }) => {
 				const Component = ROUTES[pathname];
@@ -189,6 +194,7 @@ before(async () => {
 					unmount(activeInstance);
 					activeInstance = null;
 				}
+				reactiveProps = null;
 				appTarget.innerHTML = '';
 				window.scrollTo(0, 0);
 				window.history.replaceState(null, '', pathname);
@@ -199,6 +205,62 @@ before(async () => {
 				activeInstance = mount(Component, {
 					target: appTarget,
 					props: resolvedProps
+				});
+				flushSync();
+				await tick();
+			};
+
+			globalThis.__mountHostSelector = async (props = {}) => {
+				const appTarget = document.getElementById('app');
+				if (activeInstance) {
+					unmount(activeInstance);
+					activeInstance = null;
+				}
+				appTarget.innerHTML = '';
+				window.scrollTo(0, 0);
+				window.history.replaceState(null, '', '/__test/host-organization-selector');
+
+				const wrapper = document.createElement('div');
+				wrapper.className = 'mx-auto max-w-2xl space-y-4 p-6';
+				const beforeBtn = document.createElement('button');
+				beforeBtn.type = 'button';
+				beforeBtn.id = 'before-selector-btn';
+				beforeBtn.textContent = 'Before selector';
+				wrapper.appendChild(beforeBtn);
+
+				const selectorHost = document.createElement('div');
+				wrapper.appendChild(selectorHost);
+				appTarget.appendChild(wrapper);
+
+				const { disableOnReset = false, clearDirectoryOnReset = false, ...rest } = props;
+				const nextProps = $state({
+					...rest,
+					onHostGroupChange: (nextId) => {
+						nextProps.hostGroupId = nextId;
+						if (!nextId && disableOnReset) {
+							nextProps.disabled = true;
+						}
+						if (!nextId && clearDirectoryOnReset) {
+							nextProps.hostGroups = [];
+						}
+					},
+					onSponsorshipChange: ({ groupId, message }) => {
+						nextProps.sponsorshipGroupId = groupId;
+						nextProps.sponsorshipMessage = message;
+					},
+					onActiveSponsorshipRequestChange: (nextReq) => {
+						nextProps.activeSponsorshipRequest = nextReq;
+					},
+					onGroupClaimed: (claimed) => {
+						nextProps.hostGroups = (nextProps.hostGroups ?? []).map((group) =>
+							String(group.id) === String(claimed.id) ? { ...group, ...claimed } : group
+						);
+					}
+				});
+				reactiveProps = nextProps;
+				activeInstance = mount(HostOrganizationSelector, {
+					target: selectorHost,
+					props: nextProps
 				});
 				flushSync();
 				await tick();
@@ -237,7 +299,7 @@ before(async () => {
 			minify: false,
 			cssCodeSplit: false,
 			rollupOptions: {
-				input: 'virtual:disclosure-aria-entry',
+				input: 'virtual:disclosure-aria-entry.svelte.js',
 				output: {
 					codeSplitting: false,
 					entryFileNames: 'disclosure-aria-client.js',
@@ -442,6 +504,276 @@ test('HostOrganizationSelector directory toggle exposes aria-expanded and condit
 	}
 });
 
+test('HostOrganizationSelector restores search input focus without opening the listbox after Host independently, Cancel, and Claim & attach', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	/** @type {string[]} */
+	const pageErrors = [];
+	page.on('pageerror', (err) => pageErrors.push(err.message));
+
+	const sampleHostGroups = [
+		{
+			id: 'grp-managed',
+			slug: 'tempe-bicycle-action-group',
+			name: 'Tempe Bicycle Action Group',
+			city: 'Tempe',
+			state_region: 'AZ',
+			isClaimed: true,
+			canManage: true
+		},
+		{
+			id: 'grp-unclaimed',
+			slug: 'mesa-bike-collective',
+			name: 'Mesa Bike Collective',
+			city: 'Mesa',
+			state_region: 'AZ',
+			isClaimed: false,
+			canManage: false
+		},
+		{
+			id: 'grp-external',
+			slug: 'phoenix-spokes-people',
+			name: 'Phoenix Spokes People',
+			city: 'Phoenix',
+			state_region: 'AZ',
+			isClaimed: true,
+			canManage: false
+		}
+	];
+
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+
+		// 1. Host independently (ride editor inputId): clears attached host, focuses searchInputEl, keeps listbox closed
+		await page.evaluate(
+			async ({ hostGroups }) => {
+				await /** @type {any} */ (globalThis).__mountHostSelector({
+					inputId: 'ride-host-organization',
+					eventType: 'ride',
+					hostGroupId: 'grp-managed',
+					hostGroups
+				});
+			},
+			{ hostGroups: sampleHostGroups }
+		);
+
+		const rideSearchInput = page.locator('#ride-host-organization');
+		const rideListbox = page.locator('#ride-host-organization-listbox');
+		const hostIndependentlyBtn = page.getByRole('button', { name: 'Host independently' });
+		await hostIndependentlyBtn.waitFor({ state: 'visible' });
+		await hostIndependentlyBtn.focus();
+		await page.keyboard.press('Enter');
+
+		await hostIndependentlyBtn.waitFor({ state: 'detached' });
+		await page.waitForFunction(() => document.activeElement?.id === 'ride-host-organization');
+		assert.equal(await rideSearchInput.getAttribute('aria-expanded'), 'false');
+		assert.equal(await rideListbox.count(), 0);
+
+		// Verify normal combobox opening still works after programmatic focus restoration
+		await page.keyboard.press('ArrowDown');
+		await rideListbox.waitFor({ state: 'visible' });
+		assert.equal(await rideSearchInput.getAttribute('aria-expanded'), 'true');
+		await page.keyboard.press('Escape');
+		assert.equal(await rideListbox.count(), 0);
+
+		// Click opens listbox
+		await rideSearchInput.click();
+		await rideListbox.waitFor({ state: 'visible' });
+		await page.keyboard.press('Escape');
+		assert.equal(await rideListbox.count(), 0);
+
+		// Typing opens listbox
+		await rideSearchInput.fill('Mesa');
+		await rideListbox.waitFor({ state: 'visible' });
+		await rideSearchInput.fill('');
+		await page.keyboard.press('Escape');
+		assert.equal(await rideListbox.count(), 0);
+
+		// Tabbing into searchInputEl opens listbox
+		await page.locator('#before-selector-btn').focus();
+		await page.keyboard.press('Tab');
+		await page.waitForFunction(() => document.activeElement?.id === 'ride-host-organization');
+		await rideListbox.waitFor({ state: 'visible' });
+
+		// 2. Cancel on pending unclaimed org: clears staged claim, focuses searchInputEl, keeps listbox closed
+		await page.locator('#ride-host-organization-option-grp-unclaimed').click();
+		const cancelBtn = page.getByRole('button', { name: 'Cancel', exact: true });
+		await cancelBtn.waitFor({ state: 'visible' });
+		await cancelBtn.focus();
+		await page.keyboard.press('Enter');
+
+		await cancelBtn.waitFor({ state: 'detached' });
+		await page.waitForFunction(() => document.activeElement?.id === 'ride-host-organization');
+		assert.equal(await rideSearchInput.getAttribute('aria-expanded'), 'false');
+		assert.equal(await rideListbox.count(), 0);
+
+		// 3. Cancel on staged external sponsorship: clears staged sponsorship, focuses searchInputEl, keeps listbox closed
+		await page.keyboard.press('ArrowDown');
+		await rideListbox.waitFor({ state: 'visible' });
+		await page.locator('#ride-host-organization-option-grp-external').click();
+		await cancelBtn.waitFor({ state: 'visible' });
+		await cancelBtn.click();
+
+		await cancelBtn.waitFor({ state: 'detached' });
+		await page.waitForFunction(() => document.activeElement?.id === 'ride-host-organization');
+		assert.equal(await rideSearchInput.getAttribute('aria-expanded'), 'false');
+		assert.equal(await rideListbox.count(), 0);
+
+		// 4. Claim & attach HTTP 200 success (volunteer editor inputId): focuses searchInputEl without opening listbox over banner
+		/** @type {{ status: number, body: Record<string, any> }} */
+		let nextClaimResponse = { status: 200, body: { ok: true } };
+		let claimHeld = Promise.resolve();
+		await page.route('**/api/groups/*/claim', async (route) => {
+			await claimHeld;
+			await route.fulfill({
+				status: nextClaimResponse.status,
+				contentType: 'application/json',
+				body: JSON.stringify(nextClaimResponse.body)
+			});
+		});
+
+		await page.evaluate(
+			async ({ hostGroups }) => {
+				await /** @type {any} */ (globalThis).__mountHostSelector({
+					inputId: 'volunteer-host-organization',
+					eventType: 'volunteer',
+					hostGroups
+				});
+			},
+			{ hostGroups: sampleHostGroups }
+		);
+
+		const volunteerSearchInput = page.locator('#volunteer-host-organization');
+		const volunteerListbox = page.locator('#volunteer-host-organization-listbox');
+		await volunteerSearchInput.click();
+		await volunteerListbox.waitFor({ state: 'visible' });
+		await page.locator('#volunteer-host-organization-option-grp-unclaimed').click();
+
+		const claimBtn = page.getByRole('button', { name: /Claim Mesa Bike Collective & attach/ });
+		await claimBtn.waitFor({ state: 'visible' });
+		await claimBtn.click();
+
+		await claimBtn.waitFor({ state: 'detached' });
+		await page.getByText(/You now manage Mesa Bike Collective/).waitFor({ state: 'visible' });
+		await page.waitForFunction(() => document.activeElement?.id === 'volunteer-host-organization');
+		assert.equal(await volunteerSearchInput.getAttribute('aria-expanded'), 'false');
+		assert.equal(await volunteerListbox.count(), 0);
+
+		// 5. Claim & attach HTTP 409 conflict: focuses searchInputEl without opening listbox over sponsorship conflict alert
+		nextClaimResponse = { status: 409, body: { error: 'Already claimed' } };
+		await page.evaluate(
+			async ({ hostGroups }) => {
+				await /** @type {any} */ (globalThis).__mountHostSelector({
+					inputId: 'volunteer-host-organization',
+					eventType: 'volunteer',
+					hostGroups
+				});
+			},
+			{ hostGroups: sampleHostGroups }
+		);
+
+		await volunteerSearchInput.click();
+		await volunteerListbox.waitFor({ state: 'visible' });
+		await page.locator('#volunteer-host-organization-option-grp-unclaimed').click();
+		await claimBtn.waitFor({ state: 'visible' });
+		await claimBtn.click();
+
+		await claimBtn.waitFor({ state: 'detached' });
+		await page
+			.getByRole('alert')
+			.filter({ hasText: /already claimed/i })
+			.waitFor({ state: 'visible' });
+		await page.waitForFunction(() => document.activeElement?.id === 'volunteer-host-organization');
+		assert.equal(await volunteerSearchInput.getAttribute('aria-expanded'), 'false');
+		assert.equal(await volunteerListbox.count(), 0);
+
+		// 6. Claim & attach HTTP 500 error: claim button stays mounted for retry, alert shown, focus NOT moved to searchInputEl
+		nextClaimResponse = { status: 500, body: { error: 'Server temporarily unavailable.' } };
+		await page.evaluate(
+			async ({ hostGroups }) => {
+				await /** @type {any} */ (globalThis).__mountHostSelector({
+					inputId: 'volunteer-host-organization',
+					eventType: 'volunteer',
+					hostGroups
+				});
+			},
+			{ hostGroups: sampleHostGroups }
+		);
+
+		await volunteerSearchInput.click();
+		await volunteerListbox.waitFor({ state: 'visible' });
+		await page.locator('#volunteer-host-organization-option-grp-unclaimed').click();
+		await claimBtn.waitFor({ state: 'visible' });
+		await claimBtn.click();
+
+		await page
+			.getByRole('alert')
+			.filter({ hasText: /Server temporarily unavailable\./ })
+			.waitFor({ state: 'visible' });
+		assert.equal(await claimBtn.count(), 1, 'Claim button must remain mounted on non-409 error');
+		assert.equal(await claimBtn.isDisabled(), false, 'Claim button must re-enable for retry');
+		assert.notEqual(
+			await page.evaluate(() => document.activeElement?.id),
+			'volunteer-host-organization',
+			'Non-409 claim error must not shift focus away to the search input'
+		);
+
+		// A user who moves on during a slow claim keeps their focus
+		nextClaimResponse = { status: 200, body: { ok: true } };
+		let releaseClaim = () => {};
+		claimHeld = new Promise((resolveHeld) => {
+			releaseClaim = () => resolveHeld(undefined);
+		});
+		await claimBtn.click();
+		await page.locator('#before-selector-btn').focus();
+		releaseClaim();
+		await page.getByText(/You now manage Mesa Bike Collective/).waitFor({ state: 'visible' });
+		assert.equal(await page.evaluate(() => document.activeElement?.id), 'before-selector-btn');
+
+		// 7. Disabled / empty directory guardrail: no runtime error when searchInputEl cannot receive focus
+		await page.evaluate(
+			async ({ hostGroups }) => {
+				await /** @type {any} */ (globalThis).__mountHostSelector({
+					inputId: 'ride-host-organization',
+					hostGroupId: 'grp-managed',
+					hostGroups,
+					disableOnReset: true
+				});
+			},
+			{ hostGroups: sampleHostGroups }
+		);
+		await hostIndependentlyBtn.waitFor({ state: 'visible' });
+		await hostIndependentlyBtn.click();
+		await hostIndependentlyBtn.waitFor({ state: 'detached' });
+		assert.equal(await rideSearchInput.isDisabled(), true);
+
+		await page.evaluate(
+			async ({ hostGroups }) => {
+				await /** @type {any} */ (globalThis).__mountHostSelector({
+					inputId: 'ride-host-organization',
+					hostGroupId: 'grp-managed',
+					hostGroups,
+					clearDirectoryOnReset: true
+				});
+			},
+			{ hostGroups: sampleHostGroups }
+		);
+		await hostIndependentlyBtn.waitFor({ state: 'visible' });
+		await hostIndependentlyBtn.click();
+		await hostIndependentlyBtn.waitFor({ state: 'detached' });
+		assert.equal(await rideSearchInput.isDisabled(), true);
+
+		assert.deepEqual(pageErrors, [], 'Expected zero runtime errors during focus restoration');
+	} finally {
+		await page.close();
+	}
+});
+
 test('Newsletter Studio sender Edit button exposes aria-expanded and conditional aria-controls referencing the inline editor panel', async (t) => {
 	const browser = await getBrowserOrSkip(t);
 	if (!browser || !sharedHarness) return;
@@ -607,6 +939,294 @@ test('Group Accounting Mercury edit toggle exposes aria-expanded, transfers focu
 			false,
 			'Unconnected Mercury API key input must not steal initial focus on load'
 		);
+	} finally {
+		await page.close();
+	}
+});
+
+test('Email Studio setup toggles expose conditional aria-controls only for the active mounted panel', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	const emailRouteData = {
+		group: {
+			id: 'group-tbag',
+			slug: 'tempe-bicycle-action-group',
+			name: 'Tempe Bicycle Action Group',
+			city: 'Tempe',
+			state_region: 'AZ',
+			tagline: 'Safer streets and better bicycling.',
+			website_url: 'https://tbag.example.org'
+		},
+		canManageSiteDomains: true,
+		defaultActionUrl: 'https://3fp.org/groups/tempe-bicycle-action-group',
+		senderDomains: [
+			{
+				id: 'sender-1',
+				domain: 'tbag.example.org',
+				from_name: 'Tempe Bicycle Action Group',
+				from_email_address: 'rides@tbag.example.org',
+				formatted_from_address: 'Tempe Bicycle Action Group <rides@tbag.example.org>',
+				ses_verified_for_sending: true,
+				is_default: true,
+				verification_status: 'verified',
+				dns_records: []
+			}
+		],
+		emailHistory: [],
+		audienceSummary: {
+			active: 12,
+			past_due: 0,
+			cancelled: 0,
+			newsletter: 5,
+			total: 17
+		},
+		siteDomains: [],
+		welcomeFailures: [],
+		initialView: 'compose'
+	};
+
+	const setupDisclosures = [
+		{ name: /^Template:/i, panelId: 'email-setup-panel-template' },
+		{ name: /^Audience:/i, panelId: 'email-setup-panel-audience' },
+		{ name: /^From:/i, panelId: 'email-setup-panel-sender' },
+		{ name: /^Colors:/i, panelId: 'email-setup-panel-colors' }
+	];
+
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (globalThis).__mountRoute({
+					pathname: '/groups/tempe-bicycle-action-group/manage/email',
+					data
+				});
+			},
+			{ data: emailRouteData }
+		);
+
+		await page.locator('#email-subject-input').waitFor({ state: 'visible' });
+
+		for (const item of setupDisclosures) {
+			const button = page.getByRole('button', { name: item.name });
+			assert.equal(await button.getAttribute('aria-expanded'), 'false');
+			assert.equal(
+				await button.getAttribute('aria-controls'),
+				null,
+				`Collapsed ${item.panelId} toggle must omit aria-controls`
+			);
+			assert.equal(await page.locator(`#${item.panelId}`).count(), 0);
+		}
+
+		for (const active of setupDisclosures) {
+			const activeButton = page.getByRole('button', { name: active.name });
+			await activeButton.click();
+			await page.locator(`#${active.panelId}`).waitFor({ state: 'visible' });
+
+			for (const item of setupDisclosures) {
+				const button = page.getByRole('button', { name: item.name });
+				if (item.panelId === active.panelId) {
+					assert.equal(await button.getAttribute('aria-expanded'), 'true');
+					assert.equal(await button.getAttribute('aria-controls'), item.panelId);
+					assert.equal(await page.locator(`#${item.panelId}`).count(), 1);
+				} else {
+					assert.equal(await button.getAttribute('aria-expanded'), 'false');
+					assert.equal(
+						await button.getAttribute('aria-controls'),
+						null,
+						`Inactive ${item.panelId} toggle must omit aria-controls while ${active.panelId} is open`
+					);
+					assert.equal(await page.locator(`#${item.panelId}`).count(), 0);
+				}
+			}
+		}
+
+		const lastButton = page.getByRole('button', { name: setupDisclosures.at(-1).name });
+		await lastButton.click();
+		for (const item of setupDisclosures) {
+			const button = page.getByRole('button', { name: item.name });
+			assert.equal(await button.getAttribute('aria-expanded'), 'false');
+			assert.equal(await button.getAttribute('aria-controls'), null);
+			assert.equal(await page.locator(`#${item.panelId}`).count(), 0);
+		}
+	} finally {
+		await page.close();
+	}
+});
+
+test('Learn article Version history toggle binds conditional aria-controls with and without revisions', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const buildLearnFixture = (revisions) => ({
+		currentUser: null,
+		canEdit: false,
+		siteOrigin: 'https://3fp.org',
+		article: {
+			id: 'article-policy-audit-template',
+			slug: 'policy-audit-template',
+			title: 'Policy Audit Template',
+			summary: 'Complete Streets policy audit scoring template.',
+			category_name: 'Advocacy & Policy',
+			category_slug: 'advocacy-policy',
+			cover_image_url: null,
+			last_revision_number: revisions.length,
+			updated_at: '2026-03-15T12:00:00Z',
+			estimatedReadMinutes: 5,
+			authorProfile: { full_name: '3 Feet Please' },
+			keyTakeaways: [],
+			headings: [],
+			bodyHtml: '<p>Audit notes.</p>',
+			assets: [],
+			comments: [],
+			revisions
+		},
+		relatedArticles: []
+	});
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+
+		for (const revisions of [
+			[
+				{
+					id: 'rev-1',
+					revision_number: 1,
+					created_at: '2026-03-15T12:00:00Z',
+					authorProfile: { full_name: '3 Feet Please' }
+				}
+			],
+			[]
+		]) {
+			await page.evaluate(
+				async ({ data }) => {
+					await /** @type {any} */ (globalThis).__mountRoute({
+						pathname: '/learn/policy-audit-template',
+						data
+					});
+				},
+				{ data: buildLearnFixture(revisions) }
+			);
+
+			const toggleBtn = page.getByRole('button', { name: /Version history/i });
+			await toggleBtn.waitFor({ state: 'visible' });
+
+			assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false');
+			assert.equal(
+				await toggleBtn.getAttribute('aria-controls'),
+				null,
+				'Collapsed Version history button must omit aria-controls'
+			);
+			assert.equal(await page.locator('#learn-version-history').count(), 0);
+
+			await toggleBtn.click();
+			assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'true');
+			assert.equal(await toggleBtn.getAttribute('aria-controls'), 'learn-version-history');
+			assert.equal(await page.locator('#learn-version-history').count(), 1);
+
+			await toggleBtn.click();
+			assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false');
+			assert.equal(await toggleBtn.getAttribute('aria-controls'), null);
+			assert.equal(await page.locator('#learn-version-history').count(), 0);
+		}
+	} finally {
+		await page.close();
+	}
+});
+
+test('Merch settings accordions expose conditional aria-controls only while mounted', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const merchRouteData = {
+		isAdmin: true,
+		tab: 'settings',
+		section: '',
+		status: 'paid',
+		updated: '',
+		printfulStatus: '',
+		printfulReason: '',
+		store: {
+			id: 'store-main',
+			slug: 'main',
+			name: '3 Feet Please Merch',
+			printful_store_id: '101',
+			printful_sync_enabled: true,
+			printful_last_synced_at: '2026-12-07T18:00:00Z',
+			printful_last_sync_error: ''
+		},
+		taxSettings: { mode: 'none', flat_rate_bps: 0, notes: '' },
+		fulfillmentMethods: [],
+		products: [],
+		orders: [],
+		orderItemsByOrderId: new Map(),
+		recoveredRefunds: {},
+		refundIdempotencyKeys: {},
+		printfulAccount: null,
+		printfulStores: []
+	};
+
+	const accordions = [
+		{ name: /01 Printful/i, panelId: 'settings-printful-panel' },
+		{ name: /02 Sales Tax Settings/i, panelId: 'settings-tax-panel' },
+		{ name: /03 Fulfillment Methods/i, panelId: 'settings-fulfillment-panel' }
+	];
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+
+		await page.evaluate(
+			async ({ data }) => {
+				await /** @type {any} */ (globalThis).__mountRoute({
+					pathname: '/merch/manage',
+					data: { ...data, orderItemsByOrderId: new Map() }
+				});
+			},
+			{ data: { ...merchRouteData, orderItemsByOrderId: undefined } }
+		);
+
+		for (const { name, panelId } of accordions) {
+			const toggleBtn = page.getByRole('button', { name });
+			await toggleBtn.waitFor({ state: 'visible' });
+
+			if ((await toggleBtn.getAttribute('aria-expanded')) === 'true') {
+				assert.equal(await toggleBtn.getAttribute('aria-controls'), panelId);
+				assert.equal(await page.locator(`#${panelId}`).count(), 1);
+				await toggleBtn.click();
+			}
+
+			assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false');
+			assert.equal(
+				await toggleBtn.getAttribute('aria-controls'),
+				null,
+				`Collapsed ${panelId} accordion must omit aria-controls`
+			);
+			assert.equal(await page.locator(`#${panelId}`).count(), 0);
+
+			await toggleBtn.click();
+			await page.locator(`#${panelId}`).waitFor({ state: 'visible' });
+			assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'true');
+			assert.equal(await toggleBtn.getAttribute('aria-controls'), panelId);
+			assert.equal(await page.locator(`#${panelId}`).count(), 1);
+
+			await toggleBtn.click();
+			assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false');
+			assert.equal(await toggleBtn.getAttribute('aria-controls'), null);
+			assert.equal(await page.locator(`#${panelId}`).count(), 0);
+		}
 	} finally {
 		await page.close();
 	}

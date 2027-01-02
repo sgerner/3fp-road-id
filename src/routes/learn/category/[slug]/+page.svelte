@@ -90,6 +90,10 @@
 	let pendingDeleteSubcategory = $state(null);
 	/** @type {HTMLElement | null} */
 	let deleteTriggerEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let reorderToggleBtnEl = $state(null);
+	/** @type {HTMLHeadingElement | null} */
+	let categoryHeadingEl = $state(null);
 	let deleteDialogOpen = $state(false);
 	let deletingSubcategory = $state(false);
 	let deleteSubcategoryError = $state('');
@@ -528,6 +532,19 @@
 	}
 
 	/**
+	 * @returns {HTMLElement | null}
+	 */
+	function resolvePostDeleteFocusTarget() {
+		if (reorderToggleBtnEl && reorderToggleBtnEl.isConnected && !reorderToggleBtnEl.disabled) {
+			return reorderToggleBtnEl;
+		}
+		if (categoryHeadingEl && categoryHeadingEl.isConnected) {
+			return categoryHeadingEl;
+		}
+		return null;
+	}
+
+	/**
 	 * @param {{ slug: string; name: string }} sub
 	 * @param {MouseEvent} event
 	 */
@@ -876,6 +893,8 @@
 
 			<div class="flex min-w-0 flex-col gap-1.5">
 				<h1
+					bind:this={categoryHeadingEl}
+					tabindex="-1"
 					class="text-surface-50! m-0 min-w-0 text-2xl leading-[0.94] font-black tracking-[-0.03em] text-balance wrap-anywhere uppercase italic sm:text-4xl lg:text-5xl"
 				>
 					{data.category.name}
@@ -893,6 +912,7 @@
 					aria-label="Category editor actions"
 				>
 					<button
+						bind:this={reorderToggleBtnEl}
 						type="button"
 						disabled={hasSearchFilter}
 						aria-disabled={hasSearchFilter}
@@ -1434,19 +1454,32 @@
 		return async ({ result, update }) => {
 			try {
 				deletingSubcategory = false;
-				clearPendingDeleteSubcategory();
 				if (result.type === 'failure') {
+					deleteDialogOpen = false;
+					pendingDeleteSubcategory = null;
 					deleteSubcategoryError =
 						String(result.data?.error || '').trim() || 'Unable to delete subcategory.';
 					await update({ reset: false });
+					if (!deleteTriggerEl || !deleteTriggerEl.isConnected) {
+						deleteTriggerEl = resolvePostDeleteFocusTarget();
+					}
 					return;
 				}
 				if (result.type === 'error') {
+					deleteDialogOpen = false;
+					pendingDeleteSubcategory = null;
 					deleteSubcategoryError = 'Unable to delete subcategory right now.';
+					if (!deleteTriggerEl || !deleteTriggerEl.isConnected) {
+						deleteTriggerEl = resolvePostDeleteFocusTarget();
+					}
 					return;
 				}
 				exitReorderMode();
 				await update();
+				await tick();
+				deleteTriggerEl = resolvePostDeleteFocusTarget();
+				// ConfirmDialog restores focus without scrolling, so bring the target into view here.
+				deleteTriggerEl?.scrollIntoView({ block: 'nearest' });
 			} finally {
 				resolvePending?.();
 			}

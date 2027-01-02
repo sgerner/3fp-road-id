@@ -1038,6 +1038,68 @@ test('SSR renders filtered microsite and group assets routes with search values 
 	});
 	assert.match(unavailableFilesSsr.body, /aria-disabled="true"/);
 	assert.match(unavailableFilesSsr.body, /<h2[^>]*>\s*Legacy Bylaws Archive(?:<!---->)*\s*<\/h2>/);
+
+	// Zero-result searches across all tabs render inline Clear search links preserving active bucket
+	for (const bucketSlug of ['all', 'photos', 'files', 'links']) {
+		globalThis.__GROUP_ASSET_TEST_SSR_URL = new URL(
+			`https://3fp.org/groups/tempe-bicycle-action-group/assets?bucket=${bucketSlug}&q=zzzz-no-match`
+		);
+		const emptySearchSsr = render(GroupAssetsPage, {
+			props: {
+				data: {
+					group: {
+						id: 'group-tbag',
+						slug: 'tempe-bicycle-action-group',
+						name: 'Tempe Bicycle Action Group',
+						logo_url: ''
+					},
+					buckets,
+					active_bucket: bucketSlug,
+					q: 'zzzz-no-match',
+					can_edit: false
+				}
+			}
+		});
+		const expectedHref = `/groups/tempe-bicycle-action-group/assets?bucket=${bucketSlug}`;
+		assert.match(
+			emptySearchSsr.body,
+			new RegExp(
+				`<a[^>]*href="${expectedHref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*data-sveltekit-reset="false"[^>]*>\\s*Clear\\s*</a>`
+			)
+		);
+		assert.match(
+			emptySearchSsr.body,
+			new RegExp(
+				`<a[^>]*href="${expectedHref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*data-sveltekit-reset="false"[^>]*min-h-11[^>]*>\\s*Clear search\\s*</a>`
+			)
+		);
+	}
+
+	// Empty bucket with no active query (or whitespace-only query) must not render Clear search
+	for (const inactiveQuery of ['', '   ']) {
+		globalThis.__GROUP_ASSET_TEST_SSR_URL = new URL(
+			'https://3fp.org/groups/tempe-bicycle-action-group/assets?bucket=links'
+		);
+		const emptyBucketSsr = render(GroupAssetsPage, {
+			props: {
+				data: {
+					group: {
+						id: 'group-tbag',
+						slug: 'tempe-bicycle-action-group',
+						name: 'Tempe Bicycle Action Group',
+						logo_url: ''
+					},
+					buckets: buildSampleBuckets({ emptyLinks: true }),
+					active_bucket: 'links',
+					q: inactiveQuery,
+					can_edit: false
+				}
+			}
+		});
+		assert.doesNotMatch(emptyBucketSsr.body, />\s*Clear search\s*</);
+		assert.doesNotMatch(emptyBucketSsr.body, />\s*Clear\s*</);
+		assert.match(emptyBucketSsr.body, /Links will appear here when added\./);
+	}
 });
 
 test('Playwright verifies unified asset manager forms, empty state copy, direct showcase search, and native dialog focus restoration', async (t) => {
@@ -1243,6 +1305,141 @@ test('Playwright verifies unified asset manager forms, empty state copy, direct 
 			await page.evaluate(() => document.activeElement?.getAttribute('aria-label') || ''),
 			'Preview Bylaws Signing Ride Photo'
 		);
+
+		assert.deepEqual(pageErrors, []);
+		await context.close();
+	} finally {
+		await browser.close();
+	}
+});
+
+test('Playwright verifies public group assets empty-state Clear search and focus restoration across all tabs', async (t) => {
+	const browser = await launchChromiumOrSkip(t);
+	if (!browser) return;
+
+	try {
+		const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+		const page = await context.newPage();
+		/** @type {string[]} */
+		const pageErrors = [];
+		page.on('pageerror', (err) => pageErrors.push(err.stack || err.message));
+
+		const group = {
+			id: 'group-tbag',
+			slug: 'tempe-bicycle-action-group',
+			name: 'Tempe Bicycle Action Group',
+			logo_url: ''
+		};
+
+		/**
+		 * @param {string} bucket
+		 * @param {{ q?: string; emptyLinks?: boolean }} [options]
+		 */
+		async function openGroupAssets(bucket, { q = '', emptyLinks = false } = {}) {
+			const fixtureId = sharedHarness.registerFixture({
+				group,
+				buckets: buildSampleBuckets({ emptyLinks }),
+				active_bucket: bucket,
+				q,
+				can_edit: false
+			});
+			const search = new URLSearchParams({ id: fixtureId, bucket });
+			if (q) search.set('q', q);
+			await page.goto(`${sharedHarness.baseUrl}/__test/group-assets?${search.toString()}`);
+			await page.waitForFunction(() => window.__TEST_READY === true);
+			await page.evaluate(() => {
+				document.addEventListener('click', (event) => {
+					const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null;
+					if (anchor) {
+						event.preventDefault();
+						/** @type {any} */ (window).__LAST_LINK_CLICK = {
+							href: anchor.getAttribute('href'),
+							reset: anchor.getAttribute('data-sveltekit-reset')
+						};
+					}
+				});
+			});
+		}
+
+		// 1. Toolbar Clear link clears search and restores focus to #group-asset-search
+		await openGroupAssets('all');
+		const searchInput = page.locator('#group-asset-search');
+		await searchInput.fill('Bylaws');
+		const toolbarClearLink = page.getByRole('link', { name: 'Clear', exact: true });
+		assert.equal(
+			await toolbarClearLink.getAttribute('href'),
+			'/groups/tempe-bicycle-action-group/assets?bucket=all'
+		);
+		assert.equal(await toolbarClearLink.getAttribute('data-sveltekit-reset'), 'false');
+		await toolbarClearLink.focus();
+		await toolbarClearLink.click();
+
+		assert.equal(await searchInput.inputValue(), '');
+		assert.equal(await toolbarClearLink.count(), 0);
+		assert.deepEqual(
+			await page.evaluate(() => ({
+				id: document.activeElement?.id || null,
+				isBody: document.activeElement === document.body
+			})),
+			{ id: 'group-asset-search', isBody: false }
+		);
+
+		// 2. Empty-state Clear search across All, Photos, Files, and Links tabs
+		for (const bucket of ['all', 'photos', 'files', 'links']) {
+			await openGroupAssets(bucket);
+			await searchInput.fill('zzzz-no-such-asset');
+
+			const emptyClearLink = page.getByRole('link', { name: 'Clear search', exact: true });
+			await emptyClearLink.waitFor({ state: 'visible' });
+			assert.equal(
+				await emptyClearLink.getAttribute('href'),
+				`/groups/tempe-bicycle-action-group/assets?bucket=${bucket}`
+			);
+			assert.equal(await emptyClearLink.getAttribute('data-sveltekit-reset'), 'false');
+
+			await emptyClearLink.focus();
+			await emptyClearLink.click();
+
+			assert.equal(await searchInput.inputValue(), '');
+			assert.equal(await emptyClearLink.count(), 0);
+			assert.deepEqual(
+				await page.evaluate(() => ({
+					id: document.activeElement?.id || null,
+					isBody: document.activeElement === document.body
+				})),
+				{ id: 'group-asset-search', isBody: false }
+			);
+		}
+
+		// 3. Server-populated zero-result query clears input, restores assets, and focuses #group-asset-search
+		await openGroupAssets('files', { q: 'zzzz-server-query' });
+		const serverEmptyClearLink = page.getByRole('link', { name: 'Clear search', exact: true });
+		await serverEmptyClearLink.waitFor({ state: 'visible' });
+		assert.equal(
+			await serverEmptyClearLink.getAttribute('href'),
+			'/groups/tempe-bicycle-action-group/assets?bucket=files'
+		);
+		await serverEmptyClearLink.focus();
+		await serverEmptyClearLink.click();
+
+		assert.equal(await searchInput.inputValue(), '');
+		assert.equal(await serverEmptyClearLink.count(), 0);
+		await page.getByRole('heading', { name: 'Club Bylaws 2026' }).waitFor({ state: 'visible' });
+		assert.deepEqual(
+			await page.evaluate(() => ({
+				id: document.activeElement?.id || null,
+				isBody: document.activeElement === document.body
+			})),
+			{ id: 'group-asset-search', isBody: false }
+		);
+
+		// 4. Empty bucket with no query or whitespace-only query does not render Clear or Clear search
+		await openGroupAssets('links', { emptyLinks: true });
+		assert.equal(await page.getByRole('link', { name: 'Clear search', exact: true }).count(), 0);
+		assert.equal(await page.getByRole('link', { name: 'Clear', exact: true }).count(), 0);
+		await searchInput.fill('   ');
+		assert.equal(await page.getByRole('link', { name: 'Clear search', exact: true }).count(), 0);
+		assert.equal(await page.getByRole('link', { name: 'Clear', exact: true }).count(), 0);
 
 		assert.deepEqual(pageErrors, []);
 		await context.close();

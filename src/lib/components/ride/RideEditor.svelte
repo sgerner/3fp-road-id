@@ -396,15 +396,26 @@
 		addEmailTemplateBtnEl?.focus();
 	}
 
-	function restoreDefaultEmailTemplates() {
+	async function restoreDefaultEmailTemplates() {
+		const nextTemplates = DEFAULT_RIDE_EMAIL_TEMPLATES.map((template, index) => ({
+			id: `new-template-${index + 1}`,
+			...template,
+			isActive: true
+		}));
 		form = {
 			...form,
-			emailTemplates: DEFAULT_RIDE_EMAIL_TEMPLATES.map((template, index) => ({
-				id: `new-template-${index + 1}`,
-				...template,
-				isActive: true
-			}))
+			emailTemplates: nextTemplates
 		};
+		await tick();
+		if (nextTemplates.length > 0) {
+			const rows = emailTemplatesListEl?.querySelectorAll('[data-email-template-row]');
+			const targetInput = rows?.[0]?.querySelector('input:not([disabled])');
+			if (targetInput instanceof HTMLElement) {
+				targetInput.focus();
+				return;
+			}
+		}
+		addEmailTemplateBtnEl?.focus();
 	}
 
 	function updateSeriesLocationField(prefix, field, value) {
@@ -1004,7 +1015,7 @@
 		}
 	}
 
-	function promoteImage(index) {
+	async function promoteImage(index) {
 		if (index <= 0 || index >= form.imageUrls.length) return;
 		const currentLeadUrl = form.imageUrls[0] || '';
 		const flushedAltMap = {
@@ -1022,6 +1033,32 @@
 			imageAltByUrl: nextAltMap
 		};
 		leadImageAlt = nextAltMap[selected] || '';
+		await tick();
+
+		if (nextImages.length > 1) {
+			const targetCardIndex = Math.min(Math.max(index - 1, 0), nextImages.length - 2);
+			const cards = imagesSectionEl?.querySelectorAll('.ride-image-card');
+			const targetButton = cards?.[targetCardIndex]?.querySelector('button:not([disabled])');
+			if (targetButton instanceof HTMLElement) {
+				targetButton.focus();
+				return;
+			}
+		}
+
+		const coverActionTrigger = imagesSectionEl?.querySelector(
+			'.cover-media-preview-actions button:not([disabled])'
+		);
+		if (coverActionTrigger instanceof HTMLElement) {
+			coverActionTrigger.focus();
+			return;
+		}
+
+		const coverUploadTrigger = imagesSectionEl?.querySelector(
+			'.cover-media-field button:not([disabled])'
+		);
+		if (coverUploadTrigger instanceof HTMLElement) {
+			coverUploadTrigger.focus();
+		}
 	}
 
 	/**

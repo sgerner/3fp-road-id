@@ -1,4 +1,5 @@
 <script>
+	import { tick } from 'svelte';
 	import IconCheck from '@lucide/svelte/icons/check';
 	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
 	import IconLoader from '@lucide/svelte/icons/loader-circle';
@@ -68,6 +69,7 @@
 	/** @type {number | null} */
 	let listboxMaxHeight = $state(null);
 	let openUpward = $state(false);
+	let suppressFocusOpen = false;
 	const showListboxFooter = $derived(
 		listboxMaxHeight === null || listboxMaxHeight >= COMBOBOX_FLIP_THRESHOLD_PX
 	);
@@ -242,6 +244,34 @@
 		highlightedIndex = 0;
 	}
 
+	function handleSearchFocus() {
+		if (suppressFocusOpen) return;
+		openDropdown();
+	}
+
+	async function restoreSearchInputFocus() {
+		await tick();
+		const active = document.activeElement;
+		// The user moved elsewhere while a slow claim was pending.
+		if (active && active !== document.body && !containerEl?.contains(active)) return;
+		if (
+			!searchInputEl ||
+			!searchInputEl.isConnected ||
+			disabled ||
+			searchInputEl.disabled ||
+			!directoryGroups.length ||
+			typeof searchInputEl.focus !== 'function'
+		) {
+			return;
+		}
+		suppressFocusOpen = true;
+		try {
+			searchInputEl.focus({ preventScroll: true });
+		} finally {
+			suppressFocusOpen = false;
+		}
+	}
+
 	/** @param {Event & { currentTarget: HTMLInputElement }} event */
 	function handleSearchInput(event) {
 		searchQuery = event.currentTarget.value;
@@ -356,6 +386,7 @@
 		if (sponsorshipGroupId || sponsorshipMessage) {
 			onSponsorshipChange({ groupId: '', message: '' });
 		}
+		void restoreSearchInputFocus();
 	}
 
 	function choosePersonalHosting() {
@@ -371,6 +402,7 @@
 		if (hostGroupId) {
 			onHostGroupChange('');
 		}
+		void restoreSearchInputFocus();
 	}
 
 	async function claimSelectedGroup() {
@@ -380,6 +412,7 @@
 		claimInFlight = true;
 		claimError = '';
 		claimSuccessMessage = '';
+		let shouldRestoreFocus = false;
 
 		try {
 			const response = await fetch(`/api/groups/${encodeURIComponent(group.slug)}/claim`, {
@@ -397,27 +430,30 @@
 				});
 				sponsorshipActionError =
 					'This organization was already claimed. You can request sponsorship from its managers below.';
-				return;
-			}
-
-			if (!response.ok) {
+				shouldRestoreFocus = true;
+			} else if (!response.ok) {
 				throw new Error(result?.error || 'Unable to claim organization right now.');
+			} else {
+				claimedIdsOverride = { ...claimedIdsOverride, [group.id]: true };
+				pendingClaimGroupId = '';
+				claimSuccessMessage = `You now manage ${group.name}. It is attached to this event.`;
+				onGroupClaimed({
+					...group,
+					status: HOST_GROUP_STATUS.MANAGED,
+					isClaimed: true,
+					canManage: true
+				});
+				onHostGroupChange(String(group.id));
+				shouldRestoreFocus = true;
 			}
-
-			claimedIdsOverride = { ...claimedIdsOverride, [group.id]: true };
-			pendingClaimGroupId = '';
-			claimSuccessMessage = `You now manage ${group.name}. It is attached to this event.`;
-			onGroupClaimed({
-				...group,
-				status: HOST_GROUP_STATUS.MANAGED,
-				isClaimed: true,
-				canManage: true
-			});
-			onHostGroupChange(String(group.id));
 		} catch (error) {
 			claimError = error instanceof Error ? error.message : 'Unable to claim organization.';
 		} finally {
 			claimInFlight = false;
+		}
+
+		if (shouldRestoreFocus) {
+			await restoreSearchInputFocus();
 		}
 	}
 
@@ -536,7 +572,7 @@
 				placeholder={placeholderText}
 				value={searchQuery}
 				disabled={disabled || !directoryGroups.length}
-				onfocus={openDropdown}
+				onfocus={handleSearchFocus}
 				onclick={openDropdown}
 				oninput={handleSearchInput}
 				onkeydown={handleKeydown}

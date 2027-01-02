@@ -1270,10 +1270,21 @@
 		composerScheduledFor = formatLocalDateTimeInput(effectiveDate);
 	}
 
+	function needsComposerFocusRecovery() {
+		if (typeof document === 'undefined') return false;
+		const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+		return (
+			!activeEl ||
+			activeEl === document.body ||
+			activeEl === composerDialog ||
+			!activeEl.isConnected
+		);
+	}
+
 	/**
 	 * @param {any} index
 	 */
-	function removeMediaItem(index) {
+	async function removeMediaItem(index) {
 		if (composerReadOnly) return;
 		const removed = composerMedia[index];
 		const removedUrl = String(removed?.url || '').trim();
@@ -1285,6 +1296,30 @@
 			if (aiSelectedImageUrl === removedUrl) {
 				aiSelectedImageUrl = nextAiGeneratedImages[0]?.url || nextComposerMedia[0]?.url || '';
 			}
+		}
+		await tick();
+		if (!needsComposerFocusRecovery()) return;
+		const root = composerDialog instanceof HTMLElement ? composerDialog : document;
+		const remainingButtons = Array.from(
+			root.querySelectorAll('button.media-thumb__remove:not(:disabled)')
+		);
+		if (remainingButtons.length > 0) {
+			const numericIndex = Number(index);
+			const nextIndex = Math.max(
+				0,
+				Math.min(Number.isFinite(numericIndex) ? numericIndex : 0, remainingButtons.length - 1)
+			);
+			const target = remainingButtons[nextIndex];
+			if (target instanceof HTMLElement) {
+				target.focus({ preventScroll: true });
+				return;
+			}
+		}
+		const uploadTrigger =
+			root.querySelector('[data-focus-key="composer-media-upload"]:not(:disabled)') ||
+			document.getElementById('composer-media-input');
+		if (uploadTrigger instanceof HTMLElement && uploadTrigger.isConnected) {
+			uploadTrigger.focus({ preventScroll: true });
 		}
 	}
 
@@ -1325,9 +1360,12 @@
 	/**
 	 * @param {any} url
 	 */
-	function removeGeneratedImage(url) {
+	async function removeGeneratedImage(url) {
 		const targetUrl = String(url || '').trim();
 		if (!targetUrl || composerReadOnly) return;
+		const removedIndex = aiGeneratedImages.findIndex(
+			(entry) => String(entry?.url || '').trim() === targetUrl
+		);
 		const nextAiGeneratedImages = aiGeneratedImages.filter(
 			(entry) => String(entry?.url || '').trim() !== targetUrl
 		);
@@ -1339,11 +1377,44 @@
 		if (aiSelectedImageUrl === targetUrl) {
 			aiSelectedImageUrl = nextAiGeneratedImages[0]?.url || nextComposerMedia[0]?.url || '';
 		}
+		await tick();
+		if (!needsComposerFocusRecovery()) return;
+		const root = composerDialog instanceof HTMLElement ? composerDialog : document;
+		const remainingButtons = Array.from(
+			root.querySelectorAll('button.ai-generated-history__icon-btn:not(:disabled)')
+		);
+		if (remainingButtons.length > 0) {
+			const nextIndex = Math.max(
+				0,
+				Math.min(removedIndex < 0 ? 0 : removedIndex, remainingButtons.length - 1)
+			);
+			const target = remainingButtons[nextIndex];
+			if (target instanceof HTMLElement) {
+				target.focus({ preventScroll: true });
+				return;
+			}
+		}
+		if (
+			aiPromptTextareaEl instanceof HTMLElement &&
+			aiPromptTextareaEl.isConnected &&
+			!aiPromptTextareaEl.hasAttribute('disabled')
+		) {
+			aiPromptTextareaEl.focus({ preventScroll: true });
+		}
 	}
 
-	function resetAiConversation() {
+	async function resetAiConversation() {
 		aiPromptInput = '';
 		aiConversation = [];
+		await tick();
+		if (!needsComposerFocusRecovery()) return;
+		if (
+			aiPromptTextareaEl instanceof HTMLElement &&
+			aiPromptTextareaEl.isConnected &&
+			!aiPromptTextareaEl.hasAttribute('disabled')
+		) {
+			aiPromptTextareaEl.focus({ preventScroll: true });
+		}
 	}
 
 	/**
@@ -3532,6 +3603,7 @@
 									<FileUploadTrigger
 										variant="dropzone"
 										inputId="composer-media-input"
+										dataFocusKey="composer-media-upload"
 										multiple
 										accept="image/jpeg,image/png,image/webp,image/gif"
 										disabled={composerReadOnly}

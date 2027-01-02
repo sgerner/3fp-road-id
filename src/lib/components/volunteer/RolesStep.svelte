@@ -3,6 +3,7 @@
 	import IconTrash from '@lucide/svelte/icons/trash';
 	import IconChevronDown from '@lucide/svelte/icons/chevron-down';
 	import IconChevronUp from '@lucide/svelte/icons/chevron-up';
+	import { tick } from 'svelte';
 
 	/**
 	 * @type {{
@@ -35,6 +36,127 @@
 	 */
 	function toggleAdvanced(id) {
 		expandedSettings[id] = !expandedSettings[id];
+	}
+
+	/** @type {Map<string, HTMLButtonElement>} */
+	const roleRemoveButtonEls = new Map();
+	/** @type {Map<string, HTMLButtonElement>} */
+	const shiftRemoveButtonEls = new Map();
+	/** @type {Map<string, HTMLButtonElement>} */
+	const addShiftButtonEls = new Map();
+	/** @type {HTMLButtonElement | null} */
+	let addRoleButtonEl = $state(null);
+
+	/**
+	 * @param {Map<string, HTMLButtonElement>} map
+	 */
+	function createButtonRegistrar(map) {
+		/**
+		 * @param {HTMLButtonElement} node
+		 * @param {any} key
+		 */
+		return function registerButton(node, key) {
+			let currentKey = String(key);
+			map.set(currentKey, node);
+			return {
+				/** @param {any} nextKey */
+				update(nextKey) {
+					const resolvedKey = String(nextKey);
+					if (resolvedKey !== currentKey) {
+						if (map.get(currentKey) === node) {
+							map.delete(currentKey);
+						}
+						currentKey = resolvedKey;
+						map.set(currentKey, node);
+					}
+				},
+				destroy() {
+					if (map.get(currentKey) === node) {
+						map.delete(currentKey);
+					}
+				}
+			};
+		};
+	}
+
+	const registerRoleRemoveButton = createButtonRegistrar(roleRemoveButtonEls);
+	const registerShiftRemoveButton = createButtonRegistrar(shiftRemoveButtonEls);
+	const registerAddShiftButton = createButtonRegistrar(addShiftButtonEls);
+
+	/**
+	 * @param {any} opportunityId
+	 */
+	async function handleRemoveOpportunity(opportunityId) {
+		const previousIds = (opportunities ?? []).map((entry) => String(entry.id));
+		const removedKey = String(opportunityId);
+		const removedIndex = previousIds.indexOf(removedKey);
+
+		await onRemoveOpportunity(opportunityId);
+		await tick();
+
+		const remainingIds = (opportunities ?? []).map((entry) => String(entry.id));
+		if (remainingIds.includes(removedKey)) {
+			return;
+		}
+
+		if (remainingIds.length > 0) {
+			const nextIndex = removedIndex >= 0 ? Math.min(removedIndex, remainingIds.length - 1) : 0;
+			const targetBtn = roleRemoveButtonEls.get(remainingIds[nextIndex]);
+			if (targetBtn?.isConnected) {
+				targetBtn.focus();
+				return;
+			}
+		}
+
+		if (addRoleButtonEl?.isConnected) {
+			addRoleButtonEl.focus();
+		}
+	}
+
+	/**
+	 * @param {any} opportunityId
+	 * @param {any} shiftId
+	 */
+	async function handleRemoveShift(opportunityId, shiftId) {
+		const opportunityKey = String(opportunityId);
+		const removedKey = String(shiftId);
+		const previousOpportunity = (opportunities ?? []).find(
+			(entry) => String(entry.id) === opportunityKey
+		);
+		const previousShiftIds = (previousOpportunity?.shifts ?? []).map((entry) => String(entry.id));
+		const removedIndex = previousShiftIds.indexOf(removedKey);
+
+		await onRemoveShift(opportunityId, shiftId);
+		await tick();
+
+		const currentOpportunity = (opportunities ?? []).find(
+			(entry) => String(entry.id) === opportunityKey
+		);
+		if (!currentOpportunity) {
+			return;
+		}
+
+		const remainingShiftIds = (currentOpportunity.shifts ?? []).map((entry) => String(entry.id));
+		if (remainingShiftIds.includes(removedKey)) {
+			return;
+		}
+
+		if (remainingShiftIds.length > 0) {
+			const nextIndex =
+				removedIndex >= 0 ? Math.min(removedIndex, remainingShiftIds.length - 1) : 0;
+			const targetBtn = shiftRemoveButtonEls.get(
+				`${opportunityKey}:${remainingShiftIds[nextIndex]}`
+			);
+			if (targetBtn?.isConnected) {
+				targetBtn.focus();
+				return;
+			}
+		}
+
+		const addShiftBtn = addShiftButtonEls.get(opportunityKey);
+		if (addShiftBtn?.isConnected) {
+			addShiftBtn.focus();
+		}
 	}
 </script>
 
@@ -71,11 +193,12 @@
 					</select>
 					<button
 						type="button"
+						use:registerRoleRemoveButton={opportunity.id}
 						class="btn-icon preset-tonal-error flex size-11 shrink-0 items-center justify-center"
 						aria-label={opportunity.title?.trim()
 							? `Remove role ${opportunity.title.trim()}`
 							: `Remove role ${idx + 1}`}
-						onclick={() => onRemoveOpportunity(opportunity.id)}
+						onclick={() => handleRemoveOpportunity(opportunity.id)}
 					>
 						<IconTrash class="h-4 w-4" />
 					</button>
@@ -222,8 +345,9 @@
 								</p>
 								<button
 									type="button"
+									use:registerShiftRemoveButton={`${opportunity.id}:${shift.id}`}
 									class="text-error-600 hover:text-error-400 grid size-11 shrink-0 place-items-center transition-colors"
-									onclick={() => onRemoveShift(opportunity.id, shift.id)}
+									onclick={() => handleRemoveShift(opportunity.id, shift.id)}
 									aria-label="Remove shift"
 								>
 									<IconTrash class="h-3.5 w-3.5" />
@@ -292,6 +416,7 @@
 
 					<button
 						type="button"
+						use:registerAddShiftButton={opportunity.id}
 						class="border-surface-500/20 text-surface-600-400 hover:text-surface-800-200 hover:border-surface-500/40 flex min-h-24 min-w-0 flex-col items-center justify-center gap-2 border border-dashed p-4 transition-colors sm:min-h-[200px]"
 						onclick={() => onAddShift(opportunity.id)}
 					>
@@ -314,6 +439,7 @@
 	<div class={opportunities.length > 0 ? 'border-surface-500/15 border-t pt-6' : ''}>
 		<button
 			type="button"
+			bind:this={addRoleButtonEl}
 			onclick={onAddOpportunity}
 			class="btn preset-tonal-surface min-h-11 gap-2 font-medium"
 		>

@@ -54,6 +54,12 @@
 	let mobilePaletteDialog = $state(null);
 	/** @type {any} */
 	let mobilePaletteCloseButton = $state(null);
+	/** @type {HTMLDivElement | null} */
+	let canvasRootEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let mobilePaletteTriggerEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let undoButtonEl = $state(null);
 	/** @type {any} */
 	let mobilePaletteReturnFocus = null;
 	/** @type {(() => void) | null} */
@@ -330,11 +336,38 @@
 		emit(next);
 	}
 
-	function removeSelected() {
+	async function removeSelected() {
 		if (!selectedBlock) return;
 		const next = blocks.filter((block) => block.id !== selectedId);
 		selectedId = next[selectedIndex]?.id ?? next[selectedIndex - 1]?.id ?? '';
 		emit(next);
+		await tick();
+		const activeEl =
+			typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
+		if (!activeEl || activeEl === document.body || !activeEl.isConnected) {
+			const paletteButton = canvasRootEl?.querySelector(
+				'button[data-email-palette-block]:not(:disabled)'
+			);
+			const fallbackCandidates = [paletteButton, mobilePaletteTriggerEl, undoButtonEl];
+			const target = fallbackCandidates.find(
+				(candidate) =>
+					candidate instanceof HTMLElement &&
+					candidate.isConnected &&
+					!candidate.hasAttribute('disabled') &&
+					candidate.getClientRects().length > 0
+			);
+			if (target instanceof HTMLElement) {
+				target.focus();
+			} else if (
+				undoButtonEl instanceof HTMLElement &&
+				undoButtonEl.isConnected &&
+				!undoButtonEl.disabled
+			) {
+				undoButtonEl.focus();
+			}
+		}
 	}
 
 	/**
@@ -400,6 +433,7 @@
 			<button
 				class="card preset-tonal-surface hover:preset-tonal-primary group grid min-h-24 cursor-grab place-items-center gap-1 p-3 text-center transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg active:scale-[0.98]"
 				type="button"
+				data-email-palette-block={compact ? undefined : option.type}
 				draggable={blocks.length < MAX_EMAIL_BLOCKS}
 				disabled={blocks.length >= MAX_EMAIL_BLOCKS}
 				ondragstart={(event) => startDrag(event, { kind: 'new', type: option.type })}
@@ -418,6 +452,7 @@
 {/snippet}
 
 <div
+	bind:this={canvasRootEl}
 	class="grid min-h-[42rem] overflow-hidden xl:grid-cols-[16rem_minmax(0,1fr)] {selectedBlock
 		? '2xl:grid-cols-[16rem_minmax(0,1fr)_19rem]'
 		: '2xl:grid-cols-[16rem_minmax(0,1fr)]'}"
@@ -484,6 +519,7 @@
 				<span class="badge preset-filled-primary-500">Live canvas</span>
 				{#if !externalMobilePaletteTrigger}
 					<button
+						bind:this={mobilePaletteTriggerEl}
 						class="btn btn-sm preset-filled-primary-500 min-h-11 xl:hidden"
 						type="button"
 						onclick={(event) => openMobilePalette(event.currentTarget)}
@@ -494,6 +530,7 @@
 					</button>
 				{/if}
 				<button
+					bind:this={undoButtonEl}
 					class="btn btn-sm preset-tonal-surface"
 					type="button"
 					disabled={!canUndo}

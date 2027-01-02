@@ -1343,10 +1343,15 @@ test('volunteer signup transfers focus to confirmation heading, updates LiveStat
 		assert.equal(await emailErrorAlert.count(), 1);
 		assert.match((await emailErrorAlert.textContent()) || '', /Subject is required/i);
 
-		// Fill subject and body -> send -> LiveStatusRegion announces success without visible role="status"
+		// Fill subject and body -> send -> confirm dialog -> LiveStatusRegion announces success without visible role="status"
 		await page.locator('#immediate-email-subject').fill('Shift meetup update');
 		await page.locator('#immediate-email-body').fill('Meet at the north lawn tent at 8:30 AM.');
 		await page.getByRole('button', { name: /Send email now/i }).click();
+		await page.waitForFunction(() =>
+			Boolean(document.querySelector('dialog.confirm-dialog[open]'))
+		);
+		await page.locator('dialog.confirm-dialog[open] button', { hasText: 'Send email' }).click();
+		await page.waitForFunction(() => !document.querySelector('dialog.confirm-dialog[open]'));
 
 		await page.waitForFunction(() => {
 			const region = document.querySelector('#app [role="status"][aria-live="polite"]');
@@ -5371,7 +5376,7 @@ test('/groups/[slug]/manage/email renders 2px solid focus-visible outlines with 
 		});
 
 		await page.locator('#email-subject-input').waitFor({ state: 'visible' });
-		await page.locator('button[aria-controls="email-setup-panel-audience"]').click();
+		await page.getByRole('button', { name: /^Audience:/i }).click();
 		await page.locator('#email-setup-panel-audience').waitFor({ state: 'visible' });
 
 		const wrappedControls = [

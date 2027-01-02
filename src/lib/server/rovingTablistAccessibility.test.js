@@ -1675,9 +1675,9 @@ test('Playwright verifies roving tablist keyboard navigation, persistent tabpane
 				await page.locator('#email-view-compose').click();
 
 				// Open the Template disclosure so starter purpose cards can be audited for opaque surfaces & 44px targets
-				const templateToggle = page.locator(
-					'#email-panel-compose button[aria-controls="email-setup-panel-template"]'
-				);
+				const templateToggle = page
+					.locator('#email-panel-compose')
+					.getByRole('button', { name: /^Template:/i });
 				if ((await templateToggle.getAttribute('aria-expanded')) !== 'true') {
 					await templateToggle.click();
 				}

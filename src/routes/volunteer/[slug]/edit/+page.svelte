@@ -214,6 +214,74 @@
 	let deletionReturnFocusEl = null;
 	let deletionFocusRestorePending = false;
 
+	let unpublishConfirmOpen = $state(false);
+	/** @type {{ targetStatus: string; intent: string; eventTitle: string; deletionSummary: { hasDeletions: boolean; deletedRoleCount: number; deletedShiftCount: number } } | null} */
+	let pendingUnpublishAction = $state(null);
+	/** @type {HTMLElement | null} */
+	let unpublishReturnFocusEl = $state(null);
+
+	const pendingUnpublishHasDeletions = $derived(
+		Boolean(pendingUnpublishAction?.deletionSummary?.hasDeletions)
+	);
+
+	/**
+	 * @param {{ deletedRoleCount?: number; deletedShiftCount?: number } | null | undefined} summary
+	 */
+	function formatDeletedEntitiesSummary(summary) {
+		if (!summary) return '';
+		/** @type {string[]} */
+		const parts = [];
+		const roleCount = Number(summary.deletedRoleCount || 0);
+		const shiftCount = Number(summary.deletedShiftCount || 0);
+		if (roleCount > 0) {
+			parts.push(`${roleCount} role${roleCount === 1 ? '' : 's'}`);
+		}
+		if (shiftCount > 0) {
+			parts.push(`${shiftCount} shift${shiftCount === 1 ? '' : 's'}`);
+		}
+		return parts.join(' and ');
+	}
+
+	/** @type {Array<{ label: string; value: string }>} */
+	const unpublishConfirmDetails = $derived.by(() => {
+		const items = [
+			{
+				label: 'Event',
+				value: pendingUnpublishAction?.eventTitle || eventDetails.title?.trim() || 'Untitled event'
+			},
+			{
+				label: 'Status change',
+				value: 'Published → Draft'
+			}
+		];
+		const deletedSummary = formatDeletedEntitiesSummary(pendingUnpublishAction?.deletionSummary);
+		if (deletedSummary) {
+			items.push({
+				label: 'Removed',
+				value: deletedSummary
+			});
+		}
+		return items;
+	});
+
+	const unpublishConfirmTitle = $derived(
+		pendingUnpublishHasDeletions
+			? 'Unpublish event and delete removed roles or shifts?'
+			: 'Unpublish volunteer event?'
+	);
+
+	const unpublishConfirmDescription = $derived(
+		pendingUnpublishHasDeletions
+			? 'Unpublishing moves this event back to draft, takes the public signup page offline, and permanently deletes the removed roles or shifts.'
+			: 'Unpublishing moves this event back to draft and takes the public signup page offline.'
+	);
+
+	const unpublishConfirmWarning = $derived(
+		pendingUnpublishHasDeletions
+			? 'The public volunteer event page will go offline immediately, and any volunteer signups and responses attached to removed roles or shifts will be permanently deleted.'
+			: 'The public volunteer event page will go offline immediately and new volunteers will not be able to sign up until you publish it again.'
+	);
+
 	/** @type {HTMLButtonElement | null} */
 	let volunteerMuseBtnEl = $state(null);
 	/** @type {{ snapshot: { eventDetails: any, opportunities: any[], customQuestions: any[], eventEmails: any[] } | null, appliedFingerprint: string, undoConflictMessage: string }} */
@@ -563,7 +631,16 @@
 		saveSuccess = '';
 	}
 
-	async function executeSave(targetStatus, intent, { confirmedDeletions = false } = {}) {
+	/**
+	 * @param {string} targetStatus
+	 * @param {string} intent
+	 * @param {{ confirmedDeletions?: boolean; confirmedUnpublish?: boolean; triggerEl?: HTMLElement | null }} [options]
+	 */
+	async function executeSave(
+		targetStatus,
+		intent,
+		{ confirmedDeletions = false, confirmedUnpublish = false, triggerEl = null } = {}
+	) {
 		if (saving) return;
 		saveError = '';
 		saveSuccess = '';
@@ -585,15 +662,27 @@
 			return;
 		}
 
+		const isPublished = String(persistedStatus).toLowerCase() === 'published';
 		const deletionSummary = findDeletedPublishedEntities({
 			opportunities,
 			persistedSnapshot
 		});
-		if (
-			!confirmedDeletions &&
-			String(persistedStatus).toLowerCase() === 'published' &&
-			deletionSummary.hasDeletions
-		) {
+		if (!confirmedUnpublish && isPublished && normalizedTargetStatus === 'draft') {
+			pendingUnpublishAction = {
+				targetStatus: normalizedTargetStatus,
+				intent,
+				eventTitle: eventDetails.title.trim(),
+				deletionSummary
+			};
+			unpublishReturnFocusEl =
+				triggerEl ||
+				(typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null);
+			unpublishConfirmOpen = true;
+			return;
+		}
+		if (!confirmedDeletions && isPublished && deletionSummary.hasDeletions) {
 			pendingSaveAction = { targetStatus: normalizedTargetStatus, intent };
 			pendingDeletionCounts = deletionSummary;
 			openDeletionDialog();
@@ -739,8 +828,37 @@
 		return executeSave(target, 'save');
 	}
 
-	function handleUnpublish() {
-		return executeSave('draft', 'unpublish');
+	/**
+	 * @param {Event} [event]
+	 */
+	function handleUnpublish(event) {
+		const triggerEl =
+			event?.currentTarget instanceof HTMLElement
+				? event.currentTarget
+				: typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
+		return executeSave('draft', 'unpublish', { triggerEl });
+	}
+
+	function cancelUnpublishEvent() {
+		if (saving) return;
+		unpublishConfirmOpen = false;
+		pendingUnpublishAction = null;
+	}
+
+	async function confirmUnpublishEvent() {
+		if (!pendingUnpublishAction || saving) return;
+		const action = pendingUnpublishAction;
+		const hasDeletions = Boolean(action.deletionSummary?.hasDeletions);
+		await executeSave(action.targetStatus, action.intent, {
+			confirmedUnpublish: true,
+			confirmedDeletions: hasDeletions
+		});
+		if (String(persistedStatus).toLowerCase() !== 'published' && formHeadingEl) {
+			unpublishReturnFocusEl = formHeadingEl;
+		}
+		pendingUnpublishAction = null;
 	}
 
 	function lockDeletionDialogScroll() {
@@ -1028,6 +1146,22 @@
 			</button>
 		</div>
 	</dialog>
+
+	<ConfirmDialog
+		bind:open={unpublishConfirmOpen}
+		title={unpublishConfirmTitle}
+		description={unpublishConfirmDescription}
+		details={unpublishConfirmDetails}
+		warning={unpublishConfirmWarning}
+		confirmLabel={pendingUnpublishHasDeletions ? 'Unpublish & delete' : 'Unpublish to draft'}
+		busyLabel="Unpublishing…"
+		cancelLabel="Keep published"
+		tone={pendingUnpublishHasDeletions ? 'danger' : 'warning'}
+		busy={saving}
+		returnFocusEl={unpublishReturnFocusEl}
+		onCancel={cancelUnpublishEvent}
+		onConfirm={confirmUnpublishEvent}
+	/>
 
 	<ConfirmDialog
 		open={leaveConfirmOpen}

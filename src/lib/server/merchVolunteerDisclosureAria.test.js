@@ -130,9 +130,9 @@ test('merch settings accordions bind aria-expanded, aria-controls, and matching 
 			`${label} toggle must bind aria-expanded={${expandedExpr}}`
 		);
 		assert.equal(
-			getAttrValue(tag, 'aria-controls'),
-			panelId,
-			`${label} toggle must bind aria-controls="${panelId}"`
+			getAttrValue(tag, 'aria-controls')?.replace(/\s+/g, ' '),
+			`${expandedExpr} ? '${panelId}' : undefined`,
+			`${label} toggle must conditionally bind aria-controls={${expandedExpr} ? '${panelId}' : undefined}`
 		);
 
 		const panelPattern = new RegExp(
@@ -145,6 +145,74 @@ test('merch settings accordions bind aria-expanded, aria-controls, and matching 
 			`${label} expanded panel <div> must declare id="${panelId}"`
 		);
 	}
+});
+
+test('Email Studio setup toggles bind conditional aria-controls and matching panel ids', () => {
+	const source = readRepoFile('src/routes/groups/[slug]/manage/email/+page.svelte');
+	const buttons = findElements(source, 'button');
+
+	const expectedToggles = [
+		{ label: 'Template:', panelKey: 'template', panelId: 'email-setup-panel-template' },
+		{ label: 'Audience:', panelKey: 'audience', panelId: 'email-setup-panel-audience' },
+		{ label: 'From:', panelKey: 'sender', panelId: 'email-setup-panel-sender' },
+		{ label: 'Colors:', panelKey: 'colors', panelId: 'email-setup-panel-colors' }
+	];
+
+	for (const { label, panelKey, panelId } of expectedToggles) {
+		const matchingButtons = buttons.filter(
+			(btn) =>
+				btn.body.includes(label) && btn.openingTag.includes(`toggleSetupPanel('${panelKey}')`)
+		);
+		assert.equal(matchingButtons.length, 1, `Expected one setup toggle button for ${label}`);
+
+		const tag = matchingButtons[0].openingTag;
+		const expandedExpr = `openSetupPanel === '${panelKey}'`;
+		assert.equal(
+			getAttrValue(tag, 'aria-expanded')?.replace(/\s+/g, ' '),
+			expandedExpr,
+			`${label} toggle must bind aria-expanded={${expandedExpr}}`
+		);
+		assert.equal(
+			getAttrValue(tag, 'aria-controls')?.replace(/\s+/g, ' '),
+			`${expandedExpr} ? '${panelId}' : undefined`,
+			`${label} toggle must conditionally bind aria-controls`
+		);
+
+		const panelPattern = new RegExp(
+			`\\{#if openSetupPanel === '${panelKey}'\\}\\s*<div\\b[^>]*\\bid="${panelId}"`,
+			'm'
+		);
+		assert.match(
+			source,
+			panelPattern,
+			`${label} expanded panel <div> must declare id="${panelId}"`
+		);
+	}
+});
+
+test('Learn article Version history toggle binds conditional aria-controls and matching panel id', () => {
+	const source = readRepoFile('src/routes/learn/[slug]/+page.svelte');
+	const buttons = findElements(source, 'button').filter((btn) =>
+		btn.body.includes('Version history')
+	);
+	assert.equal(buttons.length, 1, 'Expected one Version history toggle button');
+
+	const tag = buttons[0].openingTag;
+	assert.equal(
+		getAttrValue(tag, 'aria-expanded'),
+		'showVersionHistory',
+		'Version history toggle must bind aria-expanded={showVersionHistory}'
+	);
+	assert.equal(
+		getAttrValue(tag, 'aria-controls')?.replace(/\s+/g, ' '),
+		"showVersionHistory ? 'learn-version-history' : undefined",
+		'Version history toggle must conditionally bind aria-controls'
+	);
+	assert.match(
+		source,
+		/\{#if showVersionHistory\}\s*<div\b[^>]*\bid="learn-version-history"/m,
+		'Version history expanded panel <div> must declare id="learn-version-history"'
+	);
 });
 
 test('RolesStep advanced role settings toggle binds aria-controls and matching panel id keyed by opportunity.id', () => {

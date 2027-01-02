@@ -3904,7 +3904,7 @@ test('RideEditor.svelte renders management tab titles as h2 headings and uses 90
 	assert.doesNotMatch(occurrenceErrorSpan.attribs?.class || '', /\btext-error-700-300\b/);
 });
 
-test('RideEditor restores keyboard focus after all five clear and remove actions without dropping to document.body', async (t) => {
+test('RideEditor restores keyboard focus after clear, remove, restore, and promote actions without dropping to document.body', async (t) => {
 	const browser = await launchChromiumForRideEditor(t);
 	if (!browser) return;
 
@@ -4021,6 +4021,7 @@ test('RideEditor restores keyboard focus after all five clear and remove actions
 					text: (el?.textContent || '').replace(/\s+/g, ' ').trim(),
 					isBody: el === document.body,
 					value: el instanceof HTMLInputElement ? el.value : '',
+					inEmailTemplateRow: Boolean(el?.closest('[data-email-template-row]')),
 					inCoverMediaField: Boolean(el?.closest('.cover-media-field')),
 					inRideImageCard: Boolean(el?.closest('.ride-image-card'))
 				};
@@ -4170,7 +4171,34 @@ test('RideEditor restores keyboard focus after all five clear and remove actions
 		assert.equal(active.tagName, 'BUTTON');
 		assert.match(active.text, /Add template/);
 
-		// 5. Remove images: gallery last-item clamp -> remaining gallery card button; final gallery -> Add gallery photos; final cover -> Cover upload trigger
+		// 4b. Restore default reminder -> refocuses first restored template input
+		await page.getByRole('button', { name: 'Restore default reminder' }).click();
+		active = await getActiveElementInfo();
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus must not drop to document.body after Restore default reminder'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.equal(active.inEmailTemplateRow, true);
+
+		// 5a. Promote gallery photo -> refocuses surviving gallery card button
+		await page
+			.locator('.ride-image-card')
+			.nth(1)
+			.getByRole('button', { name: 'Use as cover' })
+			.click();
+		active = await getActiveElementInfo();
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus must not drop to document.body after promoting gallery image to cover'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.inRideImageCard, true);
+		assert.equal(active.text, 'Use as cover');
+
+		// 5b. Remove images: gallery last-item clamp -> remaining gallery card button; final gallery -> Add gallery photos; final cover -> Cover upload trigger
 		await page.getByRole('button', { name: 'Remove ride image 3' }).click();
 		active = await getActiveElementInfo();
 		assert.equal(
