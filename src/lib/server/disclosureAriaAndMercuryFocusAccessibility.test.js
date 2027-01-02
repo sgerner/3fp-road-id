@@ -166,7 +166,7 @@ before(async () => {
 				};
 			}
 		`,
-		'virtual:disclosure-aria-entry': `
+		'virtual:disclosure-aria-entry.svelte.js': `
 			import { flushSync, mount, tick, unmount } from 'svelte';
 			import '/src/app.css';
 			import HostOrganizationSelector from '/src/lib/components/groups/HostOrganizationSelector.svelte';
@@ -180,6 +180,7 @@ before(async () => {
 			};
 
 			let activeInstance = null;
+			let reactiveProps = null;
 
 			globalThis.__mountRoute = async ({ pathname, data, form = null, componentProps = null }) => {
 				const Component = ROUTES[pathname];
@@ -189,6 +190,7 @@ before(async () => {
 					unmount(activeInstance);
 					activeInstance = null;
 				}
+				reactiveProps = null;
 				appTarget.innerHTML = '';
 				window.scrollTo(0, 0);
 				window.history.replaceState(null, '', pathname);
@@ -199,6 +201,62 @@ before(async () => {
 				activeInstance = mount(Component, {
 					target: appTarget,
 					props: resolvedProps
+				});
+				flushSync();
+				await tick();
+			};
+
+			globalThis.__mountHostSelector = async (props = {}) => {
+				const appTarget = document.getElementById('app');
+				if (activeInstance) {
+					unmount(activeInstance);
+					activeInstance = null;
+				}
+				appTarget.innerHTML = '';
+				window.scrollTo(0, 0);
+				window.history.replaceState(null, '', '/__test/host-organization-selector');
+
+				const wrapper = document.createElement('div');
+				wrapper.className = 'mx-auto max-w-2xl space-y-4 p-6';
+				const beforeBtn = document.createElement('button');
+				beforeBtn.type = 'button';
+				beforeBtn.id = 'before-selector-btn';
+				beforeBtn.textContent = 'Before selector';
+				wrapper.appendChild(beforeBtn);
+
+				const selectorHost = document.createElement('div');
+				wrapper.appendChild(selectorHost);
+				appTarget.appendChild(wrapper);
+
+				const { disableOnReset = false, clearDirectoryOnReset = false, ...rest } = props;
+				const nextProps = $state({
+					...rest,
+					onHostGroupChange: (nextId) => {
+						nextProps.hostGroupId = nextId;
+						if (!nextId && disableOnReset) {
+							nextProps.disabled = true;
+						}
+						if (!nextId && clearDirectoryOnReset) {
+							nextProps.hostGroups = [];
+						}
+					},
+					onSponsorshipChange: ({ groupId, message }) => {
+						nextProps.sponsorshipGroupId = groupId;
+						nextProps.sponsorshipMessage = message;
+					},
+					onActiveSponsorshipRequestChange: (nextReq) => {
+						nextProps.activeSponsorshipRequest = nextReq;
+					},
+					onGroupClaimed: (claimed) => {
+						nextProps.hostGroups = (nextProps.hostGroups ?? []).map((group) =>
+							String(group.id) === String(claimed.id) ? { ...group, ...claimed } : group
+						);
+					}
+				});
+				reactiveProps = nextProps;
+				activeInstance = mount(HostOrganizationSelector, {
+					target: selectorHost,
+					props: nextProps
 				});
 				flushSync();
 				await tick();
@@ -237,7 +295,7 @@ before(async () => {
 			minify: false,
 			cssCodeSplit: false,
 			rollupOptions: {
-				input: 'virtual:disclosure-aria-entry',
+				input: 'virtual:disclosure-aria-entry.svelte.js',
 				output: {
 					codeSplitting: false,
 					entryFileNames: 'disclosure-aria-client.js',
@@ -437,6 +495,262 @@ test('HostOrganizationSelector directory toggle exposes aria-expanded and condit
 		assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false');
 		assert.equal(await toggleBtn.getAttribute('aria-controls'), null);
 		assert.equal(await page.locator('#host-org-search-listbox').count(), 0);
+	} finally {
+		await page.close();
+	}
+});
+
+test('HostOrganizationSelector restores search input focus without opening the listbox after Host independently, Cancel, and Claim & attach', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+	/** @type {string[]} */
+	const pageErrors = [];
+	page.on('pageerror', (err) => pageErrors.push(err.message));
+
+	const sampleHostGroups = [
+		{
+			id: 'grp-managed',
+			slug: 'tempe-bicycle-action-group',
+			name: 'Tempe Bicycle Action Group',
+			city: 'Tempe',
+			state_region: 'AZ',
+			isClaimed: true,
+			canManage: true
+		},
+		{
+			id: 'grp-unclaimed',
+			slug: 'mesa-bike-collective',
+			name: 'Mesa Bike Collective',
+			city: 'Mesa',
+			state_region: 'AZ',
+			isClaimed: false,
+			canManage: false
+		},
+		{
+			id: 'grp-external',
+			slug: 'phoenix-spokes-people',
+			name: 'Phoenix Spokes People',
+			city: 'Phoenix',
+			state_region: 'AZ',
+			isClaimed: true,
+			canManage: false
+		}
+	];
+
+	try {
+		await page.goto(sharedHarness.origin, { waitUntil: 'networkidle' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+
+		// 1. Host independently (ride editor inputId): clears attached host, focuses searchInputEl, keeps listbox closed
+		await page.evaluate(
+			async ({ hostGroups }) => {
+				await /** @type {any} */ (globalThis).__mountHostSelector({
+					inputId: 'ride-host-organization',
+					eventType: 'ride',
+					hostGroupId: 'grp-managed',
+					hostGroups
+				});
+			},
+			{ hostGroups: sampleHostGroups }
+		);
+
+		const rideSearchInput = page.locator('#ride-host-organization');
+		const rideListbox = page.locator('#ride-host-organization-listbox');
+		const hostIndependentlyBtn = page.getByRole('button', { name: 'Host independently' });
+		await hostIndependentlyBtn.waitFor({ state: 'visible' });
+		await hostIndependentlyBtn.focus();
+		await page.keyboard.press('Enter');
+
+		await hostIndependentlyBtn.waitFor({ state: 'detached' });
+		await page.waitForFunction(() => document.activeElement?.id === 'ride-host-organization');
+		assert.equal(await rideSearchInput.getAttribute('aria-expanded'), 'false');
+		assert.equal(await rideListbox.count(), 0);
+
+		// Verify normal combobox opening still works after programmatic focus restoration
+		await page.keyboard.press('ArrowDown');
+		await rideListbox.waitFor({ state: 'visible' });
+		assert.equal(await rideSearchInput.getAttribute('aria-expanded'), 'true');
+		await page.keyboard.press('Escape');
+		assert.equal(await rideListbox.count(), 0);
+
+		// Click opens listbox
+		await rideSearchInput.click();
+		await rideListbox.waitFor({ state: 'visible' });
+		await page.keyboard.press('Escape');
+		assert.equal(await rideListbox.count(), 0);
+
+		// Typing opens listbox
+		await rideSearchInput.fill('Mesa');
+		await rideListbox.waitFor({ state: 'visible' });
+		await rideSearchInput.fill('');
+		await page.keyboard.press('Escape');
+		assert.equal(await rideListbox.count(), 0);
+
+		// Tabbing into searchInputEl opens listbox
+		await page.locator('#before-selector-btn').focus();
+		await page.keyboard.press('Tab');
+		await page.waitForFunction(() => document.activeElement?.id === 'ride-host-organization');
+		await rideListbox.waitFor({ state: 'visible' });
+
+		// 2. Cancel on pending unclaimed org: clears staged claim, focuses searchInputEl, keeps listbox closed
+		await page.locator('#ride-host-organization-option-grp-unclaimed').click();
+		const cancelBtn = page.getByRole('button', { name: 'Cancel', exact: true });
+		await cancelBtn.waitFor({ state: 'visible' });
+		await cancelBtn.focus();
+		await page.keyboard.press('Enter');
+
+		await cancelBtn.waitFor({ state: 'detached' });
+		await page.waitForFunction(() => document.activeElement?.id === 'ride-host-organization');
+		assert.equal(await rideSearchInput.getAttribute('aria-expanded'), 'false');
+		assert.equal(await rideListbox.count(), 0);
+
+		// 3. Cancel on staged external sponsorship: clears staged sponsorship, focuses searchInputEl, keeps listbox closed
+		await page.keyboard.press('ArrowDown');
+		await rideListbox.waitFor({ state: 'visible' });
+		await page.locator('#ride-host-organization-option-grp-external').click();
+		await cancelBtn.waitFor({ state: 'visible' });
+		await cancelBtn.click();
+
+		await cancelBtn.waitFor({ state: 'detached' });
+		await page.waitForFunction(() => document.activeElement?.id === 'ride-host-organization');
+		assert.equal(await rideSearchInput.getAttribute('aria-expanded'), 'false');
+		assert.equal(await rideListbox.count(), 0);
+
+		// 4. Claim & attach HTTP 200 success (volunteer editor inputId): focuses searchInputEl without opening listbox over banner
+		/** @type {{ status: number, body: Record<string, any> }} */
+		let nextClaimResponse = { status: 200, body: { ok: true } };
+		await page.route('**/api/groups/*/claim', async (route) => {
+			await route.fulfill({
+				status: nextClaimResponse.status,
+				contentType: 'application/json',
+				body: JSON.stringify(nextClaimResponse.body)
+			});
+		});
+
+		await page.evaluate(
+			async ({ hostGroups }) => {
+				await /** @type {any} */ (globalThis).__mountHostSelector({
+					inputId: 'volunteer-host-organization',
+					eventType: 'volunteer',
+					hostGroups
+				});
+			},
+			{ hostGroups: sampleHostGroups }
+		);
+
+		const volunteerSearchInput = page.locator('#volunteer-host-organization');
+		const volunteerListbox = page.locator('#volunteer-host-organization-listbox');
+		await volunteerSearchInput.click();
+		await volunteerListbox.waitFor({ state: 'visible' });
+		await page.locator('#volunteer-host-organization-option-grp-unclaimed').click();
+
+		const claimBtn = page.getByRole('button', { name: /Claim Mesa Bike Collective & attach/ });
+		await claimBtn.waitFor({ state: 'visible' });
+		await claimBtn.click();
+
+		await claimBtn.waitFor({ state: 'detached' });
+		await page.getByText(/You now manage Mesa Bike Collective/).waitFor({ state: 'visible' });
+		await page.waitForFunction(() => document.activeElement?.id === 'volunteer-host-organization');
+		assert.equal(await volunteerSearchInput.getAttribute('aria-expanded'), 'false');
+		assert.equal(await volunteerListbox.count(), 0);
+
+		// 5. Claim & attach HTTP 409 conflict: focuses searchInputEl without opening listbox over sponsorship conflict alert
+		nextClaimResponse = { status: 409, body: { error: 'Already claimed' } };
+		await page.evaluate(
+			async ({ hostGroups }) => {
+				await /** @type {any} */ (globalThis).__mountHostSelector({
+					inputId: 'volunteer-host-organization',
+					eventType: 'volunteer',
+					hostGroups
+				});
+			},
+			{ hostGroups: sampleHostGroups }
+		);
+
+		await volunteerSearchInput.click();
+		await volunteerListbox.waitFor({ state: 'visible' });
+		await page.locator('#volunteer-host-organization-option-grp-unclaimed').click();
+		await claimBtn.waitFor({ state: 'visible' });
+		await claimBtn.click();
+
+		await claimBtn.waitFor({ state: 'detached' });
+		await page
+			.getByRole('alert')
+			.filter({ hasText: /already claimed/i })
+			.waitFor({ state: 'visible' });
+		await page.waitForFunction(() => document.activeElement?.id === 'volunteer-host-organization');
+		assert.equal(await volunteerSearchInput.getAttribute('aria-expanded'), 'false');
+		assert.equal(await volunteerListbox.count(), 0);
+
+		// 6. Claim & attach HTTP 500 error: claim button stays mounted for retry, alert shown, focus NOT moved to searchInputEl
+		nextClaimResponse = { status: 500, body: { error: 'Server temporarily unavailable.' } };
+		await page.evaluate(
+			async ({ hostGroups }) => {
+				await /** @type {any} */ (globalThis).__mountHostSelector({
+					inputId: 'volunteer-host-organization',
+					eventType: 'volunteer',
+					hostGroups
+				});
+			},
+			{ hostGroups: sampleHostGroups }
+		);
+
+		await volunteerSearchInput.click();
+		await volunteerListbox.waitFor({ state: 'visible' });
+		await page.locator('#volunteer-host-organization-option-grp-unclaimed').click();
+		await claimBtn.waitFor({ state: 'visible' });
+		await claimBtn.click();
+
+		await page
+			.getByRole('alert')
+			.filter({ hasText: /Server temporarily unavailable\./ })
+			.waitFor({ state: 'visible' });
+		assert.equal(await claimBtn.count(), 1, 'Claim button must remain mounted on non-409 error');
+		assert.equal(await claimBtn.isDisabled(), false, 'Claim button must re-enable for retry');
+		assert.notEqual(
+			await page.evaluate(() => document.activeElement?.id),
+			'volunteer-host-organization',
+			'Non-409 claim error must not shift focus away to the search input'
+		);
+
+		// 7. Disabled / empty directory guardrail: no runtime error when searchInputEl cannot receive focus
+		await page.evaluate(
+			async ({ hostGroups }) => {
+				await /** @type {any} */ (globalThis).__mountHostSelector({
+					inputId: 'ride-host-organization',
+					hostGroupId: 'grp-managed',
+					hostGroups,
+					disableOnReset: true
+				});
+			},
+			{ hostGroups: sampleHostGroups }
+		);
+		await hostIndependentlyBtn.waitFor({ state: 'visible' });
+		await hostIndependentlyBtn.click();
+		await hostIndependentlyBtn.waitFor({ state: 'detached' });
+		assert.equal(await rideSearchInput.isDisabled(), true);
+
+		await page.evaluate(
+			async ({ hostGroups }) => {
+				await /** @type {any} */ (globalThis).__mountHostSelector({
+					inputId: 'ride-host-organization',
+					hostGroupId: 'grp-managed',
+					hostGroups,
+					clearDirectoryOnReset: true
+				});
+			},
+			{ hostGroups: sampleHostGroups }
+		);
+		await hostIndependentlyBtn.waitFor({ state: 'visible' });
+		await hostIndependentlyBtn.click();
+		await hostIndependentlyBtn.waitFor({ state: 'detached' });
+		assert.equal(await rideSearchInput.isDisabled(), true);
+
+		assert.deepEqual(pageErrors, [], 'Expected zero runtime errors during focus restoration');
 	} finally {
 		await page.close();
 	}
