@@ -997,7 +997,7 @@
 					class="hover:bg-primary-500 hover:text-surface-950 flex w-full flex-wrap items-center justify-between gap-4 px-4 py-5 text-left transition sm:px-6"
 					onclick={() => (showVersionHistory = !showVersionHistory)}
 					aria-expanded={showVersionHistory}
-					aria-controls="learn-version-history"
+					aria-controls={showVersionHistory ? 'learn-version-history' : undefined}
 				>
 					<span class="flex min-w-0 items-center gap-3">
 						<IconHistory class="h-5 w-5 shrink-0" />

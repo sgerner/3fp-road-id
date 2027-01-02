@@ -1220,7 +1220,7 @@
 							: 'preset-tonal-surface'}"
 						type="button"
 						aria-expanded={openSetupPanel === 'template'}
-						aria-controls="email-setup-panel-template"
+						aria-controls={openSetupPanel === 'template' ? 'email-setup-panel-template' : undefined}
 						onclick={() => toggleSetupPanel('template')}
 					>
 						<IconFileText class="h-4 w-4 shrink-0" />
@@ -1237,7 +1237,7 @@
 							: 'preset-tonal-surface'}"
 						type="button"
 						aria-expanded={openSetupPanel === 'audience'}
-						aria-controls="email-setup-panel-audience"
+						aria-controls={openSetupPanel === 'audience' ? 'email-setup-panel-audience' : undefined}
 						onclick={() => toggleSetupPanel('audience')}
 					>
 						<IconUsers class="h-4 w-4 shrink-0" />
@@ -1257,7 +1257,7 @@
 							: 'preset-tonal-surface'}"
 						type="button"
 						aria-expanded={openSetupPanel === 'sender'}
-						aria-controls="email-setup-panel-sender"
+						aria-controls={openSetupPanel === 'sender' ? 'email-setup-panel-sender' : undefined}
 						onclick={() => toggleSetupPanel('sender')}
 					>
 						<IconAtSign class="h-4 w-4 shrink-0" />
@@ -1274,7 +1274,7 @@
 							: 'preset-tonal-surface'}"
 						type="button"
 						aria-expanded={openSetupPanel === 'colors'}
-						aria-controls="email-setup-panel-colors"
+						aria-controls={openSetupPanel === 'colors' ? 'email-setup-panel-colors' : undefined}
 						onclick={() => toggleSetupPanel('colors')}
 					>
 						<IconPalette class="h-4 w-4 shrink-0" />

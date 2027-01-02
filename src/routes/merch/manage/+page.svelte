@@ -1642,7 +1642,7 @@
 						type="button"
 						class="hover:bg-surface-800 flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left"
 						aria-expanded={settingsPrintfulOpen}
-						aria-controls="settings-printful-panel"
+						aria-controls={settingsPrintfulOpen ? 'settings-printful-panel' : undefined}
 						onclick={(event) => toggleSettingsAccordion('printful', event.currentTarget)}
 					>
 						<span
@@ -1855,7 +1855,7 @@
 						type="button"
 						class="hover:bg-surface-800 flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left"
 						aria-expanded={settingsTaxOpen}
-						aria-controls="settings-tax-panel"
+						aria-controls={settingsTaxOpen ? 'settings-tax-panel' : undefined}
 						onclick={(event) => toggleSettingsAccordion('tax', event.currentTarget)}
 					>
 						<span
@@ -1952,7 +1952,7 @@
 						type="button"
 						class="hover:bg-surface-800 flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left"
 						aria-expanded={settingsFulfillmentOpen}
-						aria-controls="settings-fulfillment-panel"
+						aria-controls={settingsFulfillmentOpen ? 'settings-fulfillment-panel' : undefined}
 						onclick={(event) => toggleSettingsAccordion('fulfillment', event.currentTarget)}
 					>
 						<span
