@@ -2,6 +2,7 @@
 	import IconPlus from '@lucide/svelte/icons/plus';
 	import IconTrash from '@lucide/svelte/icons/trash';
 	import Toggle from '#lib/components/ui/Toggle.svelte';
+	import { tick } from 'svelte';
 	import { slide } from 'svelte/transition';
 
 	/**
@@ -51,9 +52,121 @@
 		});
 	}
 
-	function removeOption(question, value) {
-		const next = parseOptions(question.optionsRaw).filter((option) => option !== value);
-		onUpdateQuestion(question.id, { optionsRaw: next.join('\n') });
+	/** @type {Map<string, HTMLButtonElement>} */
+	const questionRemoveButtonEls = new Map();
+	/** @type {Map<string, HTMLButtonElement>} */
+	const optionRemoveButtonEls = new Map();
+	/** @type {Map<string, HTMLInputElement>} */
+	const optionDraftInputEls = new Map();
+	/** @type {HTMLButtonElement | null} */
+	let headerAddQuestionButtonEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let footerAddQuestionButtonEl = $state(null);
+
+	/**
+	 * @template {HTMLElement} T
+	 * @param {Map<string, T>} map
+	 */
+	function createElementRegistrar(map) {
+		/**
+		 * @param {T} node
+		 * @param {any} key
+		 */
+		return function registerElement(node, key) {
+			let currentKey = String(key);
+			map.set(currentKey, node);
+			return {
+				/** @param {any} nextKey */
+				update(nextKey) {
+					const resolvedKey = String(nextKey);
+					if (resolvedKey !== currentKey) {
+						if (map.get(currentKey) === node) {
+							map.delete(currentKey);
+						}
+						currentKey = resolvedKey;
+						map.set(currentKey, node);
+					}
+				},
+				destroy() {
+					if (map.get(currentKey) === node) {
+						map.delete(currentKey);
+					}
+				}
+			};
+		};
+	}
+
+	const registerQuestionRemoveButton = createElementRegistrar(questionRemoveButtonEls);
+	const registerOptionRemoveButton = createElementRegistrar(optionRemoveButtonEls);
+	const registerOptionDraftInput = createElementRegistrar(optionDraftInputEls);
+
+	/**
+	 * @param {any} questionId
+	 */
+	async function handleRemoveQuestion(questionId) {
+		const previousIds = (customQuestions ?? []).map((entry) => String(entry.id));
+		const removedKey = String(questionId);
+		const removedIndex = previousIds.indexOf(removedKey);
+
+		await onRemoveQuestion(questionId);
+		await tick();
+
+		const remainingIds = (customQuestions ?? []).map((entry) => String(entry.id));
+		if (remainingIds.includes(removedKey)) {
+			return;
+		}
+
+		if (remainingIds.length > 0) {
+			const nextIndex = removedIndex >= 0 ? Math.min(removedIndex, remainingIds.length - 1) : 0;
+			const targetBtn = questionRemoveButtonEls.get(remainingIds[nextIndex]);
+			if (targetBtn?.isConnected) {
+				targetBtn.focus({ preventScroll: true });
+				return;
+			}
+		}
+
+		const addQuestionBtn = headerAddQuestionButtonEl?.isConnected
+			? headerAddQuestionButtonEl
+			: footerAddQuestionButtonEl;
+		if (addQuestionBtn?.isConnected) {
+			addQuestionBtn.focus({ preventScroll: true });
+		}
+	}
+
+	async function removeOption(question, value) {
+		const questionKey = String(question.id);
+		const previousOptions = parseOptions(question.optionsRaw);
+		const removedIndex = previousOptions.indexOf(value);
+		const next = previousOptions.filter((option) => option !== value);
+
+		await onUpdateQuestion(question.id, { optionsRaw: next.join('\n') });
+		await tick();
+
+		const currentQuestion = (customQuestions ?? []).find(
+			(entry) => String(entry.id) === questionKey
+		);
+		if (!currentQuestion) {
+			return;
+		}
+
+		const remainingOptions = parseOptions(currentQuestion.optionsRaw);
+		if (remainingOptions.includes(value)) {
+			return;
+		}
+
+		if (remainingOptions.length > 0) {
+			const nextIndex = removedIndex >= 0 ? Math.min(removedIndex, remainingOptions.length - 1) : 0;
+			const targetBtn = optionRemoveButtonEls.get(`${questionKey}:${remainingOptions[nextIndex]}`);
+			if (targetBtn?.isConnected) {
+				targetBtn.focus({ preventScroll: true });
+				return;
+			}
+		}
+
+		const draftInput = optionDraftInputEls.get(questionKey);
+		if (draftInput?.isConnected) {
+			draftInput.focus({ preventScroll: true });
+		}
 	}
 </script>
 
@@ -63,6 +176,7 @@
 			<h2 class="!text-left text-lg font-bold">Signup questions</h2>
 			<button
 				type="button"
+				bind:this={headerAddQuestionButtonEl}
 				onclick={onAddQuestion}
 				class="btn btn-sm preset-tonal-primary flex min-h-11 items-center gap-2"
 			>
@@ -87,8 +201,9 @@
 						</h3>
 						<button
 							type="button"
+							use:registerQuestionRemoveButton={question.id}
 							class="btn btn-sm preset-tonal-error flex min-h-11 min-w-11 items-center justify-center gap-2"
-							onclick={() => onRemoveQuestion(question.id)}
+							onclick={() => handleRemoveQuestion(question.id)}
 						>
 							<IconTrash class="h-4 w-4" aria-hidden="true" />
 							<span class="max-sm:sr-only">Remove</span>
@@ -166,6 +281,7 @@
 									<div class="flex min-w-0 flex-col gap-2 py-1 md:flex-row md:items-center">
 										<input
 											id={`question-option-draft-${question.id}`}
+											use:registerOptionDraftInput={question.id}
 											class="input preset-tonal-surface min-h-11 w-full max-w-full min-w-0 px-4 py-2 md:w-64"
 											value={question.optionDraft}
 											oninput={(e) =>
@@ -198,6 +314,7 @@
 												{option}
 												<button
 													type="button"
+													use:registerOptionRemoveButton={`${question.id}:${option}`}
 													class="text-error-600-400 hover:text-error-500 grid size-11 shrink-0 place-items-center transition-colors"
 													aria-label={`Remove option ${option}`}
 													onclick={() => removeOption(question, option)}
@@ -242,6 +359,7 @@
 		<div class={customQuestions.length > 0 ? 'border-surface-500/15 border-t pt-4' : 'pt-1'}>
 			<button
 				type="button"
+				bind:this={footerAddQuestionButtonEl}
 				onclick={onAddQuestion}
 				class="btn preset-tonal-surface min-h-11 gap-2 font-medium"
 			>

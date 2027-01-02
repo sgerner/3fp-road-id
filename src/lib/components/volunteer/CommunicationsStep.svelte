@@ -264,6 +264,79 @@
 	const previewOrigin =
 		typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
 
+	/** @type {Map<string, HTMLButtonElement>} */
+	const emailRemoveButtonEls = new Map();
+	/** @type {HTMLButtonElement | null} */
+	let headerAddEmailButtonEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let footerAddEmailButtonEl = $state(null);
+
+	/**
+	 * @param {HTMLButtonElement} node
+	 * @param {any} emailId
+	 */
+	function registerEmailRemoveButton(node, emailId) {
+		let currentKey = String(emailId);
+		emailRemoveButtonEls.set(currentKey, node);
+		return {
+			/** @param {any} nextEmailId */
+			update(nextEmailId) {
+				const resolvedKey = String(nextEmailId);
+				if (resolvedKey !== currentKey) {
+					if (emailRemoveButtonEls.get(currentKey) === node) {
+						emailRemoveButtonEls.delete(currentKey);
+					}
+					currentKey = resolvedKey;
+					emailRemoveButtonEls.set(currentKey, node);
+				}
+			},
+			destroy() {
+				if (emailRemoveButtonEls.get(currentKey) === node) {
+					emailRemoveButtonEls.delete(currentKey);
+				}
+			}
+		};
+	}
+
+	/**
+	 * @param {any} emailId
+	 */
+	async function handleRemoveEmail(emailId) {
+		const previousRemovableIds = scheduledEmails
+			.filter((email) => !email?.lastSentAt)
+			.map((email) => String(email.id));
+		const removedKey = String(emailId);
+		const removedIndex = previousRemovableIds.indexOf(removedKey);
+
+		await onRemoveEmail(emailId);
+		await tick();
+
+		if (scheduledEmails.some((email) => String(email.id) === removedKey)) {
+			return;
+		}
+
+		const remainingRemovableIds = scheduledEmails
+			.filter((email) => !email?.lastSentAt)
+			.map((email) => String(email.id));
+
+		if (remainingRemovableIds.length > 0) {
+			const nextIndex =
+				removedIndex >= 0 ? Math.min(removedIndex, remainingRemovableIds.length - 1) : 0;
+			const targetBtn = emailRemoveButtonEls.get(remainingRemovableIds[nextIndex]);
+			if (targetBtn?.isConnected) {
+				targetBtn.focus({ preventScroll: true });
+				return;
+			}
+		}
+
+		const addEmailBtn = headerAddEmailButtonEl?.isConnected
+			? headerAddEmailButtonEl
+			: footerAddEmailButtonEl;
+		if (addEmailBtn?.isConnected) {
+			addEmailBtn.focus({ preventScroll: true });
+		}
+	}
+
 	async function handleAddEmail() {
 		const previousIds = new Set(scheduledEmails?.map((e) => e.id) || []);
 		onAddEmail();
@@ -1341,6 +1414,7 @@
 
 					<button
 						type="button"
+						bind:this={headerAddEmailButtonEl}
 						onclick={handleAddEmail}
 						class="btn btn-sm preset-tonal-primary flex min-h-11 items-center gap-2"
 					>
@@ -1400,8 +1474,9 @@
 						{#if !emailSent}
 							<button
 								type="button"
+								use:registerEmailRemoveButton={email.id}
 								class="btn preset-tonal-error flex min-h-11 items-center gap-2"
-								onclick={() => onRemoveEmail(email.id)}
+								onclick={() => handleRemoveEmail(email.id)}
 							>
 								<IconTrash class="h-4 w-4" />
 								<span>Remove</span>
@@ -1545,6 +1620,7 @@
 				<div class={scheduledEmails.length > 0 ? 'border-surface-500/15 border-t pt-4' : 'pt-1'}>
 					<button
 						type="button"
+						bind:this={footerAddEmailButtonEl}
 						onclick={handleAddEmail}
 						class="btn preset-tonal-surface min-h-11 gap-2 font-medium"
 					>
