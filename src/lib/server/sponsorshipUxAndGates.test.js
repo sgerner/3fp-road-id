@@ -47,11 +47,13 @@ async function loadCompiledServerComponent(relativePath) {
 		generate: 'server'
 	});
 
+	const svelteUrl = import.meta.resolve('svelte');
 	const svelteServerUrl = import.meta.resolve('svelte/internal/server');
 	const hostGroupDirUrl = import.meta.resolve('../groups/hostGroupDirectory.js');
 	const formControlHelpersUrl = import.meta.resolve('../ui/formControlHelpers.js');
 
 	let code = compiled.js.code
+		.replaceAll("'svelte'", JSON.stringify(svelteUrl))
 		.replaceAll("'svelte/internal/server'", JSON.stringify(svelteServerUrl))
 		.replaceAll("'#lib/groups/hostGroupDirectory'", JSON.stringify(hostGroupDirUrl))
 		.replaceAll("'#lib/ui/formControlHelpers'", JSON.stringify(formControlHelpersUrl))
