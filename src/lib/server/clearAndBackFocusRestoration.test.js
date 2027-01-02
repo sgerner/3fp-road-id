@@ -161,6 +161,7 @@ before(async () => {
 						return {
 							create() {
 								return {
+									on() {},
 									mount() {},
 									unmount() {},
 									destroy() {}
@@ -173,6 +174,30 @@ before(async () => {
 					}
 				};
 			}
+		`,
+		'virtual:site-block-editor-host.svelte': `
+			<script>
+				import { untrack } from 'svelte';
+				import GroupSiteBlockEditor from '/src/lib/components/groups/GroupSiteBlockEditor.svelte';
+				let {
+					blocks: initialBlocks = [],
+					config = {},
+					group = {},
+					page = null,
+					withEditCore = true
+				} = $props();
+				let blocks = $state(untrack(() => structuredClone(initialBlocks)));
+			</script>
+			<GroupSiteBlockEditor
+				{blocks}
+				{config}
+				{group}
+				{page}
+				oneditcore={withEditCore ? () => {} : null}
+				onchange={(next) => {
+					blocks = next;
+				}}
+			/>
 		`,
 		'virtual:clear-back-focus-entry': `
 			import { flushSync, mount, tick, unmount } from 'svelte';
@@ -187,6 +212,11 @@ before(async () => {
 			import RidePage from '/src/routes/ride/+page.svelte';
 			import RideWidgetPage from '/src/routes/ride/widget/+page.svelte';
 			import RideWidgetFramePage from '/src/routes/ride/widget/frame/+page.svelte';
+			import GroupSocialManager from '/src/lib/components/groups/GroupSocialManager.svelte';
+			import GroupSponsorshipQueue from '/src/lib/components/groups/GroupSponsorshipQueue.svelte';
+			import GroupEmailCanvas from '/src/lib/components/groups/GroupEmailCanvas.svelte';
+			import SiteBlockEditorHost from 'virtual:site-block-editor-host.svelte';
+			import DomainPurchasePanel from '/src/lib/components/groups/DomainPurchasePanel.svelte';
 
 			const ROUTES = {
 				'/admin/groups/health': AdminGroupsHealthPage,
@@ -198,7 +228,12 @@ before(async () => {
 				'/groups/tempe-bicycle-action-group/manage/accounting': AccountingPage,
 				'/ride': RidePage,
 				'/ride/widget': RideWidgetPage,
-				'/ride/widget/frame': RideWidgetFramePage
+				'/ride/widget/frame': RideWidgetFramePage,
+				'/components/group-social-manager': GroupSocialManager,
+				'/components/group-sponsorship-queue': GroupSponsorshipQueue,
+				'/components/group-email-canvas': GroupEmailCanvas,
+				'/components/group-site-block-editor': SiteBlockEditorHost,
+				'/components/domain-purchase-panel': DomainPurchasePanel
 			};
 
 			let activeInstance = null;
@@ -251,9 +286,13 @@ before(async () => {
 				name: 'clear-back-focus-virtuals',
 				enforce: 'pre',
 				resolveId(id) {
+					if (id === 'virtual:site-block-editor-host.svelte') return id;
 					return id in virtualModules ? `\0${id}` : null;
 				},
 				load(id) {
+					if (id === 'virtual:site-block-editor-host.svelte') {
+						return virtualModules[id];
+					}
 					return id.startsWith('\0') && id.slice(1) in virtualModules
 						? virtualModules[id.slice(1)]
 						: null;
@@ -1660,6 +1699,647 @@ test('/ride/widget/frame restores focus to search input after Clear search and e
 		assert.equal(active.tagName, 'INPUT');
 		assert.equal(active.id, 'widget-ride-search');
 		assert.equal(await searchInput.inputValue(), '');
+	} finally {
+		await context.close();
+	}
+});
+
+test('GroupSocialManager restores focus on media removal, generated image removal, and AI conversation reset', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+	const page = await context.newPage();
+	let aiGenerationCount = 0;
+	try {
+		await page.route('**/api/groups/test-club/social', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					data: {
+						accounts: [
+							{
+								id: 'acct-fb',
+								platform: 'facebook',
+								status: 'active',
+								account_name: 'Test Club FB',
+								username: 'testclub'
+							}
+						],
+						posts: [],
+						pendingConnections: []
+					}
+				})
+			});
+		});
+		await page.route('**/api/groups/test-club/social/posts**', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					data: [
+						{
+							id: 'post-draft-1',
+							status: 'draft',
+							post_target: 'page',
+							platforms: ['facebook'],
+							caption: 'Draft ride announcement',
+							media: [
+								{ url: 'https://example.org/media-1.jpg', file_name: 'media-1.jpg' },
+								{ url: 'https://example.org/media-2.jpg', file_name: 'media-2.jpg' }
+							]
+						}
+					]
+				})
+			});
+		});
+		await page.route('**/api/groups/test-club/social/comments**', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ data: [], total: 0 })
+			});
+		});
+		await page.route('**/api/groups/test-club/social/library**', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ data: [] })
+			});
+		});
+		await page.route('**/api/groups/test-club/social/ai-caption', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					data: {
+						caption: 'Draft ride announcement',
+						ai_prompt: 'Morning ride poster'
+					}
+				})
+			});
+		});
+		await page.route('**/api/ai/generate-image', async (route) => {
+			aiGenerationCount += 1;
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					url: `https://example.org/ai-gen-${aiGenerationCount}.png`,
+					file_name: `ai-gen-${aiGenerationCount}.png`,
+					storage_path: `ai-gen-${aiGenerationCount}.png`
+				})
+			});
+		});
+
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/components/group-social-manager',
+			componentProps: {
+				slug: 'test-club',
+				canManageSocial: true,
+				group: {
+					id: 'grp-test',
+					slug: 'test-club',
+					name: 'Test Club',
+					city: 'Tempe',
+					state_region: 'AZ'
+				}
+			}
+		});
+
+		// Switch to Upcoming view and open the draft post in the composer modal
+		const upcomingBtn = page.getByRole('button', { name: 'Upcoming', exact: true });
+		await upcomingBtn.waitFor({ state: 'visible' });
+		await upcomingBtn.click();
+		const editDraftBtn = page.getByRole('button', { name: 'Edit/Reschedule' }).first();
+		await editDraftBtn.waitFor({ state: 'visible' });
+		await editDraftBtn.click();
+
+		const mediaRemoveButtons = page.locator('button.media-thumb__remove');
+		await mediaRemoveButtons.nth(1).waitFor({ state: 'visible' });
+
+		// 1. Removing the last of 2 media items focuses the surviving sibling remove button
+		await mediaRemoveButtons.nth(1).focus();
+		await mediaRemoveButtons.nth(1).click();
+
+		let active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to body after removing sibling media'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Remove');
+
+		// 2. Removing the final media item focuses the media upload dropzone trigger
+		await mediaRemoveButtons.first().focus();
+		await mediaRemoveButtons.first().click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false, 'Focus should not drop to body after removing last media');
+		assert.equal(active.tagName, 'BUTTON');
+		const focusedKey = await page.evaluate(
+			() => document.activeElement?.getAttribute('data-focus-key') || ''
+		);
+		assert.equal(focusedKey, 'composer-media-upload');
+
+		// 3. Open AI Assistant, generate 2 images, then remove generated images & clear conversation
+		const aiSummary = page.locator('summary', { hasText: /AI/i }).first();
+		if (await aiSummary.isVisible()) {
+			const detailsOpen = await aiSummary.evaluate((el) => Boolean(el.closest('details')?.open));
+			if (!detailsOpen) await aiSummary.click();
+		}
+
+		const aiPrompt = page.locator('textarea.ai-draft-panel__textarea');
+		await aiPrompt.waitFor({ state: 'visible' });
+		const sendBtn = page.getByRole('button', { name: 'Send message', exact: true });
+
+		await aiPrompt.fill('First cycling poster');
+		await sendBtn.click();
+		await page
+			.locator('button.ai-generated-history__icon-btn')
+			.first()
+			.waitFor({ state: 'visible' });
+
+		await aiPrompt.fill('Second cycling poster');
+		await sendBtn.click();
+		await page
+			.locator('button.ai-generated-history__icon-btn')
+			.nth(1)
+			.waitFor({ state: 'visible' });
+
+		// Removing 2nd generated image focuses the surviving 1st remove button
+		const genRemoveBtns = page.locator('button.ai-generated-history__icon-btn');
+		await genRemoveBtns.nth(1).focus();
+		await genRemoveBtns.nth(1).click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to body after removing sibling generated image'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Remove image');
+
+		// Removing the last generated image focuses aiPromptTextareaEl
+		await genRemoveBtns.first().focus();
+		await genRemoveBtns.first().click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to body after removing last generated image'
+		);
+		assert.equal(active.tagName, 'TEXTAREA');
+
+		// Clearing AI conversation focuses aiPromptTextareaEl
+		const clearAiBtn = page.locator('button.ai-draft-panel__clear-btn');
+		await clearAiBtn.focus();
+		await clearAiBtn.click();
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to body after clearing AI conversation'
+		);
+		assert.equal(active.tagName, 'TEXTAREA');
+	} finally {
+		await context.close();
+	}
+});
+
+test('GroupSponsorshipQueue restores focus after deciding requests and does not steal focus during async fetch', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	let delayDecisionMs = 0;
+	try {
+		await page.route('**/api/groups/test-club/sponsorship-requests/*', async (route) => {
+			if (delayDecisionMs > 0) {
+				await new Promise((r) => setTimeout(r, delayDecisionMs));
+			}
+			const reqBody = route.request().postDataJSON();
+			const url = route.request().url();
+			const id = url.split('/').pop() || '';
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					data: {
+						id,
+						eventTitle: `Event ${id}`,
+						eventType: 'ride',
+						status: reqBody.action === 'approve' ? 'approved' : 'declined',
+						decisionNote: reqBody.decisionNote || '',
+						reviewedAt: '2027-01-01T12:00:00.000Z'
+					}
+				})
+			});
+		});
+
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/components/group-sponsorship-queue',
+			componentProps: {
+				groupSlug: 'test-club',
+				groupName: 'Test Club',
+				initialRequests: [
+					{
+						id: 'req-1',
+						status: 'pending',
+						eventType: 'ride',
+						eventStatus: 'published',
+						eventTitle: 'Canal Loop Ride',
+						requesterName: 'Alex'
+					},
+					{
+						id: 'req-2',
+						status: 'pending',
+						eventType: 'volunteer',
+						eventStatus: 'published',
+						eventTitle: 'Bike Valet',
+						requesterName: 'Sam'
+					},
+					{
+						id: 'req-3',
+						status: 'pending',
+						eventType: 'ride',
+						eventStatus: 'published',
+						eventTitle: 'Sunset Roll',
+						requesterName: 'Jordan'
+					}
+				]
+			}
+		});
+
+		// 1. Approving first request focuses surviving Approve button at same index (req-2)
+		const approveReq1 = page.locator('button[data-sponsorship-approve="req-1"]');
+		await approveReq1.focus();
+		await approveReq1.click();
+		await page.locator('button[data-sponsorship-approve="req-1"]').waitFor({ state: 'detached' });
+
+		let active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false, 'Focus should not drop to body after approving req-1');
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(
+			await page.evaluate(() => document.activeElement?.getAttribute('data-sponsorship-approve')),
+			'req-2'
+		);
+
+		// 2. User focusing an external control during an async decline must NOT have focus stolen
+		await page.evaluate(() => {
+			const btn = document.createElement('button');
+			btn.id = 'external-focus-target';
+			btn.type = 'button';
+			btn.textContent = 'External control';
+			document.getElementById('app')?.prepend(btn);
+		});
+		delayDecisionMs = 150;
+		await page.getByRole('button', { name: 'Decline', exact: true }).nth(1).click();
+		const confirmDeclineBtn = page.getByRole('button', { name: 'Confirm decline', exact: true });
+		await confirmDeclineBtn.focus();
+		await confirmDeclineBtn.click();
+		await page.locator('#external-focus-target').focus();
+		await page.locator('button[data-sponsorship-approve="req-3"]').waitFor({ state: 'detached' });
+		await page.waitForTimeout(50);
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.id,
+			'external-focus-target',
+			'Focus should not be stolen from external control focused during async request'
+		);
+
+		// 3. Approving the last pending request focuses #sponsorship-requests-heading
+		delayDecisionMs = 0;
+		const approveReq2 = page.locator('button[data-sponsorship-approve="req-2"]');
+		await approveReq2.focus();
+		await approveReq2.click();
+		await page.locator('button[data-sponsorship-approve="req-2"]').waitFor({ state: 'detached' });
+
+		active = await readActiveElementSummary(page);
+		assert.equal(active.isBody, false, 'Focus should not drop to body after deciding last request');
+		assert.equal(active.id, 'sponsorship-requests-heading');
+	} finally {
+		await context.close();
+	}
+});
+
+test('GroupEmailCanvas restores focus to surviving palette or toolbar button when deleting the last block', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	// 1. Desktop viewport (xl >= 1280px): focuses surviving desktop palette button
+	const desktopContext = await browser.newContext({ viewport: { width: 1536, height: 900 } });
+	const desktopPage = await desktopContext.newPage();
+	try {
+		await desktopPage.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await desktopPage.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await desktopPage.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/components/group-email-canvas',
+			componentProps: {
+				blocks: [{ id: 'blk-only', type: 'heading', text: 'Only heading' }],
+				groupName: 'Test Club'
+			}
+		});
+
+		await desktopPage.locator('[data-email-block-id="blk-only"]').click();
+		const removeBtn = desktopPage.getByRole('button', { name: 'Remove', exact: true });
+		await removeBtn.waitFor({ state: 'visible' });
+		await removeBtn.focus();
+		await removeBtn.click();
+
+		const active = await readActiveElementSummary(desktopPage);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to body after deleting last email block on desktop'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		const isPaletteBlock = await desktopPage.evaluate(() =>
+			Boolean(document.activeElement?.hasAttribute('data-email-palette-block'))
+		);
+		assert.equal(isPaletteBlock, true, 'Expected focus on a surviving desktop palette button');
+	} finally {
+		await desktopContext.close();
+	}
+
+	// 2. Narrow viewport with externalMobilePaletteTrigger=true: falls back to Undo button
+	const mobileContext = await browser.newContext({ viewport: { width: 1024, height: 800 } });
+	const mobilePage = await mobileContext.newPage();
+	try {
+		await mobilePage.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await mobilePage.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await mobilePage.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/components/group-email-canvas',
+			componentProps: {
+				blocks: [{ id: 'blk-only', type: 'heading', text: 'Only heading' }],
+				externalMobilePaletteTrigger: true,
+				groupName: 'Test Club'
+			}
+		});
+
+		await mobilePage.locator('[data-email-block-id="blk-only"]').click();
+		const removeBtn = mobilePage.getByRole('button', { name: 'Remove', exact: true });
+		await removeBtn.waitFor({ state: 'visible' });
+		await removeBtn.focus();
+		await removeBtn.click();
+
+		const active = await readActiveElementSummary(mobilePage);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to body after deleting last email block when palette is hidden'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.ariaLabel, 'Undo last edit');
+	} finally {
+		await mobileContext.close();
+	}
+});
+
+test('GroupSiteBlockEditor restores focus when deleting the last non-hero block on desktop and mobile', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const baseBlocks = [
+		{ id: 'site-hero', type: 'hero', title: 'Test Club' },
+		{ id: 'site-story-1', type: 'story', title: 'Our Story', eyebrow: 'About' }
+	];
+	const baseGroup = { id: 'grp-1', slug: 'test-club', name: 'Test Club' };
+
+	// 1. Desktop (2xl) with oneditcore -> focuses Edit Core Profile
+	const desktopContext = await browser.newContext({ viewport: { width: 1600, height: 900 } });
+	const desktopPage = await desktopContext.newPage();
+	try {
+		await desktopPage.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await desktopPage.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await desktopPage.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/components/group-site-block-editor',
+			componentProps: {
+				blocks: baseBlocks,
+				group: baseGroup,
+				page: { id: 'home', is_home: true, title: 'Home' },
+				withEditCore: true
+			}
+		});
+
+		await desktopPage.locator('[data-editor-block-id="site-story-1"] button').click();
+		const removeBtn = desktopPage
+			.locator('aside[aria-label="Section settings"]')
+			.getByRole('button', {
+				name: 'Remove',
+				exact: true
+			});
+		await removeBtn.focus();
+		await removeBtn.click();
+
+		let active = await readActiveElementSummary(desktopPage);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to body after deleting last non-hero block on desktop'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.text, 'Edit Core Profile');
+
+		// 2. Desktop (2xl) without oneditcore -> falls back to tabindex="-1" inspector heading
+		await desktopPage.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/components/group-site-block-editor',
+			componentProps: {
+				blocks: baseBlocks,
+				group: baseGroup,
+				page: { id: 'about', is_home: false, title: 'About' },
+				withEditCore: false
+			}
+		});
+
+		await desktopPage.locator('[data-editor-block-id="site-story-1"] button').click();
+		const removeBtnNoCore = desktopPage
+			.locator('aside[aria-label="Section settings"]')
+			.getByRole('button', { name: 'Remove', exact: true });
+		await removeBtnNoCore.focus();
+		await removeBtnNoCore.click();
+
+		active = await readActiveElementSummary(desktopPage);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to body when Edit Core Profile is absent'
+		);
+		const isInspectorHeading = await desktopPage.evaluate(() =>
+			Boolean(document.activeElement?.hasAttribute('data-site-inspector-heading'))
+		);
+		assert.equal(isInspectorHeading, true, 'Expected focus on tabindex="-1" inspector heading');
+	} finally {
+		await desktopContext.close();
+	}
+
+	// 3. Mobile inspector dialog -> focuses mobileInspectorCloseButton ("Done")
+	const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+	const mobilePage = await mobileContext.newPage();
+	try {
+		await mobilePage.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await mobilePage.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await mobilePage.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/components/group-site-block-editor',
+			componentProps: {
+				blocks: baseBlocks,
+				group: baseGroup,
+				page: { id: 'home', is_home: true, title: 'Home' },
+				withEditCore: true
+			}
+		});
+
+		await mobilePage.locator('[data-editor-block-id="site-story-1"] button').click();
+		const mobileRemoveBtn = mobilePage
+			.locator('#site-section-settings')
+			.getByRole('button', { name: 'Remove', exact: true });
+		await mobileRemoveBtn.waitFor({ state: 'visible' });
+		await mobileRemoveBtn.focus();
+		await mobileRemoveBtn.click();
+
+		const active = await readActiveElementSummary(mobilePage);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to body after deleting last non-hero block in mobile inspector'
+		);
+		assert.equal(active.tagName, 'BUTTON');
+		assert.equal(active.text, 'Done');
+	} finally {
+		await mobileContext.close();
+	}
+});
+
+test('DomainPurchasePanel restores focus across checkout steps without stealing focus during async prepare', async (t) => {
+	const browser = await getBrowserOrSkip(t);
+	if (!browser || !sharedHarness) return;
+
+	const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+	const page = await context.newPage();
+	let delayPaymentMs = 0;
+	try {
+		await page.route('**/api/groups/test-club/domains/create-payment-intent', async (route) => {
+			if (delayPaymentMs > 0) {
+				await new Promise((r) => setTimeout(r, delayPaymentMs));
+			}
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					clientSecret: 'pi_test_secret_123',
+					publishableKey: 'pk_test_123',
+					connectedAccountId: 'acct_123',
+					paymentIntentId: 'pi_123',
+					returnUrl: 'https://3fp.org/groups/test-club/manage/presence'
+				})
+			});
+		});
+
+		await page.goto(sharedHarness.origin, { waitUntil: 'domcontentloaded' });
+		await page.waitForFunction(() =>
+			Boolean(/** @type {any} */ (globalThis).__ROUTE_HARNESS_READY)
+		);
+		await page.evaluate((payload) => /** @type {any} */ (globalThis).__mountRoute(payload), {
+			pathname: '/components/domain-purchase-panel',
+			componentProps: {
+				groupSlug: 'test-club',
+				initialSelectedQuote: {
+					domain: 'testclub.org',
+					available: true,
+					pricing: {
+						purchase: {
+							totalCents: 1800
+						}
+					}
+				},
+				defaultContact: {
+					firstName: 'Alex',
+					lastName: 'Rider',
+					email: 'alex@testclub.org',
+					phone: '+1 480 555 0199',
+					address1: '123 Mill Ave',
+					city: 'Tempe',
+					state: 'AZ',
+					zip: '85281',
+					country: 'US'
+				}
+			}
+		});
+
+		// 1. Continue to payment moves focus to payment step header (not document.body)
+		const continueBtn = page.getByRole('button', { name: /Continue to payment/i });
+		await continueBtn.focus();
+		await continueBtn.click();
+		await page.locator('[data-checkout-step="02"]').waitFor({ state: 'visible' });
+
+		let active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to body after switching to payment step'
+		);
+		assert.match(active.text, /02\s+Card payment/i);
+
+		// 2. Edit contact moves focus back to first-name input
+		const editContactBtn = page.getByRole('button', { name: /Edit contact/i });
+		await editContactBtn.focus();
+		await editContactBtn.click();
+		await page.locator('[data-checkout-step="01"]').waitFor({ state: 'visible' });
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.isBody,
+			false,
+			'Focus should not drop to body after returning to contact step'
+		);
+		assert.equal(active.tagName, 'INPUT');
+		assert.match(active.id || '', /-first-name$/);
+
+		// 3. Focusing an external control during async Continue to payment must NOT steal focus
+		await page.evaluate(() => {
+			const btn = document.createElement('button');
+			btn.id = 'domain-external-focus';
+			btn.type = 'button';
+			btn.textContent = 'External control';
+			document.getElementById('app')?.prepend(btn);
+		});
+		delayPaymentMs = 150;
+		const continueAgainBtn = page.getByRole('button', { name: /Continue to payment/i });
+		await continueAgainBtn.focus();
+		await continueAgainBtn.click();
+		await page.locator('#domain-external-focus').focus();
+		await page.locator('[data-checkout-step="02"]').waitFor({ state: 'visible' });
+		await page.waitForTimeout(50);
+
+		active = await readActiveElementSummary(page);
+		assert.equal(
+			active.id,
+			'domain-external-focus',
+			'Focus should not be stolen from external control during async payment preparation'
+		);
 	} finally {
 		await context.close();
 	}

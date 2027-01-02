@@ -70,6 +70,10 @@
 	let domainPaymentComplete = $state(false);
 	/** @type {HTMLDivElement | null} */
 	let domainPaymentElementHost = $state(null);
+	/** @type {HTMLDivElement | null} */
+	let paymentStepHeaderEl = $state(null);
+	/** @type {HTMLButtonElement | null} */
+	let editContactButtonEl = $state(null);
 	let domainPaymentReturnUrl = $state('');
 	let domainPaymentIntentId = $state('');
 	/** @type {{ tone: 'success' | 'warning' | 'error', message: string } | null} */
@@ -204,10 +208,21 @@
 		setStatus(null);
 	}
 
-	function editContactDetails() {
+	async function editContactDetails() {
 		teardownDomainPaymentElement();
 		checkoutStep = 'contact';
 		setStatus(null);
+		await tick();
+		const activeEl =
+			typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
+		if (!activeEl || activeEl === document.body || !activeEl.isConnected) {
+			const firstNameInput = document.getElementById(`${uid}-first-name`);
+			if (firstNameInput instanceof HTMLElement && firstNameInput.isConnected) {
+				firstNameInput.focus({ preventScroll: true });
+			}
+		}
 	}
 
 	async function continueToDomainPayment() {
@@ -231,6 +246,7 @@
 		domainPreparingPayment = true;
 		setStatus(null);
 		liveOrder = null;
+		let movedToPaymentStep = false;
 		try {
 			teardownDomainPaymentElement();
 			const response = await fetch(
@@ -299,6 +315,7 @@
 			});
 			domainPaymentElement.mount(domainPaymentElementHost);
 			domainPaymentFormReady = true;
+			movedToPaymentStep = true;
 			return true;
 		} catch (error) {
 			teardownDomainPaymentElement();
@@ -307,6 +324,24 @@
 			return false;
 		} finally {
 			domainPreparingPayment = false;
+			if (movedToPaymentStep) {
+				await tick();
+				const activeEl =
+					typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+						? document.activeElement
+						: null;
+				if (!activeEl || activeEl === document.body || !activeEl.isConnected) {
+					if (paymentStepHeaderEl instanceof HTMLElement && paymentStepHeaderEl.isConnected) {
+						paymentStepHeaderEl.focus({ preventScroll: true });
+					} else if (
+						editContactButtonEl instanceof HTMLElement &&
+						editContactButtonEl.isConnected &&
+						!editContactButtonEl.disabled
+					) {
+						editContactButtonEl.focus({ preventScroll: true });
+					}
+				}
+			}
 		}
 	}
 
@@ -679,17 +714,18 @@
 			{:else}
 				<div class="flex min-w-0 flex-col gap-3" data-checkout-step="02">
 					<div class="flex flex-wrap items-center justify-between gap-2">
-						<div class="flex items-center gap-2">
+						<div bind:this={paymentStepHeaderEl} tabindex="-1" class="flex items-center gap-2">
 							<span class="text-tertiary-500 text-sm font-black italic tabular-nums">02</span>
 							<span class="text-surface-50 text-xs font-bold tracking-[0.22em] uppercase">
 								Card payment
 							</span>
 						</div>
 						<button
+							bind:this={editContactButtonEl}
 							type="button"
 							class="btn btn-sm preset-outlined-surface-500 border-surface-500 text-surface-50 max-w-full border-2"
 							disabled={domainCheckoutBusy || domainPreparingPayment}
-							onclick={editContactDetails}
+							onclick={() => void editContactDetails()}
 						>
 							<IconArrowLeft class="h-4 w-4" />
 							Edit contact
